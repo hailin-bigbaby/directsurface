@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PopupManager, type Popup, type PopupPointerObservation } from './popup_manager'
-import { FocusManager } from './focus_manager'
+import { FocusManager, FocusScope, FocusScopeType } from './focus_manager'
 import { RenderText } from '../widgets/basic'
 import { ImGuiDarkTheme } from '../theme/default_theme'
 
@@ -12,6 +12,33 @@ afterEach(() => {
 })
 
 describe('Popup pointer observation', () => {
+  it.each([
+    ['nonmodal', 'inside', true, 'move'],
+    ['nonmodal', 'outside', false, 'leave'],
+    ['nonmodal', 'none', false, 'leave'],
+    ['passive', 'inside', false, 'leave'],
+  ] as const)('isolates %s overlays owned by %s the modal root', (mode, ownership, interactive, phase) => {
+    const inside = new RenderText('Inside')
+    const outside = new RenderText('Outside')
+    const scope = new FocusScope(FocusScopeType.Modal)
+    scope.setFocusRoots([inside])
+    FocusManager.instance.pushScope(scope)
+    const observePointer = vi.fn()
+    const down = vi.fn()
+    const popup: Popup = { hitTest: () => true, close: vi.fn(), observePointer, onPointerDown: down }
+    PopupManager.instance.open(popup, { interactionMode: mode, owner: ownership === 'inside' ? inside : ownership === 'outside' ? outside : undefined })
+    const position = { x: 10, y: 10 }
+    PopupManager.instance.handlePointerMove({ pointerId: 1, type: 'move', position })
+    expect(observePointer).toHaveBeenCalledWith(expect.objectContaining({ phase }), expect.anything())
+    expect(PopupManager.instance.handlePointerDown({ pointerId: 1, type: 'down', position })).toBe(interactive)
+    expect(down).toHaveBeenCalledTimes(interactive ? 1 : 0)
+    expect(PopupManager.instance.current).toBe(null)
+    PopupManager.instance.closeAll()
+    FocusManager.instance.popScope(null, scope)
+    inside.dispose()
+    outside.dispose()
+  })
+
   it('observes a passive overlay without providing input controls or consuming movement', () => {
     const observed = vi.fn((value: PopupPointerObservation) => { (value.position as { x: number }).x = 999 })
     const popup: Popup = { hitTest: () => true, close: vi.fn(), observePointer: observed }

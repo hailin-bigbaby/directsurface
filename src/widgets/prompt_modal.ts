@@ -66,7 +66,6 @@ export class RenderPromptModal extends RenderBox implements Popup {
       { label: '取消', key: 'cancel' },
       { label: '确认', key: 'ok', primary: true },
     ]
-    this.visible = opts.visible ?? false
     this.modalWidth = opts.modalWidth ?? 420
     this.modalHeight = opts.modalHeight ?? 0
     this._appContext = opts.appContext
@@ -89,6 +88,8 @@ export class RenderPromptModal extends RenderBox implements Popup {
     this._field.parent = this
     this._fadeAnim = new AnimationController({ duration: DefaultThemeMotion.normalDuration, curve: Curves.easeOut })
     this._fadeAnim.addListener(() => PopupManager.instance.requestPaint())
+    // Visibility can traverse children; publish it only after the field exists.
+    this.visible = opts.visible ?? false
     if (this.visible) this._fadeAnim.resetValue(1)
   }
 

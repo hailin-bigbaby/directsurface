@@ -49,7 +49,7 @@ export class WebTextInputPort implements TextInputPort {
         if (!session || this.activeSessionId !== handle.sessionId) return
         session.state = cloneTextInputSessionState({
           ...session.state,
-          selection: this.composerSelection(),
+          selection: this.sessionSelection(session),
         })
         sink.dispatch({
           type: 'key-down',
@@ -78,7 +78,7 @@ export class WebTextInputPort implements TextInputPort {
         if (!session || this.activeSessionId !== handle.sessionId) return
         session.state = cloneTextInputSessionState({
           ...session.state,
-          selection: this.composerSelection(),
+          selection: this.sessionSelection(session),
         })
         sink.dispatch({
           type: 'paste',
@@ -135,7 +135,7 @@ export class WebTextInputPort implements TextInputPort {
 
   readSessionState(handle: TextInputSessionHandle): TextInputSessionState {
     const session = this.requireSession(handle)
-    if (this.activeSessionId !== handle.sessionId) {
+    if (this.activeSessionId !== handle.sessionId || InputComposer.instance.composing) {
       return cloneTextInputSessionState(session.state)
     }
     return cloneTextInputSessionState({
@@ -256,6 +256,15 @@ export class WebTextInputPort implements TextInputPort {
       start: InputComposer.instance.selectionStart,
       end: InputComposer.instance.selectionEnd,
     }
+  }
+
+  private sessionSelection(session: WebTextInputSession): TextInputSessionState['selection'] {
+    const composer = InputComposer.instance
+    // Native offsets can refer to preedit text. Event selections are relative
+    // to the committed text until composition-commit supplies both together.
+    return composer.composing || composer.value !== session.state.text
+      ? session.state.selection
+      : this.composerSelection()
   }
 
   private requireSession(handle: TextInputSessionHandle): WebTextInputSession {

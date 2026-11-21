@@ -973,6 +973,7 @@ export {
   type LookupEditQueryProcessor,
   type LookupEditQueryResult,
   type LookupEditValueChangeReason,
+  type LookupEditTextPointerEventType,
 } from './widgets/lookup_edit'
 export {
   RenderDropTreeEdit,

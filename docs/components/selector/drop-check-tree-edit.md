@@ -2,10 +2,9 @@
 
 > **通用布局能力**：`RenderDropCheckTreeEdit` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；下拉 popup 的面板尺寸使用选择器浮层配置。详见[组件通用布局属性](../common-layout-properties.md)。
 
+`RenderDropCheckTreeEdit` 是“触发输入框 + popup check tree”的组合控件。它用于从树形数据中选择多个叶子节点，例如多Team范围、多目录授权、多分类过滤。
 
-`RenderDropCheckTreeEdit` 是“触发输入框 + popup check tree”的组合控件。它用于从树形数据中选择多个叶子节点，例如多部门范围、多目录授权、多分类过滤。
-
-控件内部复用 [TreeView](../data/tree-view.md) 的 `selectionMode: 'check'` 行为。触发框负责展示摘要、搜索文本和清除按钮；popup 内负责搜索、展开折叠、checkbox 勾选和滚动。
+控件内部复用 [TreeView](../data/tree-view.md) 的 `selectionMode: 'check'` 行为。字段负责展示摘要、字段内搜索、已选计数和清除按钮；popup 只展示候选树，负责展开折叠、checkbox 勾选和滚动。`searchable: false` 保留纯选择模式。
 
 ## API 总览
 
@@ -72,10 +71,10 @@ import { RenderDropCheckTreeEdit, type TreeNode } from 'directsurface'
 const departmentCheckRoots: TreeNode[] = [
   {
     key: 'internal',
-    label: '组织结构',
+    label: 'Team group A',
     children: [
-      { key: 'engineering', label: '研发部' },
-      { key: 'design', label: '设计部' },
+      { key: 'cardiology', label: 'TeamAlpha' },
+      { key: 'respiratory', label: 'TeamDevice' },
     ],
   },
 ]
@@ -88,7 +87,7 @@ const checkTreeState = {
 const field = new RenderDropCheckTreeEdit({
   roots: departmentCheckRoots,
   checkedKeys: checkTreeState.keys,
-  placeholder: '选择适用部门范围',
+  placeholder: '选择适用Team范围',
   clearable: true,
   onChange: (checkedKeys, nodes) => {
     checkTreeState.keys = checkedKeys
@@ -134,7 +133,7 @@ interface TreeNode<T = any> {
 
 `RenderDropCheckTreeEdit<T>` 实现 `ValueEditor<string[], ..., TreeNode<T>[]>`，可以直接绑定 key 数组字段。值事件的 `detail` 是当前勾选节点数组；`getValue()`、`setValue()` 和事件载荷都使用数组副本，页面不能通过修改回调参数绕过控件更新。
 
-触发框、popup 搜索框和勾选树共同组成一次逻辑焦点会话。焦点进入 popup 不会提前发布 blur；只有离开整个字段、显式调用 `blur()`，或切换为 disabled/readonly 时才发布一次 blur。数组字段需要“恢复为相同集合即不再 dirty”时，应按业务顺序或集合语义为 `FormSession` 配置相等函数。
+可搜索模式的真实输入焦点始终留在字段，候选树使用 owner 导航。字段和勾选树共同组成一次逻辑焦点会话，点击 checkbox、展开和滚动不会提前发布 blur；离开字段、显式调用 `blur()`、隐藏自身或祖先、切换 disabled/readonly 时结束会话。纯选择模式仍由 popup 内的 TreeView 接收键盘焦点。数组字段需要“恢复为相同集合即不再 dirty”时，应按业务顺序或集合语义为 `FormSession` 配置相等函数。
 
 ## 构造参数
 
@@ -144,12 +143,12 @@ interface TreeNode<T = any> {
 | `checkedKeys` | `readonly string[]` | `[]` | 初始勾选 key。会去重并过滤空值。 |
 | `placeholder` | `string` | `'请选择...'` | 未选择时的提示文本。 |
 | `onChange` | `(checkedKeys, nodes) => void` | `undefined` | 勾选变化和清除时触发。 |
-| `searchable` | `boolean` | `true` | 是否显示 popup 搜索框，并允许触发框键入打开搜索。 |
-| `maxVisibleItems` | `number` | `8` | popup 中最多按多少个可见树节点计算高度。 |
+| `searchable` | `boolean` | `true` | 是否直接在字段内搜索；popup 不再显示单独搜索框。 |
+| `maxVisibleItems` | `number` | `8` | popup 中最多按多少个可见树节点计算Priority度。 |
 | `readonly` | `boolean` | `false` | 只读。不能聚焦、不能打开 popup、不能清除。 |
 | `disabled` | `boolean` | `false` | 禁用。不能交互。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单字段状态。 |
-| `helperText` | `string` | `''` | 字段下方辅助/错误文本。影响整体高度。 |
+| `helperText` | `string` | `''` | 字段下方辅助/错误文本。影响整体Priority度。 |
 | `prefixText` | `string` | `''` | 触发框前缀文本。 |
 | `suffixText` | `string` | `''` | 触发框后缀文本。 |
 | `clearable` | `boolean` | `false` | 有值且非只读/禁用时显示清除按钮。 |
@@ -168,7 +167,7 @@ interface TreeNode<T = any> {
 | `checkedKeys` | `string[]` | 当前勾选 key 副本。赋值会同步 popup 并重绘。 |
 | `placeholder` | `string` | placeholder 文本。 |
 | `onChange` | `(checkedKeys, nodes) => void` | 变化回调。 |
-| `searchable` | `boolean` | 是否可搜索。 |
+| `searchable` | `boolean` | 是否在字段内搜索；切换时关闭 popup、取消查询和输入法草稿，更新输入会话。 |
 | `maxVisibleItems` | `number` | popup 可见行数上限。 |
 | `readonly` | `boolean` | 只读状态。设为 `true` 会关闭 popup、清理查询展示并取消焦点。 |
 | `disabled` | `boolean` | 禁用状态。设为 `true` 会关闭 popup、清理查询展示并取消焦点。 |
@@ -184,6 +183,7 @@ interface TreeNode<T = any> {
 | `maxSummaryItems` | `number` | 默认摘要数量上限。 |
 | `isFocused` | `boolean` | 触发器或自有勾选树 popup 处于编辑焦点时为 `true`。 |
 | `requestFocus()` / `blur()` | `() => void` | 进入或离开整个逻辑编辑焦点；`blur()` 同时关闭自有 popup。 |
+| `refreshTree()` | `() => void` | 原地修改节点、搜索或摘要配置后刷新候选和显示；保留 query、组合输入及仍可见的导航 key。 |
 | `getValue()` / `setValue(value)` | `() => string[]` / `(value: string[]) => void` | 读取副本或静默写入正式值。 |
 | `debugState()` | `DropCheckTreeEditDebugState` | 返回 popup、查询、展示、勾选、展开等调试状态。 |
 | `dispose()` | `void` | 关闭并释放 popup，注销焦点。 |
@@ -197,21 +197,21 @@ interface TreeNode<T = any> {
 - `checkedKeys` 存储的是已勾选叶子节点 key。
 - 点击叶子 checkbox 会勾选/取消该叶子。
 - 点击父节点 checkbox 会切换其下所有可勾选目标叶子。
-- 父节点根据子节点状态自动显示全选或半选。
+- 父节点根据当前候选范围的子节点状态自动显示全选或半选；未搜索时使用完整树范围。
 - `checkable: false` 的节点本身不作为勾选目标，但其可勾选子孙仍参与父子联动。
-- 勾选父节点不会自动展开折叠节点，也不会改变 popup 高度。
+- 勾选父节点不会自动展开折叠节点，也不会改变 popup Priority度。
 
 如果父节点只是分组，建议显式设置：
 
 ```ts
 const roots: TreeNode[] = [
   {
-    key: 'general-tech',
-    label: '支撑系统',
+    key: 'support-group',
+    label: 'Team group C',
     checkable: false,
     children: [
-      { key: 'lab', label: '检测部门' },
-      { key: 'imaging', label: '影像科' },
+      { key: 'lab', label: 'TeamInspection' },
+      { key: 'imaging', label: '影像Team' },
     ],
   },
 ]
@@ -221,19 +221,27 @@ const roots: TreeNode[] = [
 
 ## 点击区域
 
-当前交互边界：
-
 | 区域 | 行为 |
 | --- | --- |
-| 触发框 | 打开/关闭 popup。 |
-| 触发框清除按钮 | 清空 checked keys，触发 `onChange([], [])`。 |
-| popup 搜索框 | 输入查询文本。 |
-| 节点展开箭头 | 展开/折叠节点。 |
-| 节点 checkbox | 切换勾选。 |
-| 节点 label | 按 TreeView 行交互处理，不等同于 checkbox。 |
-| popup 外部点击 | 关闭 popup。点击触发框本身也会关闭 popup。 |
+| 字段文本 | 可搜索模式进入搜索并打开 popup；再次点击定位光标，支持拖选和双击选词，不关闭 popup。纯选择模式保留开关行为。 |
+| 已选计数 | 搜索时在字段右侧显示“已选 N 项”，不参与文本编辑；悬停显示完整已选名称，无法解析的 key 使用 key 本身。宽度不足时裁剪计数并优先保留输入空间。 |
+| 下拉箭Alpha | 切换 popup 开关。关闭时取消搜索并恢复摘要。 |
+| 清除按钮 | 清空全部 checked keys，取消 query，触发 `onChange([], [])`；tooltip 为“清空全部选择”。 |
+| 节点展开箭Alpha | 只展开或折叠，不勾选。 |
+| 节点 checkbox | 即时切换勾选，保留查询、popup 和字段焦点，方便连续选择。 |
+| 节点 label | 保持 TreeView 的行交互，不等同于 checkbox 点击。 |
+| popup 外部点击 | 结束查询、关闭 popup；已生效的勾选不会撤销。 |
 
-因此，不能假设“点击 label 等于勾选”。如果业务要求 label 也勾选，应先扩展 TreeView 的 check 模式交互，而不是在 DropCheckTreeEdit 里单独处理。
+## 摘要与字段内搜索
+
+未搜索时沿用 `summaryBuilder` / `maxSummaryItems` 的摘要，例如“TeamAlpha、TeamDevice +1”。进入搜索时，原生输入值为空，空字段显示“搜索…”；已有摘要不会被复制成查询文本。正在搜索时，左侧只编辑 query，右侧只读计数反映完整已选集合。
+
+```text
+普通状态：[ TeamAlpha、TeamDevice +1                 ▾ ]
+搜索状态：[ 检验│                 已选 3 项   ▾ ]
+```
+
+Escape、Tab、下拉箭Alpha关闭或失焦会取消查询并恢复摘要。字段仍聚焦时，下一次输入会重新进入搜索；删除或粘贴只编辑 query，不取消已选项。清空所有选择应使用清除按钮或显式赋值。
 
 ## 搜索
 
@@ -279,6 +287,20 @@ const field = new RenderDropCheckTreeEdit({
 
 `debugState()` 不会执行 `queryProcessor`，避免调试读取触发昂贵查询。
 
+## 过滤期间的选择范围
+
+完整 `checkedKeys` 独立于过滤树保存。一次勾选仅替换当前结果中合法勾选目标的状态，不覆盖过滤外或暂时无法解析的已选 key。父节点的全选/半选和递归勾选只针对当前过滤结果中的目标；清空查询后恢复完整树的状态。
+
+例如，已选“TeamAlpha”，搜索“Device吸”并勾选“TeamDevice”，最终值仍包含这两项；取消搜索结果里的勾选不会取消被过滤隐藏的“TeamAlpha”。
+
+合法目标按原始完整 roots 的 TreeView 勾选规则计算。过滤裁掉子节点后，原来的父节点不会因此被当成叶子提交；只命中父节点名称而没有可勾选后代的结果保留为分组，不能作为新叶子值提交。自定义 `queryProcessor` 返回的未知 key 也不会作为新的勾选目标；远程结果应先更新完整 `roots`。回调的 `nodes` 从完整当前 roots 解析，而不是返回投影克隆节点。
+
+`roots` 赋值和 `refreshTree()` 保留当前 query、组合输入及仍可见的导航目标；目标被删除或不再可见时清除导航，Enter 不会误勾选其他行。刷新不会静默删除无法解析的已选 key；业务可通过 `checkedKeys` 或 `setValue()` 更新正式值。
+
+赋值 `checkedKeys` 保留当前查询并刷新候选；`setValue()` 在值实际改变时静默关闭 popup、取消查询并同步正式值，组合输入会结束并隔离旧输入载体的迟到事件。传入相同数组值时保持原来的无操作行为。
+
+查询结果按 query、roots、checkedKeys 或显式刷新缓存；勾选改变时也会重新执行 `queryProcessor`，因为上下文包含 checkedKeys。绘制、布局和 `debugState()` 不执行业务查询。查询回调引起的数据重绑、模式切换、关闭或销毁会使旧结果失效；勾选回调可以关闭并重新打开 popup，过期回调不会刷新或关闭新的会话。
+
 ## 展开策略
 
 打开 popup 时展开 key 计算规则：
@@ -297,7 +319,7 @@ const field = new RenderDropCheckTreeEdit({
   roots,
   checkedKeys: ['lab'],
   expandedKeysOnOpen: ({ checkedKeys }) => {
-    return checkedKeys.length > 0 ? ['general-tech'] : []
+    return checkedKeys.length > 0 ? ['support-group'] : []
   },
 })
 ```
@@ -306,8 +328,8 @@ const field = new RenderDropCheckTreeEdit({
 
 默认摘要使用已勾选节点 label：
 
-- 勾选数量小于等于 `maxSummaryItems`：显示全部，例如 `研发部、设计部`。
-- 勾选数量超出上限：显示前 N 项加数量，例如 `研发部、设计部 +1`。
+- 勾选数量小于等于 `maxSummaryItems`：显示全部，例如 `TeamAlpha、TeamDevice`。
+- 勾选数量超出上限：显示前 N 项加数量，例如 `TeamAlpha、TeamDevice +1`。
 
 自定义摘要：
 
@@ -322,20 +344,28 @@ const field = new RenderDropCheckTreeEdit({
 })
 ```
 
-当摘要被折叠或触发框宽度不足时，控件会把完整已选 label 列表放入 tooltip。placeholder 和搜索展示状态不会生成该 tooltip。
+当摘要被折叠或触发框宽度不足时，控件会把完整已选 label 列表放入 tooltip。placeholder 和查询文本不生成已选摘要 tooltip；搜索期间可在独立已选计数区域悬停查看完整名称。
 
 ## 键盘行为
 
+可搜索模式：
+
 | 操作 | 行为 |
 | --- | --- |
-| `Enter` / `Space` / `ArrowDown` | 触发框聚焦且 popup 未打开时打开 popup。 |
-| 输入普通字符 | `searchable === true` 且 popup 未打开时，以该字符作为初始查询打开 popup。 |
-| `Backspace` / `Delete` | 有清除按钮时清空。 |
-| `Escape` | popup 打开时关闭 popup 并清理查询展示。 |
-| `Tab` | popup 打开时关闭 popup，返回 `false` 让焦点继续移动。 |
-| popup 内方向键 / Enter | 转交给 TreeView。 |
+| 字符、粘贴、输入法 | 字段内编辑 query，打开并刷新下方树，不改变正式选择。 |
+| Enter（popup 未打开） | 进入搜索并打开 popup，不直接勾选。 |
+| 首次 ArrowDown / ArrowUp | 打开 popup 并建立导航：优先可见的已勾选目标或其全选/半选祖先，否则首行/末行；后续逐行有界移动。 |
+| ArrowLeft / ArrowRight | 有导航时执行父子树导航和展开折叠；文本编辑态交给原生光标。 |
+| Enter / Space（已有导航） | 切换可勾选目标，保留 query 和 popup。不可勾选分类只展开关闭的分支，不提交分类。 |
+| Enter（popup 已打开但无导航） | 消费事件，不勾选，不触发表单默认提交。 |
+| Space（无导航） | 输入普通空格。 |
+| Home / End、Backspace / Delete、普通字符、带修饰键的编辑快捷键 | 退出候选导航，交给字段的原生编辑处理。删除查询不会清空已选集合。 |
+| Escape | 取消查询并恢复摘要，不撤销勾选。 |
+| Tab / Shift+Tab | 取消查询并关闭 popup，继续移动焦点。 |
 
-只读或禁用状态不会注册焦点，也不会打开 popup。
+组合输入期间的方向键和 Enter 留给输入法，不导航、不勾选；外部监听 `preventDefault()` 后不执行默认导航和勾选。
+
+`searchable: false` 保留原来的点击、Enter/Space/ArrowDown 打开、树焦点和键盘规则，以及 clearable 时 Backspace/Delete 清除。没有字段文本输入会话。
 
 ## Popup 布局和滚动
 
@@ -345,14 +375,14 @@ popup 宽度：
 panelW = clamp(max(280, anchorWidth), viewportWidth - 16)
 ```
 
-popup 高度：
+popup Priority度：
 
 - 按 TreeView 可见节点数计算。
 - 可见节点数最多为 `maxVisibleItems`。
-- 搜索框开启时额外占用一行输入框高度和 padding。
+- 搜索模式也不占用独立搜索框行。
 - 位置会限制在 viewport 8px inset 内。
 
-当节点数量超过可见高度时，内部 TreeView 自己处理滚动和滚动条。popup 内滚轮会被消费，即使当前树没有溢出，也不会把滚动传递到底层页面。
+当节点数量超过可见Priority度时，内部 TreeView 自己处理滚动和滚动条。popup 内滚轮会被消费，即使当前树没有溢出，也不会把滚动传递到底层页面。
 
 ## 状态、只读和禁用
 
@@ -361,7 +391,7 @@ popup 高度：
 | `readonly` | 显示锁图标和只读底色，不可聚焦、不可打开、不可清除。 |
 | `disabled` | 禁用视觉，不可聚焦、不可打开、不可清除。 |
 | `status` | 影响触发框边框/状态色，适合校验状态。 |
-| `helperText` | 显示在字段下方，并影响组件布局高度。 |
+| `helperText` | 显示在字段下方，并影响组件布局Priority度。 |
 
 设置 `readonly` 或 `disabled` 为 `true` 时，已打开 popup 会立即关闭，查询展示会清空。
 
@@ -387,16 +417,18 @@ const debug = field.debugState()
 | `filteredCount` | popup 打开时为过滤树节点数；关闭时为完整树节点数。 |
 | `expandedKeys` | popup 当前展开 key。 |
 
-`debugState()` 适合测试和诊断，不应作为业务数据源。
+`debugState()` 适合测试和Catalog，不应作为业务数据源。
 
 ## 生命周期
 
 `dispose()` 会：
 
 - 关闭 popup。
-- 释放 popup 内 TreeView 和搜索输入会话。
+- 释放 popup 内 TreeView 和字段输入会话，隔离过期回调。
 - 注销焦点。
 - 清理 hover/focus 状态。
+
+隐藏自身或祖先、detach、readonly/disabled 会关闭候选并结束输入、拖选与捕获；隐藏再显示不会复活旧的按下动作或消耗旧动作上的 once 监听。
 
 当页面卸载、表单销毁或字段不再使用时，应 dispose 该控件。`roots` 中的业务对象仍由业务持有，不由控件释放。
 
@@ -416,7 +448,7 @@ const debug = field.debugState()
 
 ### 为什么勾选父节点后没有展开？
 
-这是预期行为。父节点 checkbox 会切换子孙可勾选目标，但不会改变展开状态，也不会改变折叠区域高度。
+这是预期行为。父节点 checkbox 会切换子孙可勾选目标，但不会改变展开状态，也不会改变折叠区域Priority度。
 
 ### checkedKeys 为什么只包含叶子？
 

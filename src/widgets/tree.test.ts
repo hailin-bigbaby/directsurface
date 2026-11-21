@@ -7,6 +7,8 @@ import { TextMeasurer } from '../core/text_measurer'
 import { ImGuiDarkTheme, ImGuiLightTheme } from '../theme/default_theme'
 import { blendColor, deriveScrollbarStyle, deriveTreeStyle, resolveBgColor, resolveTextColor } from '../theme/component_styles'
 import { createTheme, colorToCSS } from '../theme/theme'
+import { RenderStackPanel } from '../layout/render_flex'
+import { RenderTextBox } from './text_field'
 import { RenderTreeView, type TreeNode } from './tree'
 
 function makeRoots(count: number): TreeNode[] {
@@ -1443,5 +1445,195 @@ describe('TreeView automatic horizontal content scrolling', () => {
     tree.measure({ minWidth: 0, maxWidth: 500, minHeight: 0, maxHeight: 800 }, { theme: ImGuiLightTheme })
     expect(tree.debugState()).toEqual(before)
     tree.dispose()
+  })
+})
+
+describe('TreeView owned navigation', () => {
+  it('navigates and activates without registering or taking real focus from its owner', () => {
+    const input = new RenderTextBox({ value: 'owner' })
+    input.requestFocus()
+    const activate = vi.fn()
+    const tree = new RenderTreeView({ focusMode: 'owner', roots: [{ key: 'root', label: 'Root', selectable: false, children: [{ key: 'leaf', label: 'Leaf' }] }], onActivate: activate })
+    layout(tree, 240, 140)
+    tree.focusIn()
+    expect(tree.isFocused).toBe(false)
+    expect(FocusManager.instance.scopeStack[0]?.focusables).not.toContain(tree)
+    const key = (value: string) => tree.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: value, cancelable: true }))
+    expect(key('Enter')).toBe(false)
+    key('ArrowDown')
+    expect(tree.navigationKey).toBe('root')
+    key('ArrowRight')
+    key('ArrowDown')
+    expect(tree.navigationKey).toBe('leaf')
+    key('Enter')
+    expect(activate).toHaveBeenCalledOnce()
+    expect(FocusManager.instance.current).toBe(input)
+    expect(tree.isFocused).toBe(false)
+    expect(tree.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'Home' }))).toBe(false)
+    tree.dispose()
+    input.dispose()
+  })
+
+  it('restores navigation by stable key and clears it when a node becomes hidden or disappears', () => {
+    const tree = new RenderTreeView({ focusMode: 'owner', roots: [{ key: 'root', label: 'Root', children: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }] }], defaultExpandedKeys: ['root'] })
+    layout(tree, 240, 140)
+    expect(tree.setNavigationKey('b')).toBe(true)
+    tree.setRoots([{ key: 'root', label: 'Root', children: [{ key: 'b', label: 'B' }, { key: 'a', label: 'A' }] }])
+    expect(tree.navigationKey).toBe('b')
+    tree.expandedKeys = []
+    expect(tree.navigationKey).toBe(null)
+    expect(tree.setNavigationKey('missing')).toBe(false)
+    tree.expandedKeys = ['root']
+    tree.setNavigationKey('a')
+    tree.setRoots([])
+    expect(tree.navigationKey).toBe(null)
+    tree.dispose()
+  })
+
+  it('respects prevented events and disabled state and keeps pointer expansion focus on the owner', () => {
+    const input = new RenderTextBox({ value: 'owner' })
+    input.requestFocus()
+    const tree = new RenderTreeView({ focusMode: 'owner', roots: [{ key: 'root', label: 'Root', selectable: false, children: [{ key: 'leaf', label: 'Leaf' }] }] })
+    layout(tree, 240, 140)
+    const event = new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true })
+    event.preventDefault()
+    expect(tree.handleOwnedKeyDown(event)).toBe(false)
+    expect(tree.navigationKey).toBe(null)
+    const state = tree.debugState()
+    const point = { x: deriveTreeStyle(ImGuiDarkTheme).paddingH + state.indentWidth / 2, y: state.rowHeight / 2 }
+    tree.onPointerDown({ pointerId: 1, type: 'down', position: point })
+    expect(tree.expandedKeys).toContain('root')
+    expect(FocusManager.instance.current).toBe(input)
+    expect(tree.isFocused).toBe(false)
+    tree.disabled = true
+    expect(tree.navigationKey).toBe(null)
+    expect(tree.setNavigationKey('leaf')).toBe(false)
+    tree.dispose()
+    input.dispose()
+  })
+})
+
+describe('TreeView owned check navigation', () => {
+  it('releases the captured old pointer separately when blur creates a different new capture', () => {
+    const parent = new RenderStackPanel(), input = new RenderTextBox({ value: 'query' })
+    const tree = new RenderTreeView({ focusMode: 'owner', selectionMode: 'check', roots: makeRoots(30).map(node => ({ ...node, label: node.label.repeat(15) })) })
+    parent.addChild(input); parent.addChild(tree); layout(tree, 160, 100)
+    input.requestFocus()
+    const old = (tree as any)._scrollbarGeometry('vertical').thumbHitRect, oldRelease = vi.fn(), newRelease = vi.fn()
+    tree.onPointerDown({ type: 'down', pointerId: 1, position: { x: old.x + old.width / 2, y: old.y + old.height / 2 }, setPointerCapture: vi.fn(), releasePointerCapture: oldRelease })
+    input.subscribeBlur(() => {
+      parent.visible = true
+      const next = (tree as any)._scrollbarGeometry('horizontal').thumbHitRect
+      tree.onPointerDown({ type: 'down', pointerId: 2, position: { x: next.x + next.width / 2, y: next.y + next.height / 2 }, setPointerCapture: vi.fn(), releasePointerCapture: newRelease })
+    })
+    parent.visible = false
+    expect(oldRelease).toHaveBeenCalledOnce()
+    expect(newRelease).not.toHaveBeenCalled()
+    expect((tree as any)._hScrollbar.dragging).toBe(true)
+    tree.onPointerUp({ type: 'up', pointerId: 2, position: { x: 10, y: 95 } })
+    expect(newRelease).toHaveBeenCalledOnce()
+    parent.dispose()
+  })
+
+  it('checks selectable=false groups through Enter or Space without moving native focus or expanding them', () => {
+    const input = new RenderTextBox({ value: 'query' }); input.requestFocus()
+    const onCheck = vi.fn(), onActivate = vi.fn()
+    const tree = new RenderTreeView({ focusMode: 'owner', selectionMode: 'check', roots: [{ key: 'group', label: 'Group', selectable: false, children: [{ key: 'a', label: 'Alpha' }, { key: 'disabled', label: 'Disabled', checkable: false }] }], onCheck, onActivate })
+    layout(tree, 240, 100)
+    const key = (key: string) => tree.handleOwnedKeyDown(new KeyboardEvent('keydown', { key, cancelable: true }))
+    expect(key('Enter')).toBe(false); expect(key(' ')).toBe(false)
+    key('ArrowDown'); key('Enter')
+    expect(tree.checkedKeys).toEqual(['a'])
+    expect(tree.expandedKeys).toEqual([])
+    expect(onCheck).toHaveBeenCalledOnce()
+    key(' ')
+    expect(tree.checkedKeys).toEqual([])
+    expect(onActivate).not.toHaveBeenCalled()
+    expect(FocusManager.instance.current).toBe(input)
+    expect(tree.isFocused).toBe(false)
+    tree.dispose(); input.dispose()
+  })
+
+  it('expands a non-checkable classification without emitting a check or activation', () => {
+    const onCheck = vi.fn(), activate = vi.fn()
+    const tree = new RenderTreeView({ focusMode: 'owner', selectionMode: 'check', roots: [{ key: 'group', label: 'Group', checkable: false, children: [{ key: 'a', label: 'Alpha' }] }], onCheck, onActivate: activate })
+    layout(tree)
+    tree.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+    tree.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(tree.expandedKeys).toEqual(['group'])
+    expect(tree.checkedKeys).toEqual([])
+    expect(onCheck).not.toHaveBeenCalled(); expect(activate).not.toHaveBeenCalled()
+    tree.dispose()
+  })
+
+  it.each(['ArrowDown', 'ArrowUp'])('establishes navigation at a checked visible node on the first %s', key => {
+    const tree = new RenderTreeView({ focusMode: 'owner', selectionMode: 'check', roots: makeRoots(5), checkedKeys: ['node-3'] })
+    layout(tree)
+    tree.handleOwnedKeyDown(new KeyboardEvent('keydown', { key }))
+    expect(tree.navigationKey).toBe('node-3')
+    tree.dispose()
+  })
+
+  it.each(['self', 'ancestor', 'disabled', 'detach', 'dispose'] as const)('cancels owner navigation and old scrollbar dragging on %s', action => {
+    const parent = new RenderStackPanel()
+    const tree = new RenderTreeView({ focusMode: 'owner', selectionMode: 'check', roots: makeRoots(30) })
+    parent.addChild(tree); layout(tree, 160, 100)
+    tree.setNavigationKey('node-0')
+    const thumb = (tree as any)._scrollbarGeometry('vertical').thumbHitRect
+    const position = { x: thumb.x + thumb.width / 2, y: thumb.y + thumb.height / 2 }, release = vi.fn(), capture = vi.fn()
+    tree.onPointerDown({ type: 'down', pointerId: 1, position, setPointerCapture: capture, releasePointerCapture: release })
+    expect(capture).toHaveBeenCalledOnce()
+    if (action === 'self') { tree.visible = false; tree.visible = true }
+    if (action === 'ancestor') { parent.visible = false; expect(tree.setNavigationKey('node-1')).toBe(false); parent.visible = true }
+    if (action === 'disabled') tree.disabled = true
+    if (action === 'detach') tree.detach()
+    if (action === 'dispose') tree.dispose()
+    expect(tree.navigationKey).toBe(null)
+    expect((tree as any)._vScrollbar.dragging).toBe(false)
+    expect(release).toHaveBeenCalledOnce()
+    const before = tree.debugState().scrollY
+    tree.onPointerMove({ type: 'move', pointerId: 1, position: { x: position.x, y: position.y + 30 } })
+    tree.onPointerUp({ type: 'up', pointerId: 1, position })
+    expect(tree.debugState().scrollY).toBe(before)
+    expect(tree.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(false)
+    parent.dispose()
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('clears old navigation before blur and keeps the fresh checked target after redisplay', () => {
+    const parent = new RenderStackPanel(), input = new RenderTextBox({ value: 'query' })
+    const tree = new RenderTreeView({ focusMode: 'owner', selectionMode: 'check', roots: makeRoots(5) })
+    parent.addChild(input); parent.addChild(tree); layout(tree, 160, 100)
+    input.requestFocus(); tree.setNavigationKey('node-0')
+    input.subscribeBlur(() => { parent.visible = true; expect(tree.navigationKey).toBe(null); tree.setNavigationKey('node-2') })
+    parent.visible = false
+    expect(tree.navigationKey).toBe('node-2')
+    tree.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(tree.checkedKeys).toEqual(['node-2'])
+    parent.dispose()
+  })
+
+  it.each(['up', 'hide'] as const)('preserves a fresh horizontal drag started while releasing the old vertical drag on %s', terminal => {
+    const parent = new RenderStackPanel()
+    const tree = new RenderTreeView({ focusMode: 'owner', selectionMode: 'check', roots: makeRoots(30).map(node => ({ ...node, label: node.label.repeat(15) })) })
+    parent.addChild(tree); layout(tree, 160, 100)
+    const vertical = (tree as any)._scrollbarGeometry('vertical').thumbHitRect
+    const position = { x: vertical.x + vertical.width / 2, y: vertical.y + vertical.height / 2 }
+    const freshRelease = vi.fn()
+    const oldRelease = vi.fn(() => {
+      parent.visible = true
+      const horizontal = (tree as any)._scrollbarGeometry('horizontal').thumbHitRect
+      tree.onPointerDown({ type: 'down', pointerId: 2, position: { x: horizontal.x + horizontal.width / 2, y: horizontal.y + horizontal.height / 2 }, setPointerCapture: vi.fn(), releasePointerCapture: freshRelease })
+    })
+    tree.onPointerDown({ type: 'down', pointerId: 1, position, setPointerCapture: vi.fn(), releasePointerCapture: oldRelease })
+    if (terminal === 'up') tree.onPointerUp({ type: 'up', pointerId: 1, position })
+    else parent.visible = false
+    expect(oldRelease).toHaveBeenCalledOnce()
+    expect((tree as any)._hScrollbar.dragging).toBe(true)
+    expect(freshRelease).not.toHaveBeenCalled()
+    const horizontal = (tree as any)._scrollbarGeometry('horizontal').thumbHitRect
+    tree.onPointerUp({ type: 'up', pointerId: 2, position: { x: horizontal.x, y: horizontal.y } })
+    expect(freshRelease).toHaveBeenCalledOnce()
+    parent.dispose()
   })
 })

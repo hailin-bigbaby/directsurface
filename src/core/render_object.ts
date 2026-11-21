@@ -12,6 +12,7 @@ import {
 import type { PaintContext } from '../rendering/paint_context'
 import { HitTestResult, type HitTestTarget } from '../gestures/hit_test'
 import { PopupManager } from './popup_manager'
+import { FocusManager } from './focus_manager'
 import { ImGuiDarkTheme } from '../theme/default_theme'
 import {
   themeMetricSignature,
@@ -223,13 +224,27 @@ export abstract class RenderObject {
   set visible(value: boolean) {
     if (this._visible === value) return
     this._visible = value
-    if (!value) {
-      PopupManager.instance.closeOwnedBy(this)
-      this.size = { width: 0, height: 0 }
-    }
-    this.onVisibilityChanged(value)
-    this.markNeedsLayout()
-    this.markNeedsPaint()
+    const hiddenCleanup: (() => void)[] = []
+    runCleanupSteps([
+      () => {
+        if (value) return
+        const descendants = this._collectHiddenDescendants()
+        runCleanupSteps(descendants.map(node => () => {
+          hiddenCleanup.push(node.captureAncestorHiddenCleanup())
+        }))
+      },
+      () => {
+        if (!value) {
+          this.size = { width: 0, height: 0 }
+          FocusManager.clearFocusWithinIfInitialized(this)
+        }
+      },
+      () => { if (!this._visible) PopupManager.instance.closeOwnedBy(this) },
+      () => runCleanupSteps(hiddenCleanup),
+      () => { if (this._visible === value) this.onVisibilityChanged(value) },
+      () => this.markNeedsLayout(),
+      () => this.markNeedsPaint(),
+    ])
   }
 
   get parent(): RenderObject | undefined { return this._parent }
@@ -346,7 +361,7 @@ export abstract class RenderObject {
 
   markNeedsPaint(damageRect?: Rect): void {
     if (this._needsPaint) {
-      // Re-register an already dirty node after an offscreen paint request was consumed.
+      // A descendant may have set this flag, or an offscreen request may already be consumed.
       this._owner?.requestPaint(this, damageRect)
       if (PopupManager.instance.hasOverlays) PopupManager.instance.requestPaint()
       return
@@ -521,6 +536,25 @@ export abstract class RenderObject {
   abstract visitChildren(visitor: (child: RenderObject) => void): void
   prepareForRenderOrHitTest(): void {}
   protected onVisibilityChanged(_visible: boolean): void {}
+  protected onAncestorHidden(): void {}
+  protected captureAncestorHiddenCleanup(): () => void {
+    return () => this.onAncestorHidden()
+  }
+
+  private _collectHiddenDescendants(): RenderObject[] {
+    // Snapshot before callbacks: reparenting or redisplaying must not revive old sessions.
+    const descendants: RenderObject[] = []
+    const visited = new Set<RenderObject>([this])
+    const collect = (node: RenderObject): void => node.visitChildren(child => {
+      if (visited.has(child)) return
+      visited.add(child)
+      descendants.push(child)
+      collect(child)
+    })
+    collect(this)
+    return descendants
+  }
+
   visitContentChildren(visitor: (child: RenderObject) => void): void {
     this.visitChildren(visitor)
   }

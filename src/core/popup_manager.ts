@@ -1,4 +1,4 @@
-import type { Offset, Rect, RenderObject } from '../core/render_object'
+import { RenderObject, type Offset, type Rect } from '../core/render_object'
 import type { AnimationClock } from '../animation/animation_clock'
 import { isPrimaryPointerButton, type PointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
 import {
@@ -398,7 +398,7 @@ export class PopupManager {
     try {
       for (const entry of [...this._stack]) {
         if (!entry.popup.observePointer || !this._stack.includes(entry)) continue
-        const blocked = entry.interactionMode !== 'popup' && FocusManager.instance.hasModalScope
+        const blocked = entry.interactionMode !== 'popup' && this._isBlockedByModalScope(entry)
         try {
           const context = this._context(entry.popup)
           if (!this._stack.includes(entry)) continue
@@ -1050,12 +1050,19 @@ export class PopupManager {
     }
   }
 
+  private _isBlockedByModalScope(entry: PopupStackEntry): boolean {
+    if (!FocusManager.instance.hasModalScope) return false
+    if (entry.interactionMode !== 'nonmodal') return true
+    // A field inside a modal may own candidates without moving its input focus.
+    return !(entry.owner instanceof RenderObject && FocusManager.instance.allowsKeyboardBindingSource(entry.owner))
+  }
+
   private _findTopmostHit(point: Offset): PopupHitResult {
     const stackSnapshot = [...this._stack]
     for (let i = stackSnapshot.length - 1; i >= 0; i--) {
       const entry = stackSnapshot[i]!
       if (entry.interactionMode === 'passive') continue
-      if (entry.interactionMode === 'nonmodal' && FocusManager.instance.hasModalScope) continue
+      if (entry.interactionMode === 'nonmodal' && this._isBlockedByModalScope(entry)) continue
       const context = this._context(entry.popup)
       if (!this._isStackSnapshotCurrent(stackSnapshot)) return INVALIDATED_POPUP_HIT
       const hit = this.withContextFor(

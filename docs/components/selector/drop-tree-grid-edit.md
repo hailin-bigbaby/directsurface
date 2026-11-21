@@ -2,10 +2,9 @@
 
 > **通用布局能力**：`RenderDropTreeGridEdit` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；下拉树表的 popup 尺寸使用选择器浮层配置。详见[组件通用布局属性](../common-layout-properties.md)。
 
-
 DirectSurface UI 的树表单选下拉公共类名是 `RenderDropTreeGridEdit`。它用于从树形数据中选择一个节点，同时在 popup 中用多列表格展示节点的编码、分类、规格、拼音码等字段。
 
-`DropTreeGridEdit` 适合“有层级，又需要多列信息”的目录选择。触发字段负责表单布局、已选 label、meta 文本、焦点、只读禁用和清除；popup 内部组合 `RenderTreeGrid`，负责树表列、展开折叠、键盘导航、滚动、查询和右下角拖拽调整尺寸。
+`DropTreeGridEdit` 适合“有层级，又需要多列信息”的目录选择。触发字段负责表单布局、已选 label、meta 文本、焦点、只读禁用和清除；`searchable: true` 时直接在字段内输入搜索，下方 popup 只显示表Alpha和树表候选；内部组合 `RenderTreeGrid`，保留列信息、展开折叠、滚动和右下角拖拽调整尺寸。
 
 ## API 总览
 
@@ -50,7 +49,7 @@ import {
 
 - 候选项是树形目录，并且节点需要多列字段。
 - 只能选择一个节点。
-- 需要同时查看名称、编码、分类、负责部门、规格等字段。
+- 需要同时查看名称、编码、分类、执行Team、规格等字段。
 - 需要输入关键字过滤树表。
 - 需要 popup 初始展开到当前选中路径，或按业务指定展开节点。
 
@@ -66,26 +65,26 @@ import {
 ```ts
 import { RenderDropTreeGridEdit, type GridColumnDef, type TreeGridNode } from 'directsurface'
 
-interface ExamDirectoryRow {
+interface InventoryDirectoryRow {
   name: string
   code: string
   category: string
   py?: string
 }
 
-const examColumns: GridColumnDef<ExamDirectoryRow>[] = [
+const examColumns: GridColumnDef<InventoryDirectoryRow>[] = [
   { type: 'text', key: 'name', title: '项目名称', width: 220, fixed: true },
   { type: 'text', key: 'code', title: '项目编码', width: 96 },
   { type: 'text', key: 'category', title: '目录分类', width: 96 },
 ]
 
-const examRoots: TreeGridNode<ExamDirectoryRow>[] = [
+const examRoots: TreeGridNode<InventoryDirectoryRow>[] = [
   {
     key: 'exam-root',
-    row: { name: '服务目录', code: 'EX', category: '目录', py: 'jcml' },
+    row: { name: 'Inventory', code: 'EX', category: '目录', py: 'jcml' },
     selectable: false,
     children: [
-      { key: 'exam-ct', row: { name: '头颅 CT', code: 'IMG301', category: '影像', py: 'tlct' } },
+      { key: 'exam-ct', row: { name: 'Alpha product', code: 'SKU301', category: '影像', py: 'tlct' } },
     ],
   },
 ]
@@ -95,7 +94,7 @@ const examTreeGridState = {
   examName: '',
 }
 
-const examTreeGrid = new RenderDropTreeGridEdit<ExamDirectoryRow>({
+const examTreeGrid = new RenderDropTreeGridEdit<InventoryDirectoryRow>({
   columns: examColumns,
   roots: examRoots,
   treeColumnKey: 'name',
@@ -130,20 +129,20 @@ const examTreeGrid = new RenderDropTreeGridEdit<ExamDirectoryRow>({
 `TreeGridNode<T>` 的 `row` 承载业务字段：
 
 ```ts
-interface CategoryDirectoryRow {
+interface CatalogDirectoryRow {
   name: string
   code: string
   category: string
   py?: string
 }
 
-const categoryRoots: TreeGridNode<CategoryDirectoryRow>[] = [
+const catalogRoots: TreeGridNode<CatalogDirectoryRow>[] = [
   {
     key: 'diag-root',
-    row: { name: '项目目录', code: 'ITEM', category: '目录', py: 'xmml' },
+    row: { name: 'Catalog', code: 'DX', category: '目录', py: 'zdml' },
     selectable: false,
     children: [
-      { key: 'item-office', row: { name: '办公用品', code: 'ITEM-01', category: '项目', py: 'bgyp' } },
+      { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06', category: 'Catalog', py: 'shhxdgr' } },
     ],
   },
 ]
@@ -161,14 +160,14 @@ const categoryRoots: TreeGridNode<CategoryDirectoryRow>[] = [
 列定义使用 `GridColumnDef<T>`，`treeColumnKey` 必须指向其中一列：
 
 ```ts
-interface CategoryColumnRow {
+interface CatalogColumnRow {
   name: string
   code: string
   category: string
 }
 
-const categoryColumns: GridColumnDef<CategoryColumnRow>[] = [
-  { type: 'text', key: 'name', title: '分类名称', width: 220, fixed: true },
+const catalogColumns: GridColumnDef<CatalogColumnRow>[] = [
+  { type: 'text', key: 'name', title: 'Item name', width: 220, fixed: true },
   { type: 'text', key: 'code', title: '编码', width: 96 },
   { type: 'text', key: 'category', title: '分类', width: 96 },
 ]
@@ -180,7 +179,7 @@ const categoryColumns: GridColumnDef<CategoryColumnRow>[] = [
 
 `RenderDropTreeGridEdit<T>` 实现 `ValueEditor<string, ..., TreeGridNode<T> | null>`，可以直接绑定字符串字段。选择事件的 `detail` 是包含 `key` 和 `row` 的树表节点，清除时为 `null`；`setValue()` 保持静默。
 
-触发框、popup 搜索框和树表共同组成一次逻辑焦点会话。焦点进入 popup 不会触发 blur 校验；只有离开整个字段、显式调用 `blur()`，或切换为 disabled/readonly 时才发布一次 blur。
+可搜索模式中，真实编辑焦点和输入法始终保留在字段，树表只维护候选导航行。字段和自有 popup 共同组成一次逻辑焦点会话；离开字段、显式调用 `blur()`、隐藏自身或父容器，或切换为 disabled/readonly 时结束会话并发布一次 blur。纯选择模式仍由 popup 内的树表接收键盘焦点。
 
 ## RenderDropTreeGridEdit 构造参数
 
@@ -194,15 +193,15 @@ const categoryColumns: GridColumnDef<CategoryColumnRow>[] = [
 | `labelKey` | `keyof T & string` | 必填 | 触发字段主显示文本字段。 |
 | `value` | `string` | `''` | 当前选中节点 key。 |
 | `metaKey` | `keyof T & string` | `undefined` | 已选节点附加显示字段，例如编码、规格。 |
-| `metaFormatter` | `(node: TreeGridNode<T>) => string` | `undefined` | 自定义附加显示文本。优先级高于 `metaKey`。 |
+| `metaFormatter` | `(node: TreeGridNode<T>) => string` | `undefined` | 自定义附加显示文本。优先级Priority于 `metaKey`。 |
 | `placeholder` | `string` | `'请选择...'` | 未选中时显示的提示文本。 |
 | `onChange` | `(value: string, node: TreeGridNode<T> \| null) => void` | `undefined` | 选中或清除时触发。清除时 `node` 为 `null`。 |
-| `searchable` | `boolean` | `true` | 是否允许输入关键字查询，并在 popup 顶部显示搜索框。 |
-| `maxVisibleItems` | `number` | `8` | popup 树表最多按多少个可见节点计算自然高度。 |
+| `searchable` | `boolean` | `true` | 是否在字段内输入关键字查询；popup 不再单独显示搜索框。`false` 保留纯选择模式。 |
+| `maxVisibleItems` | `number` | `8` | popup 树表最多按多少个可见节点计算自然Priority度。 |
 | `readonly` | `boolean` | `false` | 只读。不可聚焦、不可打开、不可清除，显示锁图标。 |
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可打开、不可清除。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单状态。可选 `'default'`、`'success'`、`'warning'`、`'error'`。 |
-| `helperText` | `string` | `''` | 字段下方帮助或错误文案。会增加组件高度。 |
+| `helperText` | `string` | `''` | 字段下方帮助或错误文案。会增加组件Priority度。 |
 | `prefixText` | `string` | `''` | 输入区域左侧固定文本。 |
 | `suffixText` | `string` | `''` | 输入区域右侧固定文本。 |
 | `clearable` | `boolean` | `false` | 有值、非禁用、非只读时显示清除按钮，并允许 Backspace/Delete 清除。 |
@@ -212,36 +211,36 @@ const categoryColumns: GridColumnDef<CategoryColumnRow>[] = [
 | `queryProcessor` | `DropTreeGridEditQueryProcessor<T>` | `defaultDropTreeGridEditQueryProcessor(queryTextBuilder)` | 自定义查询函数。 |
 
 ```ts
-interface CategoryTreeGridRow {
+interface CatalogTreeGridRow {
   name: string
   code: string
   category: string
 }
-const categoryTreeGridColumns: GridColumnDef<CategoryTreeGridRow>[] = [
-  { type: 'text', key: 'name', title: '分类名称', width: 220 },
+const catalogTreeGridColumns: GridColumnDef<CatalogTreeGridRow>[] = [
+  { type: 'text', key: 'name', title: 'Item name', width: 220 },
   { type: 'text', key: 'code', title: '编码', width: 96 },
 ]
-const categoryTreeGridRoots: TreeGridNode<CategoryTreeGridRow>[] = [
+const catalogTreeGridRoots: TreeGridNode<CatalogTreeGridRow>[] = [
   {
     key: 'diag-root',
-    row: { name: '项目目录', code: 'ITEM', category: '目录' },
-    children: [{ key: 'item-office', row: { name: '办公用品', code: 'ITEM-01', category: '项目' } }],
+    row: { name: 'Catalog', code: 'DX', category: '目录' },
+    children: [{ key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06', category: 'Catalog' } }],
   },
 ]
-const categoryTreeGrid = new RenderDropTreeGridEdit<CategoryTreeGridRow>({
-  columns: categoryTreeGridColumns,
-  roots: categoryTreeGridRoots,
+const catalogTreeGrid = new RenderDropTreeGridEdit<CatalogTreeGridRow>({
+  columns: catalogTreeGridColumns,
+  roots: catalogTreeGridRoots,
   treeColumnKey: 'name',
   labelKey: 'name',
   metaKey: 'code',
-  placeholder: '检索分类目录',
+  placeholder: '检索Catalog',
   searchable: true,
   maxVisibleItems: 8,
   clearable: true,
   expandedKeysOnOpen: ['diag-root'],
   onChange: (value, node) => {
-    state.categoryKey = value
-    state.categoryName = node?.row.name ?? ''
+    state.catalogKey = value
+    state.catalogName = node?.row.name ?? ''
   },
 })
 ```
@@ -257,7 +256,7 @@ const categoryTreeGrid = new RenderDropTreeGridEdit<CategoryTreeGridRow>({
 | `value` | `string` | 是 | 当前选中节点 key。赋值会转成字符串并重绘；popup 打开时会同步 selectedKey。 |
 | `placeholder` | `string` | 是 | 提示文本。公开字段。 |
 | `onChange` | `(value: string, node: TreeGridNode<T> \| null) => void \| undefined` | 是 | 值变化回调。 |
-| `searchable` | `boolean` | 是 | 是否允许搜索。公开字段；修改后下一次打开 popup 生效。 |
+| `searchable` | `boolean` | 是 | 是否在字段内搜索。切换模式会关闭当前 popup、取消草稿并切换输入会话。 |
 | `maxVisibleItems` | `number` | 是 | popup 最大可见节点数。公开字段；修改后下一次打开 popup 生效。 |
 | `readonly` | `boolean` | 是 | 只读状态。设为 `true` 会关闭 popup、清理 query、失焦并注销焦点。 |
 | `disabled` | `boolean` | 是 | 禁用状态。设为 `true` 会关闭 popup、清理 query、失焦并注销焦点。 |
@@ -274,7 +273,7 @@ const categoryTreeGrid = new RenderDropTreeGridEdit<CategoryTreeGridRow>({
 | `queryProcessor` | `DropTreeGridEditQueryProcessor<T> \| undefined` | 是 | 自定义查询函数。公开字段。 |
 | `isFocused` | `boolean` | 否 | 触发器或自有树表 popup 处于编辑焦点时为 `true`。 |
 
-公开字段不是 setter 时，运行时修改后如果影响当前画面，应由业务触发重绘或在下一次打开 popup 前修改。
+原地修改节点、列内容，或修改 `labelKey`、查询配置、meta 配置后，调用 `refreshTreeGrid()` 同步当前画面。`roots`、`columns`、`treeColumnKey` 的赋值会自动刷新。
 
 ## RenderDropTreeGridEdit 方法
 
@@ -284,10 +283,11 @@ const categoryTreeGrid = new RenderDropTreeGridEdit<CategoryTreeGridRow>({
 | `focusOut()` | `void` | 退出焦点。通常由 `FocusManager` 调用。 |
 | `requestFocus()` / `blur()` | `void` | 进入或离开整个逻辑编辑焦点；`blur()` 同时关闭自有 popup。 |
 | `getValue()` / `setValue(value)` | `string` / `void` | 读取或静默写入正式值。 |
+| `refreshTreeGrid()` | `void` | 刷新候选和已选文本/meta；保留正在输入的 query 和输入法会话，按稳定 key 恢复可见导航行，目标失效时清除导航。 |
 | `debugState()` | `DropTreeGridEditDebugState` | 返回当前 popup、query、显示文本、选中 label、过滤节点数和展开 keys。 |
 | `dispose()` | `void` | 关闭并释放 popup、注销焦点、清理 query 和 hover。 |
 
-`RenderDropTreeGridEdit` 没有公开 `open()` 方法。打开行为由点击、Enter、Space、ArrowDown 或可搜索状态下的字符输入触发。
+`RenderDropTreeGridEdit` 没有公开 `open()` 方法。可搜索模式通过点击、Enter、上下方向键或字段输入打开；纯选择模式仍支持 Space 打开。
 
 ## DropTreeGridEditDebugState
 
@@ -318,7 +318,7 @@ const debugTreeGrid = new RenderDropTreeGridEdit<DebugTreeGridRow>({
     { type: 'text', key: 'code', title: '编码', width: 96 },
   ],
   roots: [
-    { key: 'item-office', row: { name: '办公用品', code: 'ITEM-01' } },
+    { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
@@ -352,7 +352,7 @@ const defaultQueryColumns: GridColumnDef<DefaultQueryTreeGridRow>[] = [
   { type: 'text', key: 'code', title: '编码', width: 96 },
 ]
 const defaultQueryRoots: TreeGridNode<DefaultQueryTreeGridRow>[] = [
-  { key: 'item-office', row: { name: '办公用品', code: 'ITEM-01' } },
+  { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
 ]
 const defaultTreeGridProcessor = defaultDropTreeGridEditQueryProcessor<DefaultQueryTreeGridRow>()
 const filteredTreeGridRoots = defaultTreeGridProcessor({
@@ -364,7 +364,7 @@ const filteredTreeGridRoots = defaultTreeGridProcessor({
   selectedValue: '',
 })
 
-state.filteredCategoryCount = filteredTreeGridRoots.length
+state.filteredCatalogCount = filteredTreeGridRoots.length
 ```
 
 ### 自定义查询
@@ -383,25 +383,25 @@ state.filteredCategoryCount = filteredTreeGridRoots.length
 返回 `TreeGridNode<T>[]`，即过滤后的根节点。
 
 ```ts
-interface CustomCategoryTreeGridRow {
+interface CustomCatalogTreeGridRow {
   name: string
   code: string
   py?: string
 }
-const customCategoryColumns: GridColumnDef<CustomCategoryTreeGridRow>[] = [
-  { type: 'text', key: 'name', title: '分类名称' },
+const customCatalogColumns: GridColumnDef<CustomCatalogTreeGridRow>[] = [
+  { type: 'text', key: 'name', title: 'Item name' },
   { type: 'text', key: 'code', title: '编码', width: 96 },
 ]
-const customCategoryRoots: TreeGridNode<CustomCategoryTreeGridRow>[] = [
+const customCatalogRoots: TreeGridNode<CustomCatalogTreeGridRow>[] = [
   {
     key: 'diag-root',
-    row: { name: '项目目录', code: 'ITEM' },
-    children: [{ key: 'item-office', row: { name: '办公用品', code: 'ITEM-01', py: 'bgyp' } }],
+    row: { name: 'Catalog', code: 'DX' },
+    children: [{ key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06', py: 'shhxdgr' } }],
   },
 ]
-const customCategoryTree = new RenderDropTreeGridEdit<CustomCategoryTreeGridRow>({
-  columns: customCategoryColumns,
-  roots: customCategoryRoots,
+const customCatalogTree = new RenderDropTreeGridEdit<CustomCatalogTreeGridRow>({
+  columns: customCatalogColumns,
+  roots: customCatalogRoots,
   treeColumnKey: 'name',
   labelKey: 'name',
   queryProcessor: context => {
@@ -445,13 +445,13 @@ const resolverTreeGrid = new RenderDropTreeGridEdit<ResolverTreeGridRow>({
   roots: [
     {
       key: 'diag-root',
-      row: { name: '项目目录', code: 'ITEM' },
-      children: [{ key: 'item-office', row: { name: '办公用品', code: 'ITEM-01' } }],
+      row: { name: 'Catalog', code: 'DX' },
+      children: [{ key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } }],
     },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
-  value: 'item-office',
+  value: 'diag-cold',
   expandedKeysOnOpen: context => {
     return context.selectedValue ? ['diag-root'] : []
   },
@@ -464,41 +464,48 @@ const resolverTreeGrid = new RenderDropTreeGridEdit<ResolverTreeGridRow>({
 
 | 操作 | 行为 |
 | --- | --- |
-| 点击字段主体 | 获得焦点并打开 popup；popup 已打开时关闭并恢复已选 label。 |
+| 点击字段文本 | 可搜索模式获得焦点、定位光标并打开 popup；再次点击保留 popup，支持拖选和双击选词。纯选择模式切换 popup 开关。 |
+| 点击下拉箭Alpha | 切换 popup 开关；关闭时取消 query 并恢复已选 label。 |
 | 点击清除按钮 | 清空 `value`，触发 `onChange('', null)`，字段保持焦点。 |
 | 点击可选树表行 | 提交该节点，触发 `onChange(node.key, node)` 并关闭 popup。 |
 | 点击 `selectable: false` 节点 | 不提交，popup 保持当前状态。 |
 | 点击展开图标 | 展开或折叠该节点。 |
-| 点击 popup 搜索框 | 聚焦搜索输入，并清理树表 hover 状态。 |
 | 在 popup 树表区域滚轮 | 滚动树表。 |
-| 拖动右下角 resize grip | 调整 popup 面板宽度和高度。 |
+| 拖动右下角 resize grip | 调整 popup 面板宽度和Priority度。 |
 
 ## 键盘行为
 
-### 字段获得焦点时
+### 可搜索模式（默认）
 
 | 按键 | 行为 |
 | --- | --- |
-| Enter | 打开 popup。 |
-| Space | 打开 popup。 |
-| ArrowDown | 打开 popup。 |
-| Escape | 如果 popup 已打开则关闭并恢复已选 label。 |
-| Tab | 如果 popup 已打开则关闭，然后让焦点继续移动。 |
-| Backspace / Delete | 当 `clearable` 且有值时清空。 |
-| 可导出字符 | 当 `searchable` 为 `true` 且 popup 未打开时，使用该字符作为首个 query 打开 popup。 |
+| 字符、粘贴、输入法 | 在字段内编辑 query，打开并刷新下方候选；不会改变正式 `value`。 |
+| ArrowDown / ArrowUp | 打开 popup 并建立候选导航。首次优先定位当前已选可见节点，否则定位首行/末行；后续移动一行，不循环。 |
+| ArrowLeft / ArrowRight | 有候选导航时折叠/展开、移到父节点/子节点，始终按树列语义执行；尚未导航时保留光标移动。 |
+| Enter | popup 关闭时打开；已打开但尚无明确导航目标时不提交。导航到可选节点后提交；不可选分类只展开，不提交。 |
+| Home / End、Backspace / Delete、Space、带修饰键的编辑快捷键 | 退出候选导航，保留字段内的原生编辑、光标和选区行为。 |
+| Escape | 关闭 popup，取消 query，恢复已选 label 和 meta。 |
+| Tab / Shift+Tab | 取消 query 并关闭 popup，让焦点正常移动。 |
 
-### Popup 打开时
+焦点进入字段时选中已选 label，首次输入替换该文本。搜索草稿和正式值独立；选择节点后恢复 label/meta，不把 query 当作 value 提交。组合输入期间方向键和 Enter 留给输入法，不触发候选导航或选择。可搜索模式的候选树表不进入单元格编辑、不触发复选框切换，点击其他列也不改变左右方向键的树导航含义。
 
-| 按键 | 行为 |
-| --- | --- |
-| ArrowDown / ArrowUp | 由内部 `RenderTreeGrid` 移动焦点行。 |
-| ArrowLeft / ArrowRight | 由内部 `RenderTreeGrid` 折叠或展开节点。 |
-| Enter | 激活当前焦点节点。可选节点会提交；不可选节点不会提交。 |
-| Escape | 关闭 popup。 |
-| Tab | 关闭 popup，并让焦点继续移动。 |
-| 搜索框输入 | 更新 query，刷新过滤树表，并在触发字段里临时显示 query。 |
+### 纯选择模式（`searchable: false`）
 
-当用户输入 query 但未选择任何节点，关闭 popup 后触发字段会恢复显示已提交的节点 label，不会把 query 当作 value 提交。
+保留点击主体、Enter、Space、ArrowDown 打开，清除按钮以及 `clearable` 时的 Backspace/Delete 清除行为。popup 打开后由内部树表接收焦点并处理方向键和 Enter；Escape 关闭，Tab 继续移动焦点。该模式没有字段文本输入会话。
+
+## 数据刷新与取消
+
+`roots`、`columns`、`treeColumnKey` 的赋值以及 `refreshTreeGrid()` 都会刷新缓存候选，保留 query 和正在进行的输入法组合。列更换会重新使用当前列参与默认查询；原地修改列后调用 `refreshTreeGrid()` 也会先校正树列。树列无效时，字段的 `treeColumnKey`、查询上下文与候选树表统一回退到第一列。当前导航 key 仍可见时继续导航，否则清除目标，Enter 不会误提交其他行。
+
+```ts
+examTreeGrid.roots = latestExamRoots
+// 原地修改行数据或查询配置后：
+examTreeGrid.refreshTreeGrid()
+```
+
+`setValue()` 在正式值改变时静默取消 query、关闭 popup 并同步 label/meta；与原行为一致，传入相同值不执行操作。值改变时组合输入会结束并隔离旧输入载体的延迟事件。单独赋值 `value` 保留未提交 query；需要取消当前草稿但不改变正式值时，可通过 Escape 或 `blur()` 结束编辑。
+
+查询结果缓存在一次 query 或数据刷新中，绘制、布局和 `debugState()` 不会重复执行 `queryProcessor`。查询和选择回调中允许重绑数据、关闭或重新打开；过期会话不会覆盖新的 popup。自定义 `queryProcessor` 仍为同步函数。
 
 ## 清除行为
 
@@ -528,15 +535,15 @@ const clearableTreeGrid = new RenderDropTreeGridEdit<ClearableTreeGridRow>({
     { type: 'text', key: 'code', title: '编码', width: 96 },
   ],
   roots: [
-    { key: 'item-office', row: { name: '办公用品', code: 'ITEM-01' } },
+    { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
-  value: 'item-office',
+  value: 'diag-cold',
   clearable: true,
   onChange: (value, node) => {
-    state.categoryKey = value
-    state.categoryName = node?.row.name ?? ''
+    state.catalogKey = value
+    state.catalogName = node?.row.name ?? ''
   },
 })
 ```
@@ -545,7 +552,7 @@ const clearableTreeGrid = new RenderDropTreeGridEdit<ClearableTreeGridRow>({
 
 | 状态 | 可聚焦 | 可打开 popup | 可清除 | 视觉 |
 | --- | --- | --- | --- | --- |
-| 正常 | 是 | 是 | 取决于 `clearable` | 箭头图标。 |
+| 正常 | 是 | 是 | 取决于 `clearable` | 箭Alpha图标。 |
 | `readonly` | 否 | 否 | 否 | 只读底色和锁图标。 |
 | `disabled` | 否 | 否 | 否 | 禁用文本和禁用边框。 |
 
@@ -566,13 +573,13 @@ const metaTreeGrid = new RenderDropTreeGridEdit<MetaTreeGridRow>({
     { type: 'text', key: 'code', title: '编码', width: 96 },
   ],
   roots: [
-    { key: 'item-office', row: { name: '办公用品', code: 'ITEM-01' } },
+    { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
   metaFormatter: node => `编码: ${node.row.code}`,
   onChange: value => {
-    state.categoryKey = value
+    state.catalogKey = value
   },
 })
 ```
@@ -604,11 +611,11 @@ const dynamicTreeGrid = new RenderDropTreeGridEdit<DynamicTreeGridRow>({
     { type: 'text', key: 'code', title: '编码', width: 96 },
   ],
   roots: [
-    { key: 'item-office', row: { name: '办公用品', code: 'ITEM-01' } },
+    { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
-  value: 'item-office',
+  value: 'diag-cold',
 })
 
 dynamicTreeGrid.columns = [
@@ -621,7 +628,7 @@ if (!dynamicTreeGrid.debugState().displayText) {
 
 ## Popup 布局和尺寸
 
-popup 宽高规则：
+popup 宽Priority规则：
 
 - 最小宽度不小于触发字段宽度。
 - 最小宽度不小于 280。
@@ -629,16 +636,18 @@ popup 宽高规则：
 - 未设置 `width` 的列按剩余宽度弹性分配，最小 80。
 - 如果可见树表行数超过 `maxVisibleItems`，会保留滚动条宽度。
 - 下方空间不足时会尝试显示到触发字段上方。
-- 右下角 resize grip 可调整 popup 宽高。
+- 右下角 resize grip 可调整 popup 宽Priority。
 
-`maxVisibleItems` 控制自然高度，但用户调整过 popup 尺寸后，浮层会使用当前 override 尺寸。
+`maxVisibleItems` 控制自然Priority度，但用户调整过 popup 尺寸后，浮层会使用当前 override 尺寸。
 
 ## 生命周期
 
 - `RenderDropTreeGridEdit.dispose()` 会关闭并释放 popup、注销焦点、清理 query 和 hover。
 - `readonly` / `disabled` 变为 `true` 会关闭 popup、清理 query、失焦并从焦点顺序中移除。
-- popup 关闭会结束搜索输入 session，并销毁内部 `RenderTreeGrid`。
-- `debugState()` 在 popup 关闭时不会执行 `queryProcessor`，避免调试面板触发额外业务查询。
+- popup 关闭会销毁内部 `RenderTreeGrid` 并取消 query；字段仍聚焦时保留字段输入能力并恢复已选文本。
+- 隐藏自身/祖先、detach、销毁会结束输入和指针选区会话。隐藏后再显示不会复活旧的按下动作。
+- 直接使用独立树表弹层的其他调用方仍保留原来的 popup 搜索框和焦点模式。
+- `debugState()` 不执行 `queryProcessor`，避免调试面板触发额外业务查询。
 
 ## 表单组合建议
 
@@ -655,8 +664,8 @@ const requiredExamColumns: GridColumnDef<RequiredExamTreeGridRow>[] = [
 const requiredExamRoots: TreeGridNode<RequiredExamTreeGridRow>[] = [
   {
     key: 'exam-root',
-    row: { name: '服务目录', code: 'EX', py: 'jcml' },
-    children: [{ key: 'exam-ct', row: { name: '头颅 CT', code: 'IMG301', py: 'tlct' } }],
+    row: { name: 'Inventory', code: 'EX', py: 'jcml' },
+    children: [{ key: 'exam-ct', row: { name: 'Alpha product', code: 'SKU301', py: 'tlct' } }],
   },
 ]
 const requiredExamTreeGrid = new RenderDropTreeGridEdit<RequiredExamTreeGridRow>({
@@ -665,12 +674,12 @@ const requiredExamTreeGrid = new RenderDropTreeGridEdit<RequiredExamTreeGridRow>
   treeColumnKey: 'name',
   labelKey: 'name',
   value: state.examKey,
-  placeholder: '选择服务项目',
-  prefixText: '服务',
+  placeholder: '选择检查项目',
+  prefixText: '检查',
   metaKey: 'code',
   clearable: true,
   status: state.examKey ? 'default' : 'error',
-  helperText: state.examKey ? '' : '请选择服务项目',
+  helperText: state.examKey ? '' : '请选择检查项目',
   expandedKeysOnOpen: ['exam-root'],
   queryTextBuilder: node => [node.key, node.row.name, node.row.code, node.row.py ?? ''],
   onChange: value => {
@@ -682,7 +691,7 @@ const requiredExamTreeGrid = new RenderDropTreeGridEdit<RequiredExamTreeGridRow>
 布局注意：
 
 - 组件宽度由父布局约束决定；无限宽度下默认使用 220。
-- `helperText` 会增加组件总高度。
+- `helperText` 会增加组件总Priority度。
 - 已选 label 和 meta 只在单行内裁剪，不会自动换行。
 - 分类父节点建议设置 `selectable: false`，避免用户误选分类容器。
 - popup 需要足够宽度展示列；列很多时优先调整列宽或减少列数，不要把所有业务字段都放进 popup。

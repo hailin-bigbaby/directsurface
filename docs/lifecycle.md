@@ -96,3 +96,15 @@ The visible performance panel repaints the union of its previous and current bou
 Import `applicationFiles` and the `ApplicationFilePort`, `SaveFileOptions`, and `SaveFileResult` types from `directsurface`. `applicationFiles()` returns the shared browser service for `pickFiles`, `readDataUrl`, and `saveBytes`.
 
 `saveBytes(bytes, { name, type, signal })` starts a browser download and returns `status: 'download-started'`; this is not confirmation that an operating-system save completed. An already-aborted signal rejects before creating a download. `readDataUrl(file)` reads the supplied File bytes as a data URI.
+
+## Ancestor visibility and owned input sessions
+
+自定义组件可以覆盖 `protected onVisibilityChanged(visible: boolean)` 处理自身 `visible` 变化。祖先设为 `visible = false` 时，会准备当时后代的隐藏清理，不修改后代的 `visible`，也不会调用后代的 `onVisibilityChanged(false)`。
+
+持有导航或输入会话的组件可覆盖 `protected captureAncestorHiddenCleanup(): () => void`：在此同步使旧交互失效、记录旧资源，返回一个只释放这些旧资源的函数。准备阶段发生在 blur 等外部回调之前，不应调用业务回调；返回的清理函数在现有焦点和 popup 清理之后执行。这样，blur 回调重新显示容器时不会复活旧导航，而回调中明确建立的新导航或捕获不会被旧清理误删。捕获资源应核对交互代次，避免释放已被新会话接替的捕获。
+
+默认实现返回 `() => this.onAncestorHidden()`，简单组件仍可覆盖 `protected onAncestorHidden()` 接收延迟通知。准备和清理会在某个回调抛错、重新显示或重挂节点后继续处理其他后代；有重入风险的组件应使用前述捕获接口，避免延迟通知读取并清理新的可变会话。
+
+## Window close-button guard
+
+`RenderWindowOptions.canCloseFromButton?: () => boolean` can reject a close-button request by returning `false`. The guard applies only to `close('button')`; explicit API closes retain their existing behavior. This is useful for prompting before leaving an unfinished edit.

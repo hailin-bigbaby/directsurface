@@ -1,6 +1,6 @@
 // Dropdown/Select: 下拉选择组件
 // 架构：触发器（RenderComboBox）+ 独立弹出层（DropdownPopup）
-// DropdownPopup 作为 interceptor 注册到 EventDispatcher，与 widget 树完全解耦
+// DropdownPopup 通过 PopupManager 管理，与字段布局树解耦
 
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
@@ -9,6 +9,13 @@ import {
   resolveScrollbarGeometry,
   type ScrollbarGeometry,
 } from '../rendering/scrollbar'
+import { TextInputController } from '../core/text_input_controller'
+import { SingleLineTextInput } from '../core/single_line_text_input'
+import { TextEditSession } from '../core/text_edit_session'
+import { normalizeUtf16ScalarRange } from '../core/text_selection'
+import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
+import type { GestureArenaMember } from '../gestures/gesture_arena'
+import { paintSingleLineEditableText } from '../rendering/single_line_text_renderer'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
@@ -24,7 +31,7 @@ import {
 import type { TextInputStyleTokens } from '../theme/component_styles'
 import { RenderObject } from '../core/render_object'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
-import { isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
+import { HitTestResult, isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
 import { pointerKey, type PointerKey } from '../gestures/pointer_identity'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
 import { DisposableBag, runCleanupSteps, type DisposeFn } from '../core/disposable'
@@ -167,6 +174,8 @@ export class DropdownPopup extends PopupShell {
   }
   protected override get popupContext(): PopupContext { return this.hostSurface?.context() ?? super.popupContext }
   protected override requestPopupPaint(fallback?: () => void): void { if (this.hostSurface) this.hostSurface.repaint(); else super.requestPopupPaint(fallback) }
+  private _openGeneration = 0
+  private _emptyText = ''
   private _ownerInput = false
   private _candidateActivated = false
 
@@ -203,12 +212,15 @@ export class DropdownPopup extends PopupShell {
     clearable?: boolean
     keepOpenOnAnchorPointerDown?: boolean
     ownerInput?: boolean
+    emptyText?: string
     onSelect: (value: string, option: DropdownOption) => boolean | void
     onClear?: () => boolean | void
     onTab?: (direction: 1 | -1) => void
     onClose: () => void
   }): void {
     if (this.popupOpen) this.close()
+    this._openGeneration += 1
+    this._emptyText = opts.emptyText ?? ''
     const previousFocus = FocusManager.instance.current
     this._searchInput.endSession()
     this._options = opts.options
@@ -260,7 +272,11 @@ export class DropdownPopup extends PopupShell {
     this.requestPopupPaint()
   }
 
-  updateOptions(options: DropdownOption[], selectedValue = this._selectedValue): void {
+  updateOptions(
+    options: DropdownOption[],
+    selectedValue = this._selectedValue,
+    activation: { activate?: boolean } = {},
+  ): void {
     this._options = options
     this._selectedValue = selectedValue
     this._filterOptions()
@@ -270,6 +286,7 @@ export class DropdownPopup extends PopupShell {
     this._keyboardIndex = selectedIndex >= 0
       ? selectedIndex
       : this._firstEnabledIndex()
+    if (activation.activate) this._candidateActivated = this._keyboardIndex >= 0
     this._hoveredValue = ''
     this._scrollOffset = 0
     this._scrollToKeyboard()
@@ -544,10 +561,12 @@ export class DropdownPopup extends PopupShell {
       return
     }
     this._selectedValue = opt.value
+    const generation = this._openGeneration
     let accepted: boolean | void = true
     runCleanupSteps([
       () => { accepted = this._onSelect?.(opt.value, opt) },
       () => {
+        if (!this.visible || generation !== this._openGeneration) return
         if (accepted === false) PopupManager.instance.requestPaint()
         else this.close()
       },
@@ -586,7 +605,7 @@ export class DropdownPopup extends PopupShell {
       rowCount: this._filteredOptions.length,
       maxVisibleRows: this._maxVisibleItems,
       rowHeight: itemH,
-      extraHeight: searchH + popupStyle.padding * 2,
+      extraHeight: searchH + popupStyle.padding * 2 + (this._filteredOptions.length === 0 && this._emptyText ? itemH : 0),
       minPopupWidth: this._minPopupWidth,
       maxPopupWidth: this._maxPopupWidth,
     })
@@ -848,6 +867,17 @@ export class DropdownPopup extends PopupShell {
       }
     }
     dl.popClip()
+    if (this._filteredOptions.length === 0 && this._emptyText) {
+      paintSingleLineText(dl, {
+        text: this._emptyText,
+        x: r.x + dropdown.padding * 2,
+        y: contentY + itemH / 2,
+        maxWidth: Math.max(0, r.w - dropdown.padding * 4),
+        color: resolveTextColor(dropdown.itemText, 'disabled'),
+        fontSize: dropdown.fontSize,
+        fontFamily: dropdown.fontFamily,
+      })
+    }
 
     // 滚动条（超出 maxVisibleItems 时显示）
     if (hasScrollbar) {
@@ -885,20 +915,21 @@ export class DropdownPopup extends PopupShell {
   }
 }
 
-// ---- RenderComboBox: 纯触发器，只负责自身矩形的布局/绘制/交互 ----
+// ---- RenderComboBox: 单选字段；可搜索时在字段内编辑查询 ----
 
 export type ComboBoxValueChangeReason = 'selection' | 'clear'
 
 export class RenderComboBox extends RenderBox implements
   InteractiveRenderObject,
   Focusable,
+  GestureArenaMember,
   ValueEditor<string, ComboBoxValueChangeReason, DropdownOption | null> {
   static override debugTypeName = 'RenderComboBox'
   private _options: DropdownOption[]
   private _value: string
   placeholder: string
   onChange?: (value: string, option: DropdownOption | null) => void
-  searchable: boolean
+  private _searchable: boolean
   maxVisibleItems: number
   private _disabled: boolean
   private _readonly: boolean
@@ -913,6 +944,31 @@ export class RenderComboBox extends RenderBox implements
   private _focused = false
   private _hovered = false
   private _popup: DropdownPopup
+  private _disposed = false
+  private _queryText: string | null = null
+  private _textActivationKey = Symbol('combo-text')
+  private readonly _selectionGesture = new PendingPointerGesture()
+  private _dragStart?: Offset
+  private _dragPosition?: Offset
+  private _dragging = false
+  readonly preventsPointerActivationOnAccept = true
+  onDoubleClick?: (position: Offset) => void
+  private readonly _textInput = new TextInputController({ onInvalidate: () => this.markNeedsPaint() })
+  private readonly _singleLineInput = new SingleLineTextInput({
+    controller: this._textInput,
+    getDisplayText: () => this._displayText(),
+    measureText: text => this._measureText(text),
+    getViewportWidth: () => this._triggerLayout().valueRect.w,
+    getTextOrigin: () => ({ x: this._triggerLayout().valueRect.x, y: this.globalOffset.y + 4 }),
+  })
+  private readonly _editSession = new TextEditSession({
+    controller: this._textInput,
+    isActive: () => this._focused && this._textInput.hasSession && !this._disposed,
+    syncSelectionFromComposer: opts => this._textInput.syncSelectionFromComposer(opts),
+    scrollToCursor: () => this._singleLineInput.scrollToCursor(),
+    updateComposerPosition: () => this._singleLineInput.updateComposerPosition(),
+    invalidate: () => this.markNeedsPaint(),
+  })
   private readonly _valueEditorEvents = new ValueEditorEventEmitter<
     string,
     ComboBoxValueChangeReason,
@@ -940,7 +996,8 @@ export class RenderComboBox extends RenderBox implements
     this._value = opts.value ?? ''
     this.placeholder = opts.placeholder ?? '请选择...'
     this.onChange = opts.onChange
-    this.searchable = opts.searchable ?? false
+    this._searchable = opts.searchable ?? false
+    if (this._searchable) this.onDoubleClick = position => this._selectWord(position)
     this.maxVisibleItems = opts.maxVisibleItems ?? 8
     this._disabled = opts.disabled ?? false
     this._readonly = opts.readonly ?? false
@@ -954,11 +1011,26 @@ export class RenderComboBox extends RenderBox implements
     this._syncFocusRegistration()
   }
 
+  get searchable(): boolean { return this._searchable }
+  set searchable(searchable: boolean) {
+    if (this._searchable === searchable) return
+    this._searchable = searchable
+    this._invalidateTextActivation()
+    this.onDoubleClick = searchable ? position => this._selectWord(position) : undefined
+    this._popup.close()
+    this._editSession.end()
+    this._resetQueryPresentation()
+    this._startInputSession()
+    this.markNeedsPaint()
+  }
+
   get options(): DropdownOption[] { return this._options }
   set options(options: DropdownOption[]) {
     if (this._options === options) return
     this._options = options
     if (this._popup.visible) this._popup.close()
+    if (this._queryText !== null || this._textInput.composing) this._resetQueryPresentation()
+    else this._syncCommittedInput()
     this.markNeedsPaint()
   }
 
@@ -966,6 +1038,7 @@ export class RenderComboBox extends RenderBox implements
   set value(value: string) {
     if (this._value === value) return
     this._value = value
+    this._syncCommittedInput()
     this.markNeedsPaint()
   }
 
@@ -976,6 +1049,7 @@ export class RenderComboBox extends RenderBox implements
   setValue(value: string): void {
     if (this.value === value) return
     this._popup.close()
+    this._resetQueryPresentation()
     this.value = value
   }
 
@@ -1077,28 +1151,44 @@ export class RenderComboBox extends RenderBox implements
   }
 
   focusIn(): void {
-    if (this.disabled || this.readonly) return
+    if (this.disabled || this.readonly || this._disposed) return
     if (this._focused) return
     this._focused = true
+    this._startInputSession()
     this.markNeedsPaint()
   }
 
   focusOut(): void {
     if (!this._focused) return
-    const movingIntoOwnedPopup = this._popup.visible
+    if (!this.searchable) {
+      const movingIntoOwnedPopup = this._popup.visible
+      this._focused = false
+      this.markNeedsPaint()
+      if (!movingIntoOwnedPopup) this._valueEditorEvents.emitBlur()
+      return
+    }
     this._focused = false
-    this.markNeedsPaint()
-    if (!movingIntoOwnedPopup) this._valueEditorEvents.emitBlur()
+    this._invalidateTextActivation()
+    runCleanupSteps([
+      () => this._editSession.end(),
+      () => this._resetSelectionGesture(),
+      () => this._popup.close(),
+      () => this._resetQueryPresentation(),
+      () => this.markNeedsPaint(),
+      () => this._valueEditorEvents.emitBlur(),
+    ])
   }
 
   private _endLogicalFocusSession(): void {
     const wasFocused = this.isFocused
+    this._focused = false
+    this._invalidateTextActivation()
     runCleanupSteps([
+      () => this._editSession.end(),
+      () => this._resetSelectionGesture(),
       () => this._popup.close(),
-      () => {
-        this._focused = false
-        this.markNeedsPaint()
-      },
+      () => this._resetQueryPresentation(),
+      () => this.markNeedsPaint(),
       () => { if (wasFocused) this._valueEditorEvents.emitBlur() },
     ])
   }
@@ -1109,7 +1199,9 @@ export class RenderComboBox extends RenderBox implements
   }
 
   blur(): void {
+    this._invalidateTextActivation()
     this._popup.close()
+    this._resetQueryPresentation()
     if (typeof window === 'undefined') {
       this.focusOut()
       return
@@ -1129,6 +1221,7 @@ export class RenderComboBox extends RenderBox implements
       width: constraints.maxWidth === Infinity ? 200 : constraints.maxWidth,
       height: measureFormFieldHeight(inputStyle, fieldHeight, this.helperText),
     }
+    if (this._focused && this._textInput.hasSession) this._editSession.refresh({ invalidate: false })
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
@@ -1153,19 +1246,41 @@ export class RenderComboBox extends RenderBox implements
     const fieldHeight = shell.fieldHeight
 
     const selectedOpt = this.options.find(o => o.value === this.value)
-    const displayText = selectedOpt ? selectedOpt.label : this.placeholder
+    const text = this._displayText()
+    const showingPlaceholder = this._queryText !== null ? text.length === 0 : !selectedOpt
+    const displayText = showingPlaceholder ? this.placeholder : text
     const textColor = this.disabled
       ? input.textDisabled
-      : selectedOpt ? resolveTextColor(dropdown.itemText, 'normal') : input.placeholderText
+      : showingPlaceholder ? input.placeholderText : resolveTextColor(dropdown.itemText, 'normal')
     const fullTooltipText = selectedOpt?.label ?? ''
-    if (!selectedOpt || !fullTooltipText) {
+    if (this._queryText !== null || !selectedOpt || !fullTooltipText) {
       this.tooltip = undefined
     } else {
       const measuredWidth = TextMeasurer.measureWidth(fullTooltipText, dropdown.fontSize, dropdown.fontFamily)
       this.tooltip = measuredWidth > shell.valueRect.w ? fullTooltipText : undefined
     }
     dl.pushClip(shell.valueRect.x, y, shell.valueRect.w, fieldHeight)
-    paintSingleLineText(dl, {
+    if (this.searchable && this._focused && this._textInput.hasSession) {
+      paintSingleLineEditableText({
+        dl,
+        controller: this._textInput,
+        displayText: text,
+        measureText: value => this._measureText(value),
+        fontSize: dropdown.fontSize,
+        fontFamily: dropdown.fontFamily,
+        textX: shell.valueRect.x - this._textInput.scrollX,
+        textY: y + fieldHeight / 2,
+        lineTop: y + 4,
+        lineBottom: y + fieldHeight - 4,
+        textColor,
+        selectionBg: input.selectionBg,
+        caretColor: input.caretColor,
+        compositionTextColor: input.compositionText,
+        compositionUnderlineColor: input.focusedBorder,
+        placeholder: showingPlaceholder ? this.placeholder : undefined,
+        placeholderColor: input.placeholderText,
+      })
+    } else paintSingleLineText(dl, {
       text: displayText,
       x: shell.valueRect.x,
       y: y + fieldHeight / 2,
@@ -1204,46 +1319,98 @@ export class RenderComboBox extends RenderBox implements
   }
 
   private _openPopup(): void {
-    if (this.disabled || this.readonly) return
-    if (this._popup.visible) return
+    if (this.disabled || this.readonly || this._disposed || this._popup.visible) return
+    const fieldInput = this.searchable
     this._popup.open({
-      options: this.options,
+      options: fieldInput ? this._queryOptions() : this.options,
       selectedValue: this.value,
       anchor: this as PopupAnchorTarget,
-      searchable: this.searchable,
+      searchable: false,
+      ownerInput: fieldInput,
+      emptyText: fieldInput ? '无匹配项' : undefined,
       maxVisibleItems: this.maxVisibleItems,
       onSelect: (value, option) => {
         this.value = value
+        if (fieldInput) {
+          this._popup.close()
+          this._resetQueryPresentation()
+          this._emitValueChange(value, option, 'selection')
+          return false
+        }
         this._emitValueChange(value, option, 'selection')
       },
-      onClose: () => { this.markNeedsPaint() },
+      onClose: () => {
+        if (fieldInput) this._resetQueryPresentation()
+        this.markNeedsPaint()
+      },
     })
+    if (fieldInput && this._popup.visible) {
+      PopupManager.instance.updateInteractionMode(this._popup, 'nonmodal', { closeOnTransient: true })
+      this._updateQueryOptions()
+    }
     this.markNeedsPaint()
   }
 
   onPointerDown(e: PointerEvent): void {
+    if (this._selectionGesture.hasOwner && !this._selectionGesture.owns(e)) return
     if (!isPrimaryPointerButton(e)) return
-    if (this.disabled || this.readonly || !this._hitField(e.position)) return
+    if (this.disabled || this.readonly || this._disposed || !this._hitField(e.position)) return
     const layout = this._triggerLayout()
     if (pointInFormFieldRect(layout.clearRect, e.position)) {
       this._clearValue()
       return
     }
-    if (this._popup.visible) {
-      this._popup.close()
-    } else {
-      FocusManager.instance.setFocus(this)
-      this._openPopup()
+    if (!this.searchable) {
+      if (this._popup.visible) this._popup.close()
+      else {
+        FocusManager.instance.setFocus(this)
+        this._openPopup()
+      }
+      return
     }
+    const wasFocused = this._focused
+    FocusManager.instance.setFocus(this)
+    if (!this._focused || this._disposed || this.disabled || this.readonly) return
+    this._startInputSession()
+    this._editSession.focusComposer()
+    if (pointInFormFieldRect(layout.trailingRect, e.position)) {
+      if (this._popup.visible) this._popup.close()
+      else this._openPopup()
+      return
+    }
+    if (!this._popup.visible) this._openPopup()
+    if (!this._focused || this._disposed || this.disabled || this.readonly) return
+    if (wasFocused) this._singleLineInput.setSelectionFromGlobal(e.position.x, { syncComposer: true })
+    this._dragStart = e.position
+    this._dragPosition = e.position
+    if (e.joinGestureArena) this._selectionGesture.begin(e, this)
+    else {
+      this._selectionGesture.captureImmediately(e)
+      this._dragging = true
+    }
+    this._editSession.refresh({ resetBlink: true })
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (this.disabled) return false
-    if (this.readonly) {
-      if (event.key === 'Escape' && this._popup.visible) {
-        event.preventDefault()
+    if (event.defaultPrevented || this.disabled || this._disposed || this._isComposingKey(event)) return false
+    if (this.readonly) return false
+    if (this.searchable) {
+      if (event.key === 'Tab') {
         this._popup.close()
-        this.markNeedsPaint()
+        this._resetQueryPresentation()
+        return false
+      }
+      if (this._popup.visible) {
+        const handled = PopupManager.instance.withContextFor(this._popup, () => this._popup.onKeyDown(event))
+        if (!handled && event.key === 'Enter') {
+          event.preventDefault()
+          return true
+        }
+        return handled
+      }
+      if (event.key === 'Enter' || event.key === 'ArrowDown') {
+        event.preventDefault()
+        this._openPopup()
         return true
       }
       return false
@@ -1307,16 +1474,59 @@ export class RenderComboBox extends RenderBox implements
   }
 
   onPointerMove(e: PointerEvent): void {
+    if (this._selectionGesture.hasOwner && !this._selectionGesture.owns(e)) return
     const wasHovered = this._hovered
     this._hovered = !this.disabled && !this.readonly && this._hitField(e.position)
     if (wasHovered !== this._hovered) this.markNeedsPaint()
+    this._dragPosition = e.position
+    if (this._selectionGesture.isPending && this._dragStart) {
+      const dx = e.position.x - this._dragStart.x
+      const dy = e.position.y - this._dragStart.y
+      if (Math.max(Math.abs(dx), Math.abs(dy)) >= 5) {
+        this._selectionGesture.resolve(Math.abs(dx) >= Math.abs(dy) ? 'accepted' : 'rejected')
+      }
+    }
+    if (this._dragging && this._focused) {
+      this._singleLineInput.setSelectionFromGlobal(e.position.x, { extend: true, syncComposer: true })
+      this._editSession.refresh({ resetBlink: true })
+    }
   }
 
-  onPointerUp(_e: PointerEvent): void {}
+  acceptGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
+    if (!this._selectionGesture.accept(pointerId, pointerType)) return
+    this._dragging = true
+    if (this._dragPosition) {
+      this._singleLineInput.setSelectionFromGlobal(this._dragPosition.x, { extend: true, syncComposer: true })
+      this._editSession.refresh({ resetBlink: true })
+    }
+  }
 
-  onPointerCancel(_e: PointerEvent): void {
+  rejectGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
+    if (!this._selectionGesture.reject(pointerId, pointerType)) return
+    this._dragging = false
+    this._dragStart = undefined
+    this._dragPosition = undefined
+  }
+
+  onPointerUp(e: PointerEvent): void {
+    if (this._selectionGesture.hasOwner && !this._selectionGesture.owns(e)) return
+    this._resetSelectionGesture()
+  }
+
+  onPointerCancel(e: PointerEvent): void {
+    if (this._selectionGesture.hasOwner && !this._selectionGesture.owns(e)) return
+    this._invalidateTextActivation()
+    this._resetSelectionGesture()
     this._hovered = false
     this.markNeedsPaint()
+  }
+
+  private _resetSelectionGesture(): void {
+    this._selectionGesture.resolveTerminal('rejected', () => {
+      this._dragging = false
+      this._dragStart = undefined
+      this._dragPosition = undefined
+    })
   }
 
   onPointerLeave(_e: PointerEvent): void {
@@ -1349,16 +1559,158 @@ export class RenderComboBox extends RenderBox implements
       position.y <= g.y + fieldHeight
   }
 
+  override detach(): void {
+    runCleanupSteps([() => this.blur(), () => super.detach()])
+  }
+
+  protected override onVisibilityChanged(visible: boolean): void {
+    if (!visible) this.blur()
+  }
+
   dispose(): void {
-    this._valueEditorEvents.dispose()
-    this._popup.dispose()
-    if (this._focusRegistered && typeof window !== 'undefined') {
-      FocusManager.instance.unregister(this)
-      this._focusRegistered = false
+    if (this._disposed) return
+    this._disposed = true
+    this._queryText = null
+    this._invalidateTextActivation()
+    runCleanupSteps([
+      () => this._resetSelectionGesture(),
+      () => this._textInput.dispose(),
+      () => this._valueEditorEvents.dispose(),
+      () => this._popup.dispose(),
+      () => {
+        if (this._focusRegistered && typeof window !== 'undefined') {
+          FocusManager.instance.unregister(this)
+          this._focusRegistered = false
+        }
+        this._focused = false
+        this._hovered = false
+      },
+      () => super.dispose(),
+    ])
+  }
+
+  private _selectedLabel(): string {
+    return this.options.find(option => option.value === this.value)?.label ?? ''
+  }
+
+  private _displayText(): string {
+    if (this._textInput.composing) return this._textInput.composerValue
+    return this._queryText ?? this._selectedLabel()
+  }
+
+  private _measureText(text: string): number {
+    const style = deriveDropdownStyle(this.currentTheme)
+    return TextMeasurer.measureWidth(text, style.fontSize, style.fontFamily)
+  }
+
+  private _startInputSession(): void {
+    if (!this.searchable || !this._focused || this.disabled || this.readonly || this._disposed || this._textInput.hasSession) return
+    const text = this._displayText()
+    this._editSession.start({
+      initialValue: text,
+      initialSelection: { start: 0, end: text.length, syncComposer: true },
+      refreshOnStart: true,
+      onInput: (value, session) => {
+        if (this._textInput.composing) return
+        this._applyQuery(value)
+        session.refresh({ syncSelectionFromComposer: true, resetBlink: true })
+      },
+      onCompositionUpdate: (_text, session) => session.refresh({ resetBlink: true }),
+      onCompositionEnd: (value, session) => {
+        this._applyQuery(value)
+        session.refresh({ syncSelectionFromComposer: true, resetBlink: true })
+      },
+      onKeyDown: (event, session) => {
+        if (event.defaultPrevented || this._isComposingKey(event)) return
+        if (this.onKeyDown(event)) return
+        session.defer(() => {}, { syncSelectionFromComposer: true, resetBlink: true })
+      },
+    })
+  }
+
+  shouldIgnoreKeyDown(event: KeyboardEvent): boolean {
+    return this.searchable && this._isComposingKey(event)
+  }
+
+  private _isComposingKey(event: KeyboardEvent): boolean {
+    return isImeCompositionKey(event) || this._textInput.composing
+  }
+
+  private _applyQuery(value: string): void {
+    if (!this.searchable || !this._focused || this.disabled || this.readonly || this._disposed) return
+    this._queryText = value
+    if (this._popup.visible) this._updateQueryOptions()
+    else this._openPopup()
+    this.markNeedsPaint()
+  }
+
+  private _queryOptions(): DropdownOption[] {
+    const query = (this._queryText ?? '').toLowerCase()
+    return query ? this.options.filter(option => option.label.toLowerCase().includes(query)) : this.options
+  }
+
+  private _updateQueryOptions(): void {
+    this._popup.updateOptions(this._queryOptions(), this.value, { activate: true })
+  }
+
+  private _resetQueryPresentation(): void {
+    this._queryText = null
+    this._resetSelectionGesture()
+    if (this._textInput.composing) {
+      // Ending a composition retires its native carrier, isolating delayed IME events.
+      this._editSession.end()
+      this._textInput.setScrollX(0)
+      this._startInputSession()
+      return
     }
-    this._focused = false
-    this._hovered = false
-    super.dispose()
+    if (this._focused && this._textInput.hasSession && !this._disposed) {
+      const text = this._selectedLabel()
+      this._textInput.setComposerValue(text)
+      this._textInput.setSelection(0, text.length, { syncComposer: true })
+      this._textInput.setScrollX(0)
+      this._editSession.refresh()
+    }
+  }
+
+  private _syncCommittedInput(): void {
+    if (this._queryText !== null || !this._focused || !this._textInput.hasSession || this._textInput.composing) return
+    const label = this._selectedLabel()
+    const previousText = this._textInput.composerValue
+    if (previousText === label) return
+    this._textInput.syncSelectionFromComposer()
+    const all = this._textInput.selStart === 0 && this._textInput.selEnd === previousText.length
+    const range = normalizeUtf16ScalarRange(label, {
+      start: Math.min(this._textInput.selStart, label.length),
+      end: all ? label.length : Math.min(this._textInput.selEnd, label.length),
+    })
+    const cursor = all || this._textInput.cursorPos >= range.end ? range.end : range.start
+    this._textInput.setComposerValue(label)
+    this._textInput.setSelection(range.start, range.end, { cursorPos: cursor, syncComposer: true })
+    this._editSession.refresh({ resetBlink: true })
+  }
+
+  private _selectWord(position: Offset): void {
+    if (!this.searchable || this.disabled || this.readonly || this._disposed || !this._hitField(position)) return
+    if (!pointInFormFieldRect(this._triggerLayout().valueRect, position)) return
+    this.requestFocus()
+    this._resetSelectionGesture()
+    this._singleLineInput.selectWordFromGlobal(position.x, { text: this._displayText(), syncComposer: true })
+    this._editSession.refresh({ resetBlink: true })
+  }
+
+  private _invalidateTextActivation(): void {
+    this._textActivationKey = Symbol('combo-text')
+  }
+
+  override hitTestPath(point: Offset, result: HitTestResult): boolean {
+    if (!this.searchable) return super.hitTestPath(point, result)
+    const path = new HitTestResult()
+    if (!super.hitTestPath(point, path)) return false
+    const layout = this._triggerLayout()
+    const text = this._hitField(point) && pointInFormFieldRect(layout.valueRect, point) &&
+      !pointInFormFieldRect(layout.clearRect, point) && !pointInFormFieldRect(layout.trailingRect, point)
+    for (const entry of path.path) result.add(entry.target === this ? { ...entry, key: text ? this._textActivationKey : 'combo-field' } : entry)
+    return true
   }
 
   private _inputStyle(): TextInputStyleTokens {

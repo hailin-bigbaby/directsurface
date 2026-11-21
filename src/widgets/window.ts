@@ -88,6 +88,7 @@ export interface RenderWindowOptions extends RenderBoxOptions {
   showCloseButton?: boolean
   showMaximizeButton?: boolean
   onClose?: () => void
+  canCloseFromButton?: () => boolean
 }
 
 function resolveRenderWindowBoxOptions(opts: RenderWindowOptions): RenderBoxOptions {
@@ -149,6 +150,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   private _viewportHeight = 0
   private _releasePointerCapture?: () => void
   private _onClose?: () => void
+  private readonly _canCloseFromButton?: () => boolean
   private readonly _managed = new DisposableBag()
   private readonly _ownedWindows: RenderWindow[] = []
   private readonly _ownedWindowListeners = new Set<RenderWindowOwnedWindowsListener>()
@@ -250,6 +252,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
       this.windowY = this._autoResizeInset
     }
     this._onClose = opts.onClose
+    this._canCloseFromButton = opts.canCloseFromButton
     this.offset = { x: this.windowX, y: this.windowY }
   }
 
@@ -458,7 +461,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   }
 
   close(source: RenderWindowCloseSource = 'api'): void {
-    if (this.disposed) return
+    if (this.disposed || source === 'button' && this._canCloseFromButton?.() === false) return
     if (this._dockCloseHandler) {
       this._dockCloseHandler(this, source)
       return

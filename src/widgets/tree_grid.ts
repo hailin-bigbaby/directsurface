@@ -143,6 +143,7 @@ export interface TreeGridOptions<T extends Record<string, any>> extends RenderBo
   columns: GridColumnDef<T>[]
   roots: TreeGridNode<T>[]
   treeColumnKey: keyof T & string
+  focusMode?: 'self' | 'owner'
   selectionMode?: TreeGridSelectionMode
   checkedKeys?: readonly string[]
   defaultCheckedKeys?: readonly string[]
@@ -235,6 +236,10 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   private _sourceIndexByKey = new Map<string, number>()
   private _hoveredItemIndex = -1
   private _focusedItemIndex = -1
+  private readonly _focusMode: 'self' | 'owner'
+  private _ownerNavigationActive = false
+  private _pointerOwnerRevision = 0
+  private _disposed = false
   private _focusedColIndex = -1
   private _focused = false
   private _suppressNextFocusReveal = false
@@ -254,6 +259,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
   constructor(options: TreeGridOptions<T>) {
     super(options)
+    this._focusMode = options.focusMode ?? 'self'
     this._columns = options.columns
     this._lookupValues = new GridLookupValueResolver(options.columns)
     this._roots = options.roots
@@ -266,7 +272,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     })
     this._sortable = options.sortable ?? true
     this._resizableColumns = options.resizableColumns ?? true
-    this.editable = options.editable ?? false
+    this.editable = this._focusMode === 'owner' ? false : options.editable ?? false
     this._cellTextOverflow = options.cellTextOverflow ?? 'ellipsis'
     this._getCellDisplayText = options.getCellDisplayText
     this._copyable = options.copyable ?? true
@@ -330,7 +336,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         this._focusedColIndex = col
       },
     })
-    FocusManager.instance.register(this)
+    if (this._focusMode === 'self') FocusManager.instance.register(this)
   }
 
   override visitChildren(_visitor: (child: RenderObject) => void): void {}
@@ -348,6 +354,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   focusIn(): void {
+    if (this._focusMode === 'owner' || this._disposed || !this.visible) return
     this._focused = true
     if (this._visibleItems.length > 0) {
       if (this._suppressNextFocusReveal && this._focusedItemIndex >= 0) {
@@ -797,6 +804,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
     event.stopPropagation?.()
     event.setPointerCapture?.()
+    this._pointerOwnerRevision += 1
     this._dragPointerKey = key
     this._pointerOwnerMode = mode
     this._releasePointerCapture = event.releasePointerCapture
@@ -827,6 +835,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this._pointerOwnerMode = undefined
     this._releasePointerCapture = undefined
     if (hadOwner) {
+      this._pointerOwnerRevision += 1
       let firstError: unknown
       let hasError = false
       try {
@@ -869,6 +878,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   onPointerDown(event: PointerEvent): void {
+    if (this._disposed || (this._focusMode === 'owner' && !this._ownerNavigationVisible())) return
     if (!isPrimaryPointerButton(event)) return
     if (
       (
@@ -881,8 +891,10 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       return
     }
     if (!this.hitTest(event.position)) {
-      this.editing.commitEdit()
-      FocusManager.instance.clearFocus()
+      if (this._focusMode === 'self') {
+        this.editing.commitEdit()
+        FocusManager.instance.clearFocus()
+      }
       return
     }
 
@@ -945,6 +957,25 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     if (rowIndex < 0) return
     const item = this._visibleItems[rowIndex]
     if (!item) return
+    if (this._focusMode === 'owner') {
+      if (this._disposed) return
+      this.setNavigationKey(item.node.key)
+      const col = this._viewport.colAtX(event.position.x, globalOffset, this._columns)
+      if (this._columns[col]?.key === this._treeColumnKey) {
+        const cell = this._viewport.cellGlobalRect(this._columns, globalOffset, rowIndex, col)
+        const layout = this._treeCellLayout(item, cell.x, cell.y, contextTheme(this.currentTheme), tokensFromTheme(this.currentTheme))
+        if (layout.arrowHitRect && pointInRect(event.position, layout.arrowHitRect)) {
+          this._toggleExpanded(item.node)
+          return
+        }
+      }
+      if (item.node.selectable !== false) {
+        this.selectedKey = item.node.key
+        this.onSelect?.(item.node)
+      }
+      this.markNeedsPaint()
+      return
+    }
     const colIndex = this._viewport.colAtX(event.position.x, globalOffset, this._columns)
     if (colIndex < 0) {
       this.editing.commitEdit()
@@ -1216,7 +1247,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   onDoubleClick(position: Offset): void {
-    if (!this.hitTest(position)) return
+    if (this._disposed || (this._focusMode === 'owner' && !this._ownerNavigationVisible()) || !this.hitTest(position)) return
     const globalOffset = this.globalOffset
     const rowIndex = this._viewport.rowAtY(position.y, globalOffset, this._visibleItems.length)
     const item = this._visibleItems[rowIndex]
@@ -1230,6 +1261,12 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
     if (item.node.selectable === false && item.hasChildren) {
       this._toggleExpanded(item.node)
+      return
+    }
+    if (this._focusMode === 'owner') {
+      if (this._disposed || item.node.selectable === false) return
+      this.setNavigationKey(item.node.key)
+      this.onActivate?.(item.node)
       return
     }
     this.focusCell(rowIndex, colIndex, { select: false, scroll: true })
@@ -1262,6 +1299,60 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
     if (beforeX === this._viewport.scrollX && beforeY === this._viewport.scrollY) {
       return (event.deltaX !== 0 && canScrollX) || (event.deltaY !== 0 && canScrollY)
+    }
+    this.markNeedsPaint()
+    return true
+  }
+
+  get navigationKey(): string | null {
+    return this._ownerNavigationActive ? this._visibleItems[this._focusedItemIndex]?.node.key ?? null : null
+  }
+
+  setNavigationKey(key: string | null): boolean {
+    if (this._focusMode !== 'owner') return false
+    const index = key === null || !this._ownerNavigationVisible() || this._disposed ? undefined : this._visibleIndexByKey.get(key)
+    this._ownerNavigationActive = index !== undefined
+    this._revealKeyOnNextLayout = index === undefined ? null : key
+    if (index !== undefined) {
+      this._focusedItemIndex = index
+      this._focusedColIndex = this._treeColumnIndex()
+      this._scrollToFocused()
+    }
+    this.markNeedsPaint()
+    return index !== undefined
+  }
+
+  handleOwnedKeyDown(event: KeyboardEvent): boolean {
+    if (this._focusMode !== 'owner' || !this._ownerNavigationVisible() || this._disposed || event.defaultPrevented ||
+      event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key)) return false
+    if (!this._ownerNavigationActive) {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return false
+      const selected = this._visibleIndexByKey.get(this._selectedKey)
+      const index = selected ?? (event.key === 'ArrowUp' ? this._visibleItems.length - 1 : 0)
+      this.setNavigationKey(this._visibleItems[index]?.node.key ?? null)
+      event.preventDefault()
+      return true
+    }
+    const item = this._visibleItems[this._focusedItemIndex]
+    if (!item) return false
+    event.preventDefault()
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const index = Math.max(0, Math.min(this._visibleItems.length - 1, this._focusedItemIndex + (event.key === 'ArrowDown' ? 1 : -1)))
+      this.setNavigationKey(this._visibleItems[index]?.node.key ?? null)
+    } else if (event.key === 'ArrowRight') {
+      if (item.hasChildren && !this._expanded.has(item.node.key)) this._toggleExpanded(item.node)
+      else if (item.hasChildren) {
+        const child = this._visibleItems.find(candidate => candidate.parentPathKey === item.pathKey)
+        if (child) this.setNavigationKey(child.node.key)
+      }
+    } else if (event.key === 'ArrowLeft') {
+      if (item.hasChildren && this._expanded.has(item.node.key)) this._toggleExpanded(item.node)
+      else if (item.parentPathKey) this.setNavigationKey(item.parentPathKey)
+    } else if (event.key === 'Enter') {
+      if (item.node.selectable === false) {
+        if (item.hasChildren && !this._expanded.has(item.node.key)) this._toggleExpanded(item.node)
+      } else this.onActivate?.(item.node)
     }
     this.markNeedsPaint()
     return true
@@ -1437,7 +1528,52 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this.markNeedsPaint()
   }
 
+  private _ownerNavigationVisible(): boolean {
+    for (let node: RenderObject | undefined = this; node; node = node.parent) {
+      if (!node.visible) return false
+    }
+    return true
+  }
+
+  protected override captureAncestorHiddenCleanup(): () => void {
+    if (this._focusMode !== 'owner') return super.captureAncestorHiddenCleanup()
+    // Invalidate before blur callbacks can redisplay the ancestor and start a new interaction.
+    this._resetOwnerInteractionState()
+    const pointerRevision = this._pointerOwnerRevision
+    return () => {
+      if (pointerRevision === this._pointerOwnerRevision) this._releasePointerOwner()
+    }
+  }
+
+  protected override onVisibilityChanged(visible: boolean): void {
+    if (!visible) this._clearOwnerInteraction()
+  }
+
+  private _resetOwnerInteractionState(): void {
+    this._ownerNavigationActive = false
+    this._revealKeyOnNextLayout = null
+    this._viewport.resizingCol = -1
+    this._viewport.resizeStartX = 0
+    this._viewport.resizeStartW = 0
+    this._viewport.resizeCurrentX = 0
+    this._viewport.vScrollbarController.reset()
+    this._viewport.hScrollbarController.reset()
+    this._hoveredItemIndex = -1
+    this.tooltip = undefined
+  }
+
+  private _clearOwnerInteraction(): void {
+    if (this._focusMode === 'owner') {
+      this._resetOwnerInteractionState()
+      this._releasePointerOwner()
+    }
+  }
+
   override dispose(): void {
+    if (this._disposed) return
+    this._disposed = true
+    if (this._focusMode === 'owner') this._resetOwnerInteractionState()
+    this._ownerNavigationActive = false
     this._releasePointerOwner()
     this.editing.dispose()
     this._cellPopupEditors.dispose()
@@ -1531,7 +1667,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       const rowY = bodyY + itemIndex * this._viewport.rowHeight - this._viewport.scrollY
       const isSelected = this._selectionMode === 'single' && item.node.key === this._selectedKey
       const isHovered = this._hoveredItemIndex === itemIndex
-      const isFocused = this._focused && this._focusedItemIndex === itemIndex
+      const isFocused = (this._focused || this._ownerNavigationActive) && this._focusedItemIndex === itemIndex
       const isEditingRow = this.editing.state?.row === item.dataRowIndex
       const rowPresentation = this._resolveRowPresentation(itemIndex, item, isSelected, isHovered, isFocused, isEditingRow, tokens)
       if (rowPresentation.backgroundColor) dl.fillRect(x, rowY, viewWidth, this._viewport.rowHeight, rowPresentation.backgroundColor, 0)
@@ -1671,10 +1807,14 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
           dl.popClip()
         }
         dl.popClip()
-        if (isFocusedCell && !isEditingCell) {
+        if (isFocusedCell && !isEditingCell && this._focusMode === 'self') {
           overlays.push(() => this._paintCellOutline(dl, clipX, rowY, clipW, tokens.focusedRowBorder, 1.5))
         }
       }
+    }
+    if (this._focusMode === 'owner' && this._ownerNavigationActive) {
+      const rowY = bodyY + this._focusedItemIndex * this._viewport.rowHeight - this._viewport.scrollY
+      overlays.push(() => dl.strokeRect(x + 1, rowY + 1, Math.max(0, viewWidth - 2), this._viewport.rowHeight - 2, tokens.focusedRowBorder, 1.5))
     }
     const borders = gridBodyBorderSegments({ viewport: this._viewport, columns: this._columns,
       items: this._visibleItems, x, bodyY, footer: false })
@@ -1909,7 +2049,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       item,
       this._selectionMode === 'single' && item.node.key === this._selectedKey,
       this._hoveredItemIndex === itemIndex,
-      this._focused && this._focusedItemIndex === itemIndex,
+      (this._focused || this._ownerNavigationActive) && this._focusedItemIndex === itemIndex,
       this.editing.state?.row === itemIndex,
       tokens,
     )
@@ -2256,6 +2396,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   private _syncVisibleItems(): void {
+    const navigation = this.navigationKey
     const filteredRoots = this._filteredRoots(this._roots)
     const nextVisible: TreeGridVisibleNodeItem<T>[] = []
     this._visibleIndexByKey.clear()
@@ -2286,6 +2427,12 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
     flatten(filteredRoots, 0, null)
     this._visibleItems = nextVisible
+    if (navigation !== null) {
+      const index = this._visibleIndexByKey.get(navigation)
+      this._ownerNavigationActive = index !== undefined
+      if (index !== undefined) this._focusedItemIndex = index
+      else this._revealKeyOnNextLayout = null
+    }
     if (this._hoveredItemIndex >= nextVisible.length) this._hoveredItemIndex = -1
     if (this._focusedItemIndex >= nextVisible.length) this._focusedItemIndex = nextVisible.length - 1
     this.editing?.handleVisibleRowsChanged(nextVisible.length)
@@ -2598,7 +2745,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       item,
       this._selectionMode === 'single' && item.node.key === this._selectedKey,
       this._hoveredItemIndex === rowIndex,
-      this._focused && this._focusedItemIndex === rowIndex,
+      (this._focused || this._ownerNavigationActive) && this._focusedItemIndex === rowIndex,
       !!editing,
       tokens,
     )

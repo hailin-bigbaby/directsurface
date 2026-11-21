@@ -1,6 +1,7 @@
 // Tree: 树形组件
 // 支持展开/折叠、节点选中、缩进层级、虚拟滚动
 
+import { runCleanupSteps } from '../core/disposable'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import { hitTestScrollbarGeometry, paintHBar, paintVBar, resolveScrollbarViewport, resolveScrollbarGeometryForState, type ScrollbarGeometry, type ScrollbarViewportState } from '../rendering/scrollbar'
@@ -143,6 +144,10 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   private _widthTheme?: ResolvedTheme
   private _widthSelectionMode?: TreeSelectionMode
   private _focusedIndex = -1   // 键盘焦点行索引
+  private readonly _focusMode: 'self' | 'owner'
+  private _ownerNavigationActive = false
+  private _disposed = false
+  private _ownerScrollRelease?: () => void
   private _focused = false
   private _focusRegistered = false
   private _disabled: boolean
@@ -163,7 +168,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   private _visibleNodePaintSnapshot: TreeVisibleNodePaintSnapshot | null = null
 
   focusIn(): void {
-    if (this.disabled || !this.visible) return
+    if (this._disposed || this.disabled || !this.visible || this._focusMode === 'owner') return
     this._focused = true
     if (this._flatNodes.length > 0) {
       const selectedIndex = this._selectedKey
@@ -185,6 +190,8 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
 
   constructor(opts: RenderBoxOptions & {
     roots: TreeNode<T>[]
+    /** Owner mode keeps native and framework focus on an external input. */
+    focusMode?: 'self' | 'owner'
     selectionMode?: TreeSelectionMode
     checkedKeys?: readonly string[]
     defaultCheckedKeys?: readonly string[]
@@ -202,6 +209,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }) {
     super(opts)
     this._roots = opts.roots
+    this._focusMode = opts.focusMode ?? 'self'
     this._selectionMode = opts.selectionMode ?? 'single'
     this.onSelect = opts.onSelect
     this.onExpand = opts.onExpand
@@ -363,10 +371,13 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     const flat = this._flatNodeAtPosition(position)
     if (!flat) return false
 
-    this._focused = true
-    if (FocusManager.instance.current !== this) this._suppressNextFocusReveal = true
-    FocusManager.instance.setFocus(this)
-    this._suppressNextFocusReveal = false
+    if (this._focusMode === 'owner') this._ownerNavigationActive = true
+    else {
+      this._focused = true
+      if (FocusManager.instance.current !== this) this._suppressNextFocusReveal = true
+      FocusManager.instance.setFocus(this)
+      this._suppressNextFocusReveal = false
+    }
     this._focusedIndex = this._flatNodes.indexOf(flat)
 
     if (flat.node.selectable !== false && this._selectedKey !== flat.node.key) {
@@ -431,6 +442,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   private _buildFlatNodes(): void {
+    const navigation = this.navigationKey
     this._flatRevision += 1
     this._clearPaintedVisibleNodes()
     this._flatNodes = []
@@ -447,6 +459,11 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
       }
     }
     visit(this._roots, 0)
+    if (navigation !== null) {
+      const index = this._flatNodes.findIndex(flat => flat.node.key === navigation)
+      this._ownerNavigationActive = index >= 0
+      if (index >= 0) this._focusedIndex = index
+    }
   }
 
   private _debugVisibleNodes(): TreeVisibleNodeDebugTarget[] {
@@ -579,7 +596,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
         // 行背景
         const isSelected = flat.node.key === this._selectedKey
         const isHovered = !this.disabled && flat.node.key === this._hoveredKey
-        const isFocused = !this.disabled && this._focused && FocusManager.keyboardFocusVisible && i === this._focusedIndex
+        const isFocused = !this.disabled && (this._ownerNavigationActive || (this._focused && FocusManager.keyboardFocusVisible)) && i === this._focusedIndex
         const isSelectable = !this.disabled && flat.node.selectable !== false
         const rowState: InteractionStateFlags = {
           disabled: this.disabled,
@@ -866,10 +883,11 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   onPointerDown(e: PointerEvent): void {
+    if (this._disposed || (this._focusMode === 'owner' && !this._ownerVisible())) return
     if (!isPrimaryPointerButton(e)) return
     if (this.disabled) return
     if (!this.hitTest(e.position)) {
-      FocusManager.instance.clearFocus()
+      if (this._focusMode === 'self') FocusManager.instance.clearFocus()
       return
     }
 
@@ -880,7 +898,12 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
       if (!result.handled) continue
       e.stopPropagation?.()
       e.preventActivation?.()
-      if (result.capturePointer) e.setPointerCapture?.()
+      if (result.capturePointer) {
+        e.setPointerCapture?.()
+        if (this._focusMode === 'owner') {
+          this._ownerScrollRelease = e.releasePointerCapture
+        }
+      }
       if (result.scrollOffset !== undefined) this._setAxisOffset(controller.axis, result.scrollOffset)
       this._hoveredKey = ''
       this.tooltip = undefined
@@ -890,12 +913,13 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     // Includes the bottom-right corner occupied by both scrollbar gutters.
     if (!this._flatNodeAtPosition(e.position)) return
 
-    this._focused = true
-    if (FocusManager.instance.current !== this) {
-      this._suppressNextFocusReveal = true
+    if (this._focusMode === 'owner') this._ownerNavigationActive = true
+    else {
+      this._focused = true
+      if (FocusManager.instance.current !== this) this._suppressNextFocusReveal = true
+      FocusManager.instance.setFocus(this)
+      this._suppressNextFocusReveal = false
     }
-    FocusManager.instance.setFocus(this)
-    this._suppressNextFocusReveal = false
     const flat = this._nodeAtY(e.position.y)
     if (!flat) return
 
@@ -945,11 +969,12 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   onDoubleClick(position: Offset): void {
-    if (this.disabled || !this.hitTest(position) || this._inScrollbar(position)) return
+    if (this._disposed || this.disabled || (this._focusMode === 'owner' && !this._ownerVisible()) || !this.hitTest(position) || this._inScrollbar(position)) return
     const flat = this._flatNodeAtPosition(position)
     if (!flat || flat.node.selectable === false) return
     if (flat.hasChildren && this._isArrowClick(position.x, flat)) return
-    this._focused = true
+    if (this._focusMode === 'owner') this._ownerNavigationActive = true
+    else this._focused = true
     this._focusedIndex = this._flatNodes.indexOf(flat)
     this._selectedKey = flat.node.key
     this._revealSelectedOnNextLayout = false
@@ -967,7 +992,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   onPointerMove(e: PointerEvent): void {
-    if (this.disabled) return
+    if (this._disposed || this.disabled || (this._focusMode === 'owner' && !this._ownerVisible())) return
     for (const controller of [this._vScrollbarController, this._hScrollbarController]) {
       if (!controller.state.dragging) continue
       const result = controller.updatePointer(e.position, this._scrollbarGeometry(controller.axis), pointerKey(e))
@@ -996,17 +1021,36 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     for (const controller of [this._vScrollbarController, this._hScrollbarController]) {
       if (controller.state.dragging && !controller.ownsPointer(key)) return
     }
+    let ownedEnded = false
+    let changed = false
     for (const controller of [this._vScrollbarController, this._hScrollbarController]) {
       const result = controller.endPointer(e.position, this._scrollbarGeometry(controller.axis), key)
-      if (result.dragEnded) { e.stopPropagation?.(); e.releasePointerCapture?.() }
-      if (result.stateChanged) this.markNeedsPaint()
+      if (result.dragEnded) {
+        if (this._focusMode === 'owner') ownedEnded = true
+        else { e.stopPropagation?.(); e.releasePointerCapture?.() }
+      }
+      changed = result.stateChanged || changed
+      if (this._focusMode === 'self' && result.stateChanged) this.markNeedsPaint()
     }
+    if (this._focusMode === 'owner') runCleanupSteps([
+      () => { if (ownedEnded) e.stopPropagation?.() },
+      () => { if (ownedEnded) this._releaseOwnerScroll() },
+      () => { if (changed) this.markNeedsPaint() },
+    ])
   }
 
   onPointerCancel(e: PointerEvent): void {
     const key = pointerKey(e)
     for (const controller of [this._vScrollbarController, this._hScrollbarController]) {
       if (controller.state.dragging && !controller.ownsPointer(key)) return
+    }
+    if (this._focusMode === 'owner') {
+      this._vScrollbarController.reset()
+      this._hScrollbarController.reset()
+      this._hoveredKey = ''
+      this.tooltip = undefined
+      runCleanupSteps([() => this._releaseOwnerScroll(), () => this.markNeedsPaint()])
+      return
     }
     for (const controller of [this._vScrollbarController, this._hScrollbarController]) {
       if (controller.state.dragging) { e.stopPropagation?.(); e.releasePointerCapture?.() }
@@ -1027,7 +1071,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   onWheel(e: WheelPointerEvent): boolean {
-    if (this.disabled || !this.hitTest(e.position)) return false
+    if (this._disposed || this.disabled || (this._focusMode === 'owner' && !this._ownerVisible()) || !this.hitTest(e.position)) return false
     this._ensureViewport()
     const dx = e.deltaX !== 0 ? e.deltaX : e.shiftKey ? e.deltaY : 0
     const dy = e.shiftKey ? 0 : e.deltaY
@@ -1044,8 +1088,56 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this.markNeedsPaint()
   }
 
+  get navigationKey(): string | null {
+    return this._ownerNavigationActive ? this._flatNodes[this._focusedIndex]?.node.key ?? null : null
+  }
+
+  setNavigationKey(key: string | null): boolean {
+    if (this._focusMode !== 'owner') return false
+    const index = key === null || this._disposed || this.disabled || !this._ownerVisible() ? -1 : this._flatNodes.findIndex(flat => flat.node.key === key)
+    this._ownerNavigationActive = index >= 0
+    if (index >= 0) {
+      this._focusedIndex = index
+      this._scrollToFocused()
+    }
+    this.markNeedsPaint()
+    return index >= 0
+  }
+
+  handleOwnedKeyDown(event: KeyboardEvent): boolean {
+    if (this._focusMode !== 'owner' || this._disposed || this.disabled || !this._ownerVisible() || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key) && !(this._selectionMode === 'check' && event.key === ' ')) return false
+    if (!this._ownerNavigationActive) {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return false
+      const selected = this._selectionMode === 'check' ? this._findCheckAnchorIndex() : this._flatNodes.findIndex(flat => flat.node.key === this._selectedKey)
+      const index = selected >= 0 ? selected : event.key === 'ArrowUp' ? this._flatNodes.length - 1 : 0
+      this.setNavigationKey(this._flatNodes[index]?.node.key ?? null)
+      event.preventDefault()
+      return true
+    }
+    if (this._selectionMode === 'check' && (event.key === 'Enter' || event.key === ' ')) {
+      const flat = this._flatNodes[this._focusedIndex]
+      if (!flat) return false
+      event.preventDefault()
+      if (this._isCheckableNode(flat.node)) this._toggleCheckedNode(flat.node)
+      else if (flat.hasChildren && !this._expanded.has(flat.node.key)) {
+        this._expanded.add(flat.node.key)
+        this._buildFlatNodes()
+        this.onExpand?.(flat.node, true)
+        this.markNeedsPaint()
+      }
+      return true
+    }
+    return this._handleNavigationKey(event)
+  }
+
   onKeyDown(event: KeyboardEvent): boolean {
     if (this.disabled || !this._focused) return false
+    return this._handleNavigationKey(event)
+  }
+
+  private _handleNavigationKey(event: KeyboardEvent): boolean {
     const n = this._flatNodes.length
     if (n === 0) return false
 
@@ -1391,7 +1483,42 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     return this._scrollbarTokens(theme).gutterSize
   }
 
+  private _ownerVisible(): boolean {
+    for (let node: RenderObject | undefined = this; node; node = node.parent) if (!node.visible) return false
+    return true
+  }
+
+  private _releaseOwnerScroll(): void {
+    const release = this._ownerScrollRelease
+    this._ownerScrollRelease = undefined
+    release?.()
+  }
+
+  protected override captureAncestorHiddenCleanup(): () => void {
+    if (this._focusMode !== 'owner') return super.captureAncestorHiddenCleanup()
+    this._resetOwnedInteraction()
+    // Keep the retiring capture separate so a new pointer cannot overwrite its release.
+    const release = this._ownerScrollRelease
+    this._ownerScrollRelease = undefined
+    return () => release?.()
+  }
+
+  private _resetOwnedInteraction(): void {
+    this._ownerNavigationActive = false
+    this._focusedIndex = -1
+    this._hoveredKey = ''
+    this._vScrollbarController.reset()
+    this._hScrollbarController.reset()
+    this.tooltip = undefined
+    this._clearPaintedVisibleNodes()
+  }
+
   override detach(): void {
+    if (this._focusMode === 'owner') {
+      this._resetOwnedInteraction()
+      runCleanupSteps([() => this._releaseOwnerScroll(), () => super.detach()])
+      return
+    }
     this._vScrollbarController.reset()
     this._hScrollbarController.reset()
     this.tooltip = undefined
@@ -1400,6 +1527,12 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   override dispose(): void {
+    if (this._disposed) return
+    this._disposed = true
+    runCleanupSteps([() => this._disposeTree(), () => this._releaseOwnerScroll(), () => super.dispose()])
+  }
+
+  private _disposeTree(): void {
     if (this._focusRegistered && typeof window !== 'undefined') {
       FocusManager.instance.unregister(this)
       this._focusRegistered = false
@@ -1408,6 +1541,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this._hScrollbarController.reset()
     this._hoveredKey = ''
     this._focused = false
+    this._ownerNavigationActive = false
     this._focusedIndex = -1
     this.onSelect = undefined
     this.onExpand = undefined
@@ -1415,7 +1549,6 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this.onCheck = undefined
     this.onContextMenuRequest = undefined
     this._clearPaintedVisibleNodes()
-    super.dispose()
   }
 
   protected override onVisibilityChanged(_visible: boolean): void {
@@ -1425,6 +1558,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   private _clearInteractionState(): void {
+    this._ownerNavigationActive = false
     if (typeof window !== 'undefined' && FocusManager.instance.current === this) {
       FocusManager.instance.clearFocusOf(this)
     } else if (this._focused) {
@@ -1436,11 +1570,12 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this._vScrollbarController.reset()
     this._hScrollbarController.reset()
     this.tooltip = undefined
+    if (this._focusMode === 'owner') this._releaseOwnerScroll()
   }
 
   private _syncFocusRegistration(): void {
     if (typeof window === 'undefined') return
-    if (this.disabled || !this.visible) {
+    if (this._disposed || this.disabled || !this.visible || this._focusMode === 'owner') {
       if (this._focusRegistered) {
         FocusManager.instance.unregister(this)
         this._focusRegistered = false

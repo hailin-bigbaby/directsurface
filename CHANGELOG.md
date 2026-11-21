@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.4.0 — 2026-11-21
+
+- Searchable ComboBox, LookupEdit, DropTreeEdit, DropTreeGridEdit, and DropCheckTreeEdit now search directly in the field; candidate popups no longer duplicate the search box.
+- Multi-select tree search retains selected values outside the filtered result and preserves the query after each check. Search-time count and idle summary remain separate from editable text.
+- Tree and tree-grid candidate navigation can retain native input focus, with IME-safe confirmation and stable-key refresh behavior.
+- Add independent LookupEdit text-region click and double-click listeners, excluding clear and dropdown buttons.
+- Harden input cancellation, ancestor-hide cleanup, pointer capture retirement, and stale callback isolation. Existing standalone popup and non-searchable modes remain supported.
+- Add a window close-button guard and retain readonly-focus and transient-paint recovery protections.
+- Fix hidden Prompt initialization when ancestor visibility cleanup traverses child controls.
+
+
+## 0.3.0 — 2026-11-09
+
 - Add an office procurement example with local SQLite persistence and a separate online demo.
 
 - Button text changes now invalidate layout automatically.

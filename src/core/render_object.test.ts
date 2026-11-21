@@ -24,6 +24,7 @@ import { RenderTable } from '../widgets/table'
 import { RenderTreeView } from '../widgets/tree'
 import { RenderWindow } from '../widgets/window'
 import { PopupManager } from './popup_manager'
+import { FocusManager } from './focus_manager'
 import { RenderBorder } from '../widgets/border'
 import { RenderCanvas } from '../layout/render_anchor'
 
@@ -1138,4 +1139,108 @@ it('restores failed transient flush damage without reviving a detached participa
   node.dispose()
   removed.dispose()
   paint.mockRestore()
+})
+
+describe('RenderObject ancestor hiding', () => {
+  it('captures old interaction state before blur while deferring external cleanup', () => {
+    const order: string[] = [], cleaned: string[] = []
+    class SessionNode extends TestNode {
+      session = 'old'
+      protected override captureAncestorHiddenCleanup(): () => void {
+        const previous = this.session
+        this.session = ''
+        order.push('prepare')
+        return () => { order.push('release'); cleaned.push(previous) }
+      }
+    }
+    const root = new TestNode(), leaf = new SessionNode()
+    root.addChild(leaf)
+    const focus = vi.spyOn(FocusManager, 'clearFocusWithinIfInitialized').mockImplementation(() => {
+      order.push('focus')
+      expect(leaf.session).toBe('')
+      root.visible = true
+      leaf.session = 'new'
+    })
+    try {
+      root.visible = false
+      expect(order).toEqual(['prepare', 'focus', 'release'])
+      expect(cleaned).toEqual(['old'])
+      expect(leaf.session).toBe('new')
+    } finally {
+      focus.mockRestore(); root.dispose()
+    }
+  })
+
+  it('continues preparing and cleaning other descendants when a preparation hook throws', () => {
+    const prepared = vi.fn(), cleaned = vi.fn()
+    class ThrowingNode extends TestNode {
+      protected override captureAncestorHiddenCleanup(): () => void { throw new Error('prepare cleanup') }
+    }
+    class HealthyNode extends TestNode {
+      protected override captureAncestorHiddenCleanup(): () => void { prepared(); return cleaned }
+    }
+    const root = new TestNode()
+    root.addChild(new ThrowingNode()); root.addChild(new HealthyNode())
+    expect(() => { root.visible = false }).toThrow('prepare cleanup')
+    expect(root.size).toEqual({ width: 0, height: 0 })
+    expect(prepared).toHaveBeenCalledOnce()
+    expect(cleaned).toHaveBeenCalledOnce()
+    root.dispose()
+  })
+
+  class ObservedNode extends TestNode {
+    hidden = vi.fn()
+    visibility = vi.fn()
+    protected override onAncestorHidden(): void { this.hidden() }
+    protected override onVisibilityChanged(visible: boolean): void { this.visibility(visible) }
+  }
+
+  it('preserves focus and popup cleanup ordering before notifying descendant hooks', () => {
+    const root = new ObservedNode(), leaf = new ObservedNode(), order: string[] = []
+    root.addChild(leaf)
+    const focus = vi.spyOn(FocusManager, 'clearFocusWithinIfInitialized').mockImplementation(() => { order.push('focus') })
+    const popup = vi.spyOn(PopupManager.instance, 'closeOwnedBy').mockImplementation(() => { order.push('popup'); return false })
+    leaf.hidden.mockImplementation(() => { order.push('ancestor') })
+    root.visibility.mockImplementation(() => { order.push('self') })
+    try {
+      root.visible = false
+      expect(order).toEqual(['focus', 'popup', 'ancestor', 'self'])
+    } finally {
+      focus.mockRestore(); popup.mockRestore(); root.dispose()
+    }
+  })
+
+  it('notifies nested descendants without changing their own visible flags or visibility hooks', () => {
+    const root = new ObservedNode(), nested = new ObservedNode(), leaf = new ObservedNode()
+    root.addChild(nested); nested.addChild(leaf)
+    root.visible = false
+    expect(root.hidden).not.toHaveBeenCalled()
+    expect(root.visibility).toHaveBeenCalledWith(false)
+    for (const node of [nested, leaf]) {
+      expect(node.hidden).toHaveBeenCalledOnce()
+      expect(node.visibility).not.toHaveBeenCalled()
+      expect(node.visible).toBe(true)
+    }
+    root.visible = false; root.visible = true
+    expect(leaf.hidden).toHaveBeenCalledOnce()
+    root.dispose()
+  })
+
+  it('finishes the original subtree notification after redisplay, reparenting and an exception', () => {
+    const root = new ObservedNode(), first = new ObservedNode(), second = new ObservedNode()
+    root.addChild(first); root.addChild(second)
+    first.hidden.mockImplementation(() => {
+      root.visible = true
+      root.children = []
+      second.parent = undefined
+      throw new Error('hidden cleanup')
+    })
+    expect(() => { root.visible = false }).toThrow('hidden cleanup')
+    expect(first.hidden).toHaveBeenCalledOnce()
+    expect(second.hidden).toHaveBeenCalledOnce()
+    expect(second.visibility).not.toHaveBeenCalled()
+    expect(root.visible).toBe(true)
+    first.parent = undefined
+    first.dispose(); second.dispose(); root.dispose()
+  })
 })

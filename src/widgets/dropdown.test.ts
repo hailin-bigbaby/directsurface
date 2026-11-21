@@ -2,13 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BoxConstraints } from '../core/render_object'
 import { PaintContext } from '../rendering/paint_context'
 import { InputComposer } from '../core/input_composer'
-import { FocusManager } from '../core/focus_manager'
+import { FocusManager, FocusScope, FocusScopeType } from '../core/focus_manager'
 import { PopupManager } from '../core/popup_manager'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import { TextMeasurer } from '../core/text_measurer'
 import { ImGuiDarkTheme, ImGuiLightTheme } from '../theme/default_theme'
 import { deriveDropdownStyle, derivePopupStyle, deriveTextInputStyle, deriveTreeStyle, resolveBgColor, resolveTextColor } from '../theme/component_styles'
 import { colorToCSS } from '../theme/theme'
+import { RenderStackPanel } from '../layout/render_flex'
+import { EventDispatcher } from '../gestures/recognizers'
 import { DropdownPopup, RenderComboBox } from './dropdown'
 import { layoutFormFieldInlineContent } from './form_field_shell'
 import { RenderTextBox } from './text_field'
@@ -1470,4 +1472,365 @@ it('owner-input candidate mode leaves text, horizontal navigation and IME with t
   expect(popup.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }))).toBe(true)
   expect(popup.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(true)
   expect(onSelect).toHaveBeenCalledWith('b', { value: 'b', label: 'B' }); popup.dispose()
+})
+
+function searchableCombo(value = 'a'): RenderComboBox {
+  const combo = new RenderComboBox({
+    options: [
+      { value: 'dead', label: 'Alpha disabled', disabled: true },
+      { value: 'a', label: 'Alpha' },
+      { value: 'b', label: 'Beta' },
+      { value: 'a2', label: 'Alpha Two' },
+    ],
+    value, searchable: true, clearable: true,
+  })
+  combo.layout(constraints, false, { theme: ImGuiDarkTheme })
+  return combo
+}
+function inputCombo(combo: RenderComboBox, value: string): HTMLTextAreaElement {
+  combo.requestFocus()
+  const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+  textarea.value = value
+  textarea.setSelectionRange(value.length, value.length)
+  textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  return textarea
+}
+function comboPopup(combo: RenderComboBox): DropdownPopup { return (combo as any)._popup }
+function comboKey(combo: RenderComboBox, key: string): boolean {
+  return combo.onKeyDown(new KeyboardEvent('keydown', { key, cancelable: true }))
+}
+
+describe('RenderComboBox inline search', () => {
+  it('edits in the field and filters by case-insensitive label without changing the value', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const change = vi.fn()
+    combo.onChange = change
+    combo.requestFocus()
+    expect(comboPopup(combo).visible).toBe(false)
+    const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+    expect(textarea.value).toBe('Alpha')
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 5])
+    inputCombo(combo, 'ALP')
+    expect(comboPopup(combo).debugState().filteredOptions.map(option => option.value)).toEqual(['dead', 'a', 'a2'])
+    expect(comboPopup(combo).debugState().searchable).toBe(false)
+    expect((comboPopup(combo) as any)._searchInput.input.hasSession).toBe(false)
+    expect(FocusManager.instance.current).toBe(combo)
+    expect(document.activeElement).toBe(textarea)
+    expect(combo.value).toBe('a')
+    expect(change).not.toHaveBeenCalled()
+    inputCombo(combo, '')
+    expect(comboPopup(combo).debugState().filteredOptions).toHaveLength(4)
+    expect(combo.value).toBe('a')
+    combo.dispose()
+  })
+
+  it('highlights an enabled match and supports direct Enter and navigation past disabled options', () => {
+    setPopupTestContext()
+    const combo = searchableCombo('')
+    const change = vi.fn()
+    combo.onChange = change
+    const textarea = inputCombo(combo, 'alpha')
+    expect(comboPopup(combo).debugState().keyboardIndex).toBe(1)
+    expect(comboKey(combo, 'Enter')).toBe(true)
+    expect(combo.value).toBe('a')
+    expect(textarea.value).toBe('Alpha')
+    expect(comboPopup(combo).visible).toBe(false)
+    expect(change).toHaveBeenCalledOnce()
+    inputCombo(combo, 'alpha')
+    comboKey(combo, 'ArrowDown')
+    expect(comboPopup(combo).debugState().keyboardIndex).toBe(2)
+    comboKey(combo, 'ArrowDown')
+    expect(comboPopup(combo).debugState().keyboardIndex).toBe(1)
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', ' ', 'Backspace', 'Delete']) expect(comboKey(combo, key)).toBe(false)
+    combo.dispose()
+  })
+
+  it('keeps an empty search open and consumes Enter without committing or submitting its form', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const parent = new RenderStackPanel()
+    parent.addChild(combo)
+    const submit = vi.fn()
+    ;(parent as any).handleUnhandledKeyDownFromDescendant = submit
+    const textarea = inputCombo(combo, 'no-match')
+    expect(comboPopup(combo).debugState().filteredOptions).toEqual([])
+    expect(FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))).toBe(true)
+    expect(submit).not.toHaveBeenCalled()
+    expect(combo.value).toBe('a')
+    expect(textarea.value).toBe('no-match')
+    expect(comboPopup(combo).visible).toBe(true)
+    const painted = createTextRecordingPaintContext()
+    comboPopup(combo).paint(painted.context)
+    expect(painted.fillText.mock.calls.some(call => call[0] === '无匹配项')).toBe(true)
+    parent.dispose()
+  })
+
+  it('cancels with Escape and Tab and clears the value only with the explicit clear affordance', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const next = new RenderTextBox({ value: 'next' })
+    const change = vi.fn()
+    combo.onChange = change
+    const textarea = inputCombo(combo, 'Beta')
+    comboKey(combo, 'Escape')
+    expect(textarea.value).toBe('Alpha')
+    expect(combo.value).toBe('a')
+    inputCombo(combo, 'Beta')
+    FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))
+    expect(FocusManager.instance.current).toBe(next)
+    expect(comboPopup(combo).visible).toBe(false)
+    expect(combo.value).toBe('a')
+    expect(change).not.toHaveBeenCalled()
+    inputCombo(combo, '')
+    const clear = (combo as any)._triggerLayout().clearRect
+    combo.onPointerDown({ pointerId: 1, type: 'down', position: { x: clear.x + 1, y: clear.y + 1 } })
+    expect(combo.value).toBe('')
+    expect((document.getElementById('__ds_ui_input__') as HTMLTextAreaElement).value).toBe('')
+    expect(change).toHaveBeenCalledWith('', null)
+    combo.dispose()
+    next.dispose()
+  })
+
+  it('preserves options-rebind closing semantics and synchronizes the committed label and input', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const change = vi.fn()
+    combo.onChange = change
+    const textarea = inputCombo(combo, 'Beta')
+    combo.options = [{ value: 'a', label: 'Rebound Alpha' }]
+    expect(comboPopup(combo).visible).toBe(false)
+    expect(textarea.value).toBe('Rebound Alpha')
+    expect(combo.value).toBe('a')
+    textarea.setSelectionRange(6, 8)
+    combo.options = [{ value: 'a', label: 'New' }]
+    expect(textarea.value).toBe('New')
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([3, 3])
+    combo.options = []
+    expect(textarea.value).toBe('')
+    expect(combo.value).toBe('a')
+    expect(change).not.toHaveBeenCalled()
+    combo.dispose()
+  })
+
+  it.each(['rebind-open', 'rebind-closed', 'set-value'] as const)('cancels composing input and isolates delayed native events on %s', operation => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const change = vi.fn()
+    combo.onChange = change
+    combo.requestFocus()
+    if (operation !== 'rebind-closed') inputCombo(combo, 'Alpha')
+    const old = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+    old.dispatchEvent(new CompositionEvent('compositionstart'))
+    old.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'Beta' }))
+    if (operation === 'set-value') combo.setValue('b')
+    else combo.options = combo.options.map(option => ({ ...option, label: option.value === 'a' ? 'Alpha rebound' : option.label }))
+    const current = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+    const expected = operation === 'set-value' ? 'Beta' : 'Alpha rebound'
+    expect(current).not.toBe(old)
+    expect(old.isConnected).toBe(false)
+    expect(FocusManager.instance.current).toBe(combo)
+    expect(document.activeElement).toBe(current)
+    expect(current.value).toBe(expected)
+    expect([current.selectionStart, current.selectionEnd]).toEqual([0, expected.length])
+    expect((combo as any)._textInput.composing).toBe(false)
+    expect(InputComposer.instance.composing).toBe(false)
+    expect(comboPopup(combo).visible).toBe(false)
+    expect((combo as any)._queryText).toBe(null)
+    old.value = 'stale Beta'
+    old.setSelectionRange(old.value.length, old.value.length)
+    old.dispatchEvent(new CompositionEvent('compositionend', { data: 'Beta' }))
+    old.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: 'Beta' }))
+    expect(current.value).toBe(expected)
+    expect(comboPopup(combo).visible).toBe(false)
+    expect((combo as any)._queryText).toBe(null)
+    expect(combo.value).toBe(operation === 'set-value' ? 'b' : 'a')
+    expect(change).not.toHaveBeenCalled()
+    inputCombo(combo, 'Alpha')
+    comboKey(combo, 'Enter')
+    expect(combo.value).toBe('a')
+    expect(change).toHaveBeenCalledOnce()
+    combo.dispose()
+  })
+
+  it('does not let an old composition end interrupt the next composition after cancellation', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const old = inputCombo(combo, 'Alpha')
+    old.dispatchEvent(new CompositionEvent('compositionstart'))
+    old.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'old' }))
+    combo.setValue('b')
+    const current = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+    current.dispatchEvent(new CompositionEvent('compositionstart'))
+    current.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'Alpha' }))
+    old.value = 'old'
+    old.dispatchEvent(new CompositionEvent('compositionend', { data: 'old' }))
+    old.dispatchEvent(new Event('input'))
+    expect(InputComposer.instance.composing).toBe(true)
+    expect((combo as any)._textInput.composing).toBe(true)
+    expect(comboPopup(combo).visible).toBe(false)
+    expect(current.value).toBe('Beta')
+    current.value = 'Alpha'
+    current.setSelectionRange(5, 5)
+    current.dispatchEvent(new CompositionEvent('compositionend', { data: 'Alpha' }))
+    expect(comboPopup(combo).debugState().filteredOptions.map(option => option.value)).toEqual(['dead', 'a', 'a2'])
+    comboKey(combo, 'Enter')
+    expect(combo.value).toBe('a')
+    combo.dispose()
+  })
+
+  it('does not cancel another editor composition when an unfocused ComboBox is rebound or disposed', () => {
+    const combo = searchableCombo()
+    const other = new RenderTextBox({ value: 'other' })
+    other.requestFocus()
+    const current = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+    current.dispatchEvent(new CompositionEvent('compositionstart'))
+    current.dispatchEvent(new CompositionEvent('compositionupdate', { data: '新' }))
+    combo.options = combo.options.map(option => ({ ...option }))
+    combo.setValue('b')
+    combo.dispose()
+    expect(document.getElementById('__ds_ui_input__')).toBe(current)
+    expect(document.activeElement).toBe(current)
+    expect(FocusManager.instance.current).toBe(other)
+    expect(InputComposer.instance.composing).toBe(true)
+    expect(current.value).toBe('other')
+    other.dispose()
+  })
+
+  it('preserves IME navigation and filters only the committed composition', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const textarea = inputCombo(combo, '')
+    textarea.dispatchEvent(new CompositionEvent('compositionstart'))
+    textarea.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'Beta' }))
+    for (const key of ['Enter', 'Escape', 'ArrowUp', 'ArrowDown']) {
+      const event = new KeyboardEvent('keydown', { key, cancelable: true })
+      expect(combo.shouldIgnoreKeyDown(event)).toBe(true)
+      expect(FocusManager.instance.handleKeyDownEvent(event)).toBe(false)
+    }
+    expect(comboPopup(combo).debugState().filteredOptions).toHaveLength(4)
+    expect(combo.value).toBe('a')
+    textarea.value = 'Beta'
+    textarea.setSelectionRange(4, 4)
+    textarea.dispatchEvent(new CompositionEvent('compositionend', { data: 'Beta' }))
+    expect(comboPopup(combo).debugState().filteredOptions.map(option => option.value)).toEqual(['b'])
+    comboKey(combo, 'Enter')
+    expect(combo.value).toBe('b')
+    combo.dispose()
+  })
+
+  it('switches searchable at runtime without leaving an input session or changing pure-selection key behavior', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    inputCombo(combo, 'Beta')
+    combo.searchable = false
+    expect(combo.onDoubleClick).toBeUndefined()
+    expect(InputComposer.instance.hasSession).toBe(false)
+    expect(comboPopup(combo).visible).toBe(false)
+    expect(comboKey(combo, ' ')).toBe(true)
+    expect(comboPopup(combo).visible).toBe(true)
+    expect(InputComposer.instance.hasSession).toBe(false)
+    combo.searchable = true
+    expect(comboPopup(combo).visible).toBe(false)
+    expect(InputComposer.instance.hasSession).toBe(true)
+    expect((document.getElementById('__ds_ui_input__') as HTMLTextAreaElement).value).toBe('Alpha')
+    combo.dispose()
+  })
+
+  it.each(['hidden', 'ancestor-hidden', 'disabled', 'readonly', 'detach', 'dispose'] as const)('ends input and candidates when %s', state => {
+    setPopupTestContext()
+    const parent = new RenderStackPanel()
+    const combo = searchableCombo()
+    parent.addChild(combo)
+    const blur = vi.fn()
+    combo.subscribeBlur(blur)
+    inputCombo(combo, 'Beta')
+    const release = vi.fn()
+    combo.onPointerDown({ pointerId: 5, type: 'down', position: { x: 10, y: 10 }, setPointerCapture: vi.fn(), releasePointerCapture: release })
+    if (state === 'hidden') combo.visible = false
+    if (state === 'ancestor-hidden') parent.visible = false
+    if (state === 'disabled') combo.disabled = true
+    if (state === 'readonly') combo.readonly = true
+    if (state === 'detach') combo.detach()
+    if (state === 'dispose') combo.dispose()
+    expect(comboPopup(combo).visible).toBe(false)
+    expect(combo.isFocused).toBe(false)
+    expect(InputComposer.instance.hasSession).toBe(false)
+    expect(release).toHaveBeenCalledOnce()
+    if (state !== 'dispose') expect(blur).toHaveBeenCalledOnce()
+    parent.dispose()
+  })
+
+  it.each([false, true])('preserves a popup reopened by the selection callback, including throws=%s', throws => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    inputCombo(combo, 'Beta')
+    combo.onChange = () => {
+      comboKey(combo, 'ArrowDown')
+      if (throws) throw new Error('selection failed')
+    }
+    if (throws) expect(() => comboKey(combo, 'Enter')).toThrow('selection failed')
+    else comboKey(combo, 'Enter')
+    expect(combo.value).toBe('b')
+    expect(comboPopup(combo).visible).toBe(true)
+    expect(comboPopup(combo).debugState().filteredOptions).toHaveLength(4)
+    combo.dispose()
+  })
+
+  it('supports candidate selection inside a modal scope while the field keeps input focus', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const scope = new FocusScope(FocusScopeType.Modal)
+    scope.setFocusRoots([combo])
+    scope.add(combo)
+    FocusManager.instance.pushScope(scope)
+    inputCombo(combo, 'Beta')
+    const state = comboPopup(combo).debugState()
+    const position = { x: state.layout.rect.x + 15, y: state.contentY + state.itemHeight / 2 }
+    expect(PopupManager.instance.handlePointerDown({ pointerId: 4, type: 'down', position })).toBe(true)
+    PopupManager.instance.handlePointerUp({ pointerId: 4, type: 'up', position })
+    expect(combo.value).toBe('b')
+    expect(FocusManager.instance.current).toBe(combo)
+    expect(InputComposer.instance.hasSession).toBe(true)
+    combo.dispose()
+    FocusManager.instance.popScope(null, scope)
+  })
+
+  it('does not reactivate a text press after hiding and showing the field', () => {
+    setPopupTestContext()
+    const combo = searchableCombo()
+    const canvas = document.createElement('canvas')
+    document.body.appendChild(canvas)
+    const dispatcher = new EventDispatcher(canvas)
+    dispatcher.addRoot(combo)
+    const clicked = vi.fn()
+    combo.addPointerEventListener('pointeractivate', clicked, { once: true })
+    const mouse = (type: string, x = 10) => canvas.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: 10, button: 0, bubbles: true, cancelable: true }))
+    try {
+      mouse('mousedown')
+      combo.visible = false
+      combo.visible = true
+      combo.layout(constraints, false, { theme: ImGuiDarkTheme })
+      mouse('mouseup')
+      expect(clicked).not.toHaveBeenCalled()
+      mouse('mousedown')
+      mouse('mouseup')
+      expect(clicked).toHaveBeenCalledOnce()
+    } finally { dispatcher.dispose(); combo.dispose(); canvas.remove() }
+  })
+
+  it('leaves existing owner-input popups explicit unless activation is requested', () => {
+    setPopupTestContext()
+    const popup = new DropdownPopup()
+    const onSelect = vi.fn()
+    const options = [{ value: 'a', label: 'Alpha' }]
+    popup.open({ options, selectedValue: '', anchor: staticAnchor(0, 0, 100, 20), searchable: false, ownerInput: true, maxVisibleItems: 8, onSelect, onClose: vi.fn() })
+    popup.updateOptions(options)
+    expect(popup.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))).toBe(false)
+    expect(onSelect).not.toHaveBeenCalled()
+    popup.updateOptions(options, '', { activate: true })
+    expect(popup.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))).toBe(true)
+    expect(onSelect).toHaveBeenCalledWith('a', options[0])
+    popup.dispose()
+  })
 })

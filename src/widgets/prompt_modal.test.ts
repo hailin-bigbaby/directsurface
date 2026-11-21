@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FocusManager } from '../core/focus_manager'
+import { RenderTextBox } from './text_field'
 import { InputComposer } from '../core/input_composer'
 import { PopupManager } from '../core/popup_manager'
 import { ImGuiLightTheme } from '../theme/default_theme'
@@ -52,6 +54,29 @@ function createRecordingPaintContext(theme = ImGuiLightTheme): {
 }
 
 describe('RenderPromptModal', () => {
+  it('constructs a hidden prompt without disturbing the active field or exposing an uninitialized child', () => {
+    setPopupTestContext()
+    const input = new RenderTextBox({ value: 'retained draft' })
+    input.requestFocus()
+    const carrier = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+    let prompt: RenderPromptModal | undefined
+    try {
+      prompt = new RenderPromptModal({ title: 'Prompt', content: 'Name', value: 'initial prompt value' })
+      const children: unknown[] = []
+      prompt.visitChildren(child => children.push(child))
+      expect(prompt.visible).toBe(false)
+      expect(children).toHaveLength(1)
+      expect(children[0]).toBeInstanceOf(RenderTextBox)
+      expect(FocusManager.instance.current).toBe(input)
+      expect(document.getElementById('__ds_ui_input__')).toBe(carrier)
+      expect(carrier.value).toBe('retained draft')
+      prompt.show()
+      expect(InputComposer.instance.value).toBe('initial prompt value')
+      prompt.hide('cancel')
+      expect(prompt.visible).toBe(false)
+    } finally { prompt?.dispose(); input.dispose() }
+  })
+
   afterEach(() => {
     PopupManager.disposeInstance()
     InputComposer.disposeInstance()

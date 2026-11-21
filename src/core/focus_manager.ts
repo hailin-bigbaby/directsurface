@@ -205,6 +205,11 @@ export class FocusManager {
     return FocusManager._instance
   }
 
+  /** @internal Clear a hidden subtree without initializing the browser focus service. */
+  static clearFocusWithinIfInitialized(root: RenderObject): void {
+    FocusManager._instance?.clearFocusWithin(root)
+  }
+
   static disposeInstance(): void {
     FocusManager._instance?.dispose()
   }

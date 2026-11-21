@@ -1,7 +1,6 @@
 # TreeView 树组件
 
-> **通用布局能力**：`RenderTreeView` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；原有独立高度状态已经并入 `RenderBox` 契约。详见[组件通用布局属性](../common-layout-properties.md)。
-
+> **通用布局能力**：`RenderTreeView` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；原有独立Priority度状态已经并入 `RenderBox` 契约。详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderTreeView` 用于展示单列层级数据，支持展开折叠、单选、复选、半选、虚拟滚动、键盘导航、复制、自动双轴滚动和 tooltip。它适合导航树、目录树、分类树、模板树、对象结构浏览等场景。
 
@@ -89,8 +88,9 @@ const docTree = new RenderTreeView<DocEntry>({
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `roots` | `TreeNode<T>[]` | 必填 | 根节点数组。 |
+| `focusMode` | `'self' \| 'owner'` | `'self'` | 默认自行获取真实焦点；`owner` 由外部输入持有焦点，树只维护逻辑导航，不注册到 Tab 焦点顺序。 |
 | `selectionMode` | `'single' \| 'check'` | `'single'` | 选择模式。 |
-| `checkedKeys` | `readonly string[]` | `undefined` | 受控或初始化勾选 key。优先级高于 `defaultCheckedKeys`。 |
+| `checkedKeys` | `readonly string[]` | `undefined` | 受控或初始化勾选 key。优先级Priority于 `defaultCheckedKeys`。 |
 | `defaultCheckedKeys` | `readonly string[]` | `[]` | 非受控初始勾选 key。 |
 | `defaultExpandedKeys` | `string[]` | `[]` | 初始展开节点 key。 |
 | `width` / `height` | `number` | `undefined` | 来自 `RenderBoxOptions` 的期望尺寸。 |
@@ -122,7 +122,7 @@ const docTree = new RenderTreeView<DocEntry>({
 | `selectable` | `boolean` | `true` | 是否允许单选选中。`false` 的父节点点击时会优先展开折叠。 |
 | `checkable` | `boolean` | `true` | 是否允许复选。`false` 的节点不会作为勾选目标。 |
 | `data` | `T` | `undefined` | 业务数据。组件不解析它，只在回调中原样返回。 |
-| `children` | `TreeNode<T>[]` | `undefined` | 子节点。存在子节点时显示展开箭头。 |
+| `children` | `TreeNode<T>[]` | `undefined` | 子节点。存在子节点时显示展开箭Alpha。 |
 
 `TreeLabelToken`：
 
@@ -165,7 +165,8 @@ const docTree = new RenderTreeView<DocEntry>({
 | `minHeight` / `maxHeight` | `number \| undefined` | 垂直方向尺寸边界。赋值后请求 layout。 |
 | `margin` | `EdgeInsets` | 组件外部留白。赋值后请求 layout。 |
 | `horizontalAlignment` / `verticalAlignment` | `BoxAlignment \| undefined` | 组件在父布局槽位中的对齐方式。 |
-| `isFocused` | `boolean` | 只读。当前是否持有焦点。 |
+| `isFocused` | `boolean` | 只读。当前是否持有真实焦点；owner 模式中不通过导航伪造该值。 |
+| `navigationKey` | `string \| null` | 只读。owner 模式的当前逻辑导航 key；未导航、节点消失或被折叠隐藏时为 null。 |
 
 ## 表面边界
 
@@ -190,6 +191,8 @@ const standaloneTree = new RenderTreeView({
 | `onContextMenu(position)` | `boolean` | 从全局 Canvas 坐标请求节点菜单；无回调、未命中或回调拒绝时返回 false。 |
 | `debugState()` | `TreeViewDebugState` | 获取滚动、焦点、hover、勾选和真实绘制节点目标。 |
 | `revealSelectedKey(options?)` | `void` | 将当前 `selectedKey` 对应节点在两个方向滚动到可视区域；`{ deferUntilLayout: true }` 将定位推迟到下一次有效的正式布局。 |
+| `handleOwnedKeyDown(event)` | `boolean` | owner 模式受控导航入口，只处理无修饰键的上下左右和 Enter。首次上下键建立目标；尊重 preventDefault、IME、disabled 和 visible。 |
+| `setNavigationKey(key)` | `boolean` | owner 模式按可见节点 key 设置导航并滚动；传 null 或无效 key 清除导航，返回是否定位成功。 |
 | `setRoots(roots)` | `void` | 替换根节点。等价于设置 `roots` 属性。 |
 | `expandAll()` | `void` | 展开所有有子节点的节点。 |
 | `collapseAll()` | `void` | 折叠全部节点。 |
@@ -200,13 +203,13 @@ const standaloneTree = new RenderTreeView({
 | 字段 | 说明 |
 | --- | --- |
 | `scrollX` / `scrollY` | 当前横向/纵向滚动偏移。 |
-| `totalContentW` | 所有已展开节点所需的最大内容宽度，包括缩进、箭头、复选框、图标、完整文本和边距。 |
+| `totalContentW` | 所有已展开节点所需的最大内容宽度，包括缩进、箭Alpha、复选框、图标、完整文本和边距。 |
 | `viewportWidth` / `viewportHeight` | 扣除滚动条后的内容视窗尺寸。 |
 | `showHBar` / `showVBar` | 当前是否需要横向/纵向滚动条。 |
 | `focusedIndex` | 当前键盘焦点行索引。 |
 | `hoveredKey` | 当前 hover 节点 key。 |
-| `totalContentH` | 全部扁平节点总高度。 |
-| `rowHeight` | 当前行高。 |
+| `totalContentH` | 全部扁平节点总Priority度。 |
+| `rowHeight` | 当前行Priority。 |
 | `indentWidth` | 当前缩进宽度。 |
 | `checkedKeys` | 当前勾选 key。 |
 | `halfCheckedKeys` | 当前半选 key。 |
@@ -237,7 +240,7 @@ const standaloneTree = new RenderTreeView({
 `selectionMode='single'`：
 
 - 点击可选择节点会更新 `selectedKey` 并触发 `onSelect`。
-- 点击展开箭头只展开折叠，不改变选择。
+- 点击展开箭Alpha只展开折叠，不改变选择。
 - `selectable=false` 的父节点点击时会展开折叠。
 - `Space` 可选择当前焦点节点。
 - `Enter` 触发 `onActivate`。
@@ -259,21 +262,44 @@ const standaloneTree = new RenderTreeView({
 - `Enter`：激活当前节点。
 - `ContextMenu` / `Shift+F10`：对当前焦点节点请求上下文菜单；成功时才消费按键。
 - 鼠标点击节点行会设置焦点。
-- 鼠标点击展开箭头会展开或折叠。
+- 鼠标点击展开箭Alpha会展开或折叠。
 - 普通滚轮纵向滚动；触控板横向输入或 `Shift` + 滚轮横向滚动，均按固定步长处理。对应轴存在溢出时，在边界仍消费该轴滚轮；不溢出的轴交给外层容器处理。
 - 拖动横向/纵向滚动条分别更新 `scrollX` / `scrollY`；点击轨道可跳转，滚动条和右下角交汇区不会触发节点选择、勾选或菜单。
-- 键盘导航和 `revealSelectedKey()` 同时处理横向可见性；单行宽于视窗时优先显示该行的缩进起点、展开箭头和文字开头，其余部分通过横向滚动访问。鼠标点击选择保持当前横向位置。
+- 键盘导航和 `revealSelectedKey()` 同时处理横向可见性；单行宽于视窗时优先显示该行的缩进起点、展开箭Alpha和文字开Alpha，其余部分通过横向滚动访问。鼠标点击选择保持当前横向位置。
 - 整体 `disabled = true` 时，树不会接收焦点，不响应选择、勾选、展开、激活、滚轮、滚动条拖动或复制。
 
 ### 延后定位
 
 在容器尚未完成布局、页面隐藏或正在调整尺寸时，可调用 `revealSelectedKey({ deferUntilLayout: true })`。请求由 TreeView 在取得有效内容视窗后执行；预测量、零尺寸布局和隐藏期间不会消耗请求。执行时使用最新的 `selectedKey`，清空选中项会取消请求。该方法不会自动展开祖先，调用方应先设置展开路径。普通无参数调用在已有有效视窗时保持立即定位行为；尚无有效视窗时会保留请求。
 
+## 外部输入持有焦点
+
+树形下拉等组合控件可显式使用 `focusMode: 'owner'`。此模式下树点击、双击和展开不调用 `FocusManager.setFocus(tree)`，`focusIn()` 也不伪造真实焦点；逻辑导航Priority亮独立于 `isFocused`。普通 `self` 模式的行为保持不变。
+
+宿主完成自己的键盘监听传播后，调用 `handleOwnedKeyDown(event)`。单选模式首次上下键定位已选节点，或首个/最后一个可见节点；随后复用树的方向键和 Enter 逻辑。单选入口不处理 Space。Home/End、剪贴板快捷键和 IME 交还输入框，宿主调用 `setNavigationKey(null)` 返回文本编辑态。
+
+```ts
+const candidates = new RenderTreeView({
+  roots: [{ key: 'item-a', label: '候选 A' }],
+  focusMode: 'owner',
+  onActivate: node => console.log('确认候选', node.key),
+})
+// 由宿主在自己的键盘默认处理阶段调用：
+candidates.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+candidates.setNavigationKey(null)
+```
+
+导航不发布 `onSelect`。单选模式 Enter 沿用 `onActivate`，分类节点不可激活，只展开尚未展开的分支。
+
+`selectionMode: 'check'` 与 owner 模式组合时，首次上下键优先定位可见已勾选目标，或可见的全选/半选祖先。明确导航后的 Enter 和 Space 使用同一勾选逻辑，发布 `onCheck`，不发布 `onActivate`；按 `checkable` 而不是 `selectable` 判断是否允许勾选。未建立导航时 Enter/Space 返回 `false`，宿主决定 Enter 的提交阻断或 Space 的原生输入。不可勾选分类仅展开关闭的分支。
+
+owner 模式在自身或祖先隐藏、disabled、detach、销毁时清除旧导航、滚动条拖拽并释放旧捕获。祖先隐藏在 blur 前使旧交互失效，清理回调重新显示容器时可建立新导航和新捕获，不会被延迟旧清理误删。隐藏期间与销毁后拒绝导航和激活。roots 更新时按稳定 key 保留目标；目标消失或不再可见则清除，避免旧行号指向另一个节点。宿主负责关闭、隐藏和释放内部树及自己的输入会话。
+
 ## 自动内容滚动和 tooltip
 
-TreeView 自身管理内容溢出，默认自动显示需要的滚动条，无需 Inspector、业务页面或外层 ScrollViewer 开启。内容宽于视窗时显示横向滚动条；内容高于视窗时显示纵向滚动条。两条滚动条会互相预留空间，折叠节点、替换数据或扩大容器后重新计算并收敛偏移。
+TreeView 自身管理内容溢出，默认自动显示需要的滚动条，无需 Inspector、业务页面或外层 ScrollViewer 开启。内容宽于视窗时显示横向滚动条；内容Priority于视窗时显示纵向滚动条。两条滚动条会互相预留空间，折叠节点、替换数据或扩大容器后重新计算并收敛偏移。
 
-节点文本不再用省略号替代，完整文本随横向内容一起滚动，超出视窗部分由裁剪处理。展开箭头、连接线、复选框、图标和文字使用同一横向偏移；行背景仍覆盖可视内容宽度。
+节点文本不再用省略号替代，完整文本随横向内容一起滚动，超出视窗部分由裁剪处理。展开箭Alpha、连接线、复选框、图标和文字使用同一横向偏移；行背景仍覆盖可视内容宽度。
 
 - 文本完全处于视窗内时，不自动显示 tooltip。
 - 文本在左侧或右侧被视窗裁剪时，优先显示节点 `tooltip`，否则显示完整 `label`。
@@ -282,7 +308,7 @@ TreeView 自身管理内容溢出，默认自动显示需要的滚动条，无�
 
 ## 虚拟滚动和大树
 
-TreeView 会把当前展开状态下的节点扁平化为可视节点列表，然后使用固定行高虚拟范围计算，只绘制视窗附近的节点。
+TreeView 会把当前展开状态下的节点扁平化为可视节点列表，然后使用固定行Priority虚拟范围计算，只绘制视窗附近的节点。
 
 性能边界：
 
@@ -314,7 +340,3 @@ TreeView 会把当前展开状态下的节点扁平化为可视节点列表，�
 - [DropTreeGridEdit 树表下拉](../selector/drop-tree-grid-edit.md)：弹出树表选择。
 - [MarkdownViewer](../visualization/markdown-viewer.md)：文档树常见搭配组件。
 - [Runtime Diagnostics](../../lifecycle.md)：调试布局、绘制和事件。
-
-## 局部替换叶节点
-
-`replaceLeafChildren(parent, children)` 更新已挂载节点的叶子列表；调用方负责保持节点 key 唯一。单选叶节点场景会局部更新可见行、焦点及滚动范围；不满足快速路径的树结构会执行完整状态同步。

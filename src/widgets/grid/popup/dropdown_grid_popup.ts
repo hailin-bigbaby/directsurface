@@ -63,6 +63,8 @@ export interface DropdownGridPopupOpenOptions {
   labelKey: string
   selectedValue: string
   anchor: PopupAnchor<GridPopupAnchorData>
+  /** Keep text editing and focus on the anchor; the popup only supplies candidates. */
+  ownerInput?: boolean
   searchable?: boolean
   searchBehavior?: 'internal' | 'external'
   searchText?: string
@@ -86,6 +88,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
   private _selectedValue = ''
   private _keyboardIndex = -1
   private _searchText = ''
+  private _ownerInput = false
   private _searchable = false
   private _searchBehavior: 'internal' | 'external' = 'internal'
   private _scrollOffset = 0
@@ -140,7 +143,8 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     this._labelKey = opts.labelKey
     this._selectedValue = opts.selectedValue
     this._anchor = opts.anchor
-    this._searchable = opts.searchable ?? false
+    this._ownerInput = opts.ownerInput ?? false
+    this._searchable = !this._ownerInput && (opts.searchable ?? false)
     this._searchBehavior = opts.searchBehavior ?? 'internal'
     this._maxVisibleItems = opts.maxVisibleItems ?? 8
     this._onSelect = opts.onSelect
@@ -148,6 +152,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     this._onClose = opts.onClose
     this._searchText = ''
     this._keyboardIndex = this._selectedIndex()
+    if (this._ownerInput && opts.searchText && this._keyboardIndex < 0 && this._filteredRows.length > 0) this._keyboardIndex = 0
     this._scrollOffset = 0
     this._grid = this._createEmbeddedGrid()
     this._grid.onRowClick = row => this._activateRow(row)
@@ -155,7 +160,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     this._grid.onScrollChange = scrollY => this._syncScrollFromGrid(scrollY)
     this._gridSurface.setRoot(this._grid)
     this._scrollToKeyboard()
-    this.openPopup({ owner: resolvePopupAnchorTarget(opts.anchor) })
+    this.openPopup({ owner: resolvePopupAnchorTarget(opts.anchor), ...(this._ownerInput ? { interactionMode: 'nonmodal' as const, closeOnTransient: true } : {}) })
 
     this._setSearchText(opts.searchText ?? '', { syncInput: false, emit: false })
 
@@ -200,7 +205,8 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     if (this._searchBehavior === 'external') {
       this._filteredRows = [...rows]
       this._syncGrid()
-      this._setKeyboardIndex(this._selectedIndex(), { allowNone: true })
+      const selectedIndex = this._selectedIndex()
+      this._setKeyboardIndex(this._ownerInput && selectedIndex < 0 ? 0 : selectedIndex, { allowNone: !this._ownerInput })
     } else {
       this._applyFilterRows()
     }
@@ -389,10 +395,12 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     this._searchInput.endSession()
     this._onSearchTextChange = undefined
     this._searchBehavior = 'internal'
-    this._onClose?.()
+    const onClose = this._onClose
+    this._onClose = undefined
     this._gridSurface.setRoot(null)
     this._grid?.dispose()
     this._grid = null
+    onClose?.()
   }
 
   private _syncGrid(colWidths?: number[]): void {
@@ -537,7 +545,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
   }
 
   private _handleNavigationKey(event: KeyboardEvent): boolean {
-    if (!this.visible) return false
+    if (!this.visible || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' || this._searchInput.composing) return false
     if (event.key === 'Tab') {
       this.close()
       return false
