@@ -1218,7 +1218,7 @@ class RenderDockTabGroup extends RenderBox {
     this._group = group
     const record = group.activeWindow ? this._manager.documents.find(candidate => candidate.window === group.activeWindow) : undefined
     const nextActiveWindow = group.activeWindow ?? undefined
-    if (this._activeWindow !== nextActiveWindow) {
+    if (this._activeWindow !== nextActiveWindow || (nextActiveWindow && nextActiveWindow.parent !== this)) {
       if (this._activeWindow) this._clearFocusIfWithin(this._activeWindow)
       if (this._activeWindow) {
         if (this._activeWindow.parent === this) {

@@ -146,6 +146,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   static override debugTypeName = 'RenderToolbar'
   private _groups: ToolbarGroup[] = []
   private _disabled = false
+  private _disposed = false
   private _resolvedLayout: ToolbarResolvedLayout = {
     visibleLeading: [],
     visibleTrailing: [],
@@ -398,16 +399,19 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   }
 
   onPointerMove(event: PointerEvent): void {
-    if (this.isDisabled) return
-    const hit = this._itemAt(event.position)
-    if (!hit || !hit.interactive) {
+    if (this._disposed || this.isDisabled || !this.visible) return
+    let hit = this._itemAt(event.position)
+    if (!hit || (!hit.interactive && !hit.tooltip)) {
       this._setHoveredItem('', event.position)
       return
     }
-    this._setHoveredItem(hit.id, event.position)
-    if (this._openItemId && hit.id !== this._openItemId && (hit.overflowButton || isDropdown(hit.item!))) {
+    if (hit.interactive && this._openItemId && hit.id !== this._openItemId && (hit.overflowButton || isDropdown(hit.item!))) {
+      const revision = this._groupsRevision
       this._openMenuForLayout(hit)
+      if (this._disposed || this.isDisabled || !this.visible || revision !== this._groupsRevision) return
+      hit = this._itemAt(event.position)
     }
+    this._setHoveredItem(hit && (hit.interactive || hit.tooltip) ? hit.id : '', event.position)
   }
 
   onPointerCancel(_event: PointerEvent): void {
@@ -467,6 +471,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   }
 
   override dispose(): void {
+    this._disposed = true
     if (this._hoveredItemId) TooltipService.currentOrNull?.hide()
     this._dismissMenu()
     super.dispose()
@@ -673,7 +678,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       groupId,
       disabled: !!item.disabled,
       interactive: !isSeparator(item) && !item.disabled,
-      tooltip: item.tooltip ?? (isActionItem(item) && item.showLabel === false ? item.label : ''),
+      tooltip: isActionItem(item) ? item.tooltip ?? (item.disabled || item.showLabel === false ? item.label : '') : '',
     }
   }
 
@@ -732,7 +737,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       pressed: this._pressedItemId === layout.id,
       selected: layout.id === this._openItemId ||
         Boolean(layout.item && isToggle(layout.item) && layout.item.checked),
-      hovered: this._hoveredItemId === layout.id,
+      hovered: layout.interactive && this._hoveredItemId === layout.id,
     }
   }
 
@@ -858,7 +863,11 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   }
 
   private _openMenuForLayout(layout: ToolbarItemLayout, source: ToolbarActionSource = 'pointer'): void {
-    if (this.isDisabled || !this.visible || this._onActionRequest?.(layout.id, source) === false) return
+    if (this._disposed || this.isDisabled || !this.visible || !layout.interactive) return
+    const revision = this._groupsRevision
+    if (this._onActionRequest?.(layout.id, source) === false ||
+        this._disposed || this.isDisabled || !this.visible || revision !== this._groupsRevision ||
+        !this._resolvedLayout.itemLayouts.includes(layout)) return
     this._dismissMenu()
     const menu = this._menuSpecForLayout(layout)
     if (!menu) return
@@ -870,6 +879,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
           this._popupProxy = null
           this._rootPopup = null
           this._openItemId = ''
+          this._setHoveredItem('')
           this.markNeedsPaint()
         }
       },
@@ -891,13 +901,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
           this._activateItem(hit)
         }
       },
-      onPointerMove: event => {
-        const hit = this._itemAt(event.position)
-        this._setHoveredItem(hit?.interactive ? hit.id : '', event.position)
-        if (hit && hit.id !== this._openItemId && (hit.overflowButton || (hit.item && isDropdown(hit.item)))) {
-          this._openMenuForLayout(hit)
-        }
-      },
+      onPointerMove: event => this.onPointerMove(event),
     }
 
     PopupManager.instance.open(proxy, { owner: this })

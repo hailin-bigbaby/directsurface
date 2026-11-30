@@ -462,7 +462,7 @@ function enterReadonlyMode(toolbar: RenderToolbar): void {
 
 ### 为什么 icon-only 没有 tooltip？
 
-如果 `showLabel === false` 且 item 有 icon，默认会用 `label` 作为 tooltip。若仍没有 tooltip，检查 item 是否 disabled、是否有 label、是否安装了 `TooltipService`。
+如果 `showLabel === false` 且 item 有 icon，默认会用 `label` 作为 tooltip。禁用项也可显示提示；没有显式 tooltip 时，禁用按钮默认使用 label。若仍没有 tooltip，检查 label 及 `TooltipService` 装配。
 
 ### 为什么 toggle 点击后视觉没有变化？
 
@@ -487,3 +487,5 @@ function enterReadonlyMode(toolbar: RenderToolbar): void {
 工具栏在窄空间中优先按项目收纳，`overflow: 'group'` 的组保持整体收纳；超宽单项不会挤掉所有普通兄弟项。隐藏、卸载或更新项目状态时会关闭失效菜单。
 
 `onActionRequest` 接收动作 id 与来源（`'pointer'` 或 `'keyboard'`），返回 `false` 可拒绝动作。`preserveFocusOnPointerDown` 用于保留当前编辑焦点，默认行为保持不变。
+
+禁用项仅显示提示，不进入可交互 hover 高亮，不响应点击或键盘激活；悬停禁用下拉项不会切换当前菜单。菜单预检回调禁用、隐藏、销毁或重绑工具栏后，旧菜单打开流程不会继续。

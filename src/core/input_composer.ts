@@ -18,6 +18,8 @@ export interface InputSession {
   onCompositionStart?: () => void
   // IME 组字预览
   onCompositionUpdate?: (text: string) => void
+  /** Opt in to carrier input events while composition is still active. */
+  onCompositionInput?: (event: Event) => void
   // IME 确认
   onCompositionEnd?: (value: string, data?: string) => void
   /** Alternative preserving an explicitly empty native composition result. */
@@ -44,6 +46,8 @@ const TEXTAREA_RESET_VALUE_LENGTH = 1_000_000
 
 export class InputComposer {
   private static _instance: InputComposer | null = null
+
+  static get activeComposing(): boolean { return InputComposer._instance?.composing ?? false }
 
   static get instance(): InputComposer {
     if (!InputComposer._instance) InputComposer._instance = new InputComposer()
@@ -80,7 +84,11 @@ export class InputComposer {
 
     this._onBeforeInput = e => { this._session?.onBeforeInput?.(e) }
     this._onInput = e => {
-      if (!this._session || this._composing) return
+      if (!this._session) return
+      if (this._composing) {
+        this._session.onCompositionInput?.(e)
+        return
+      }
       if (this._session.onNativeInput) this._session.onNativeInput(this._ta.value, e)
       else this._session.onInput?.(this._ta.value)
     }

@@ -1677,3 +1677,27 @@ describe('RenderWindow managed resources', () => {
     expect(win.disposed).toBe(true)
   })
 })
+
+it('repaints a changed title without invalidating for the same title', () => {
+  const win = new RenderWindow({ title: 'Before' })
+  const repaint = vi.spyOn(win, 'markNeedsPaint')
+  try {
+    win.title = 'After'
+    expect(win.title).toBe('After')
+    expect(repaint).toHaveBeenCalledOnce()
+    win.title = 'After'
+    expect(repaint).toHaveBeenCalledOnce()
+  } finally { win.dispose() }
+})
+
+it('recognizes transitive owned windows and removes that relationship on unowning', () => {
+  const root = new RenderWindow({ title: 'Root' }), modal = new RenderWindow({ title: 'Modal' }), child = new RenderWindow({ title: 'Child' })
+  try {
+    root.addOwnedWindow(modal); modal.addOwnedWindow(child)
+    expect(child.isOwnedBy(root)).toBe(true)
+    expect(child.isOwnedBy(modal)).toBe(true)
+    expect(root.isOwnedBy(child)).toBe(false)
+    modal.removeOwnedWindow(child)
+    expect(child.isOwnedBy(root)).toBe(false)
+  } finally { root.dispose(); modal.dispose(); child.dispose() }
+})

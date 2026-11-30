@@ -188,7 +188,7 @@ PopupManager.disposeInstance()
 | `closeAll()` | `void` | 关闭所有 popup。 |
 | `closeTransient()` | `void` | 关闭非 persistent 且 `closeOnTransient=true` 的项；旧 nonmodal 默认仍保留。 |
 | `handlePointerDown(event)` | `boolean` | 路由 primary pointer down；命中 popup 时返回 true。 |
-| `handlePointerMove(event)` | `boolean` | 路由 pointer move 到命中 popup 或 current popup。 |
+| `handlePointerMove(event, beforeHoverDispatch?)` | `boolean` | 路由 pointer move 到命中 popup 或 current popup。可选第二参数 `() => boolean` 是路由器的 hover 交接钩子；普通调用仍只需传 event。 |
 | `handlePointerUp(event)` | `void` | 路由 pointer up 到命中 popup 或 current popup。 |
 | `handlePointerCancel(event)` | `boolean` | 路由 pointer cancel 到 current popup。 |
 | `handleWheel(event)` | `boolean` | 路由滚轮到命中 popup；返回是否消费。 |
@@ -447,3 +447,9 @@ PopupManager 在路由移动事件时通知观察者。框架也覆盖主场景�
 框架提供的 Popup 内容树使用自己的渲染 owner，但从 `PopupContext` 继承宿主 `animationClock` 和动画可见视口。相同上下文不会重复订阅；时钟变化时原位重绑，关闭内容 surface 或直接移出 PopupManager 栈时暂停订阅，重新打开时恢复，释放时取消。手动提供 PopupContext 的宿主应传入其动画时钟，框架不会为 loading 等装饰动画隐式创建另一条全局计时链。
 
 几何同步必须对未变化输入保持幂等；静态内容不应通过每次 paint 再次标脏来维持显示。绘制期间产生的真实失效请求仍会保留到下一帧，不应使用全局屏蔽来隐藏组件重复标脏的问题。
+
+## Hover handoff from the main canvas
+
+When a pointer leaves the main tree for a popup, the main tree receives `pointerleave` and retires its tooltip before popup hover handlers run. Popup tooltip content is preserved on subsequent moves. A main-tree leave handler may close or open a popup; routing then checks the live popup stack and geometry again instead of delivering the old move to a stale popup.
+
+The optional `beforeHoverDispatch` callback is intended for the pointer router. It runs before popup hover dispatch; returning `false` aborts that move. Existing one-argument callers retain the same interface. Pointer capture and cancellation continue to use their original sequence ownership rules.

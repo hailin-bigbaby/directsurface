@@ -420,7 +420,7 @@ export class RuntimeHost {
       activateWindow: target => {
         if (!(target instanceof RenderWindow)) return
         const topModal = this.activeModalWindow
-        if (topModal && target !== topModal) {
+        if (topModal && target !== topModal && !target.isOwnedBy(topModal)) {
           this._notifyModalWindowBlockedInteraction()
           return
         }
@@ -525,15 +525,15 @@ export class RuntimeHost {
     return this._modalWindows
   }
 
-  setModalWindows(windows: readonly RenderWindow[]): void {
+  setModalWindows(windows: readonly RenderWindow[], _source?: RenderWindow, focusWindow?: RenderWindow): void {
     this._modalWindows = [...windows].filter(window => !window.disposed)
     this._moveModalWindowsToFront()
     const topModal = this.activeModalWindow
     if (topModal) {
       for (const root of this.dispatcher.getRoots()) {
-        if (root instanceof RenderWindow && root !== topModal) root.focusOut()
+        if (root instanceof RenderWindow && root !== (focusWindow ?? topModal)) root.focusOut()
       }
-      FocusManager.instance.setFocus(topModal)
+      FocusManager.instance.setFocus(focusWindow ?? topModal)
     }
     this.markAllLayersDirty()
     this.scheduleFrame('modal-window-stack')
@@ -917,7 +917,7 @@ export class RuntimeHost {
   bringToFront(root: RenderObject): void {
     if (root instanceof RenderWindow) {
       const topModal = this.activeModalWindow
-      if (topModal && root !== topModal) {
+      if (topModal && root !== topModal && !root.isOwnedBy(topModal)) {
         this._notifyModalWindowBlockedInteraction()
         return
       }
@@ -928,6 +928,7 @@ export class RuntimeHost {
         this._promoteWindowOwnershipPath(root)
         this._moveWindowBranchToFront(this._orderedMountedBranch(branchRoot))
       }
+      if (topModal) this._moveModalWindowsToFront()
     } else {
       this.dispatcher.bringToFront(root)
     }
@@ -1380,10 +1381,11 @@ export class RuntimeHost {
   private _bindMainWindowClose(window: RenderWindow): () => void {
     const previousOnClose = window.onCloseHandler
     const wrappedOnClose = (): void => {
+      let deferred = false
       try {
-        previousOnClose?.()
+        deferred = previousOnClose?.() === false
       } finally {
-        this._onMainWindowClose?.()
+        if (!deferred) this._onMainWindowClose?.()
       }
     }
     window.setOnClose(wrappedOnClose)
@@ -1397,11 +1399,14 @@ export class RuntimeHost {
   private _bindOwnedWindowClose(window: RenderWindow): () => void {
     const previousOnClose = window.onCloseHandler
     const wrappedOnClose = (): void => {
+      let deferred = false
       try {
-        previousOnClose?.()
+        deferred = previousOnClose?.() === false
       } finally {
-        window.ownerWindow?.removeOwnedWindow(window)
-        window.dispose()
+        if (!deferred) {
+          window.ownerWindow?.removeOwnedWindow(window)
+          window.dispose()
+        }
       }
     }
     window.setOnClose(wrappedOnClose)
@@ -1597,7 +1602,7 @@ export class RuntimeHost {
     const topModal = this.activeModalWindow
     if (!topModal) return false
     if (!this.getRoots().includes(topModal)) return false
-    return !topModal.hitTest(position)
+    return !this._orderedMountedBranch(topModal).some(window => window.visible && window.hitTest(position))
   }
 
   private _notifyModalWindowBlockedInteraction(): boolean {
@@ -1614,8 +1619,9 @@ export class RuntimeHost {
   private _moveModalWindowsToFront(): void {
     if (this._modalWindows.length === 0) return
     const roots = this.dispatcher.getRoots()
-    const modalSet = new Set<RenderWindow>(this._modalWindows)
-    const mountedModalWindows = this._modalWindows.filter(window => roots.includes(window))
+    const mountedModalWindows = this._modalWindows.flatMap(window => this._orderedMountedBranch(window))
+      .filter((window, index, branch) => branch.lastIndexOf(window) === index)
+    const modalSet = new Set(mountedModalWindows)
     if (mountedModalWindows.length === 0) return
     this.dispatcher.setRootOrder([
       ...roots.filter(root => !(root instanceof RenderWindow && modalSet.has(root))),

@@ -258,6 +258,7 @@ export class FocusManager {
     this._keyHandler = (e: KeyboardEvent) => {
       this.handleKeyDownEvent(e)
     }
+    if (typeof window === 'undefined') return
     this._disposables.listen(window, 'keydown', this._keyHandler, true)
     this._disposables.listen(window, 'keyup', event => this.handleKeyUpEvent(event), true)
     const pointerInput = () => this.notifyPointerInput()
@@ -344,6 +345,19 @@ export class FocusManager {
 
   get activeRoot(): RenderObject | undefined {
     return this._activeRoot
+  }
+
+  isInActiveWindow(source: RenderObject, receivingRoot?: RenderObject): boolean {
+    const windowOf = (node: RenderObject | undefined) => {
+      while (node && !node.isKeyboardEventBoundary) node = node.parent
+      return node
+    }
+    const focused = this.current
+    const active = receivingRoot ?? (focused instanceof RenderObject ? windowOf(focused) : undefined) ?? this._activeRoot
+    const owner = windowOf(source)
+    if (active && owner) return active === owner
+    // Detached popup trees can still share the receiving window's pipeline.
+    return !source.owner || !active?.owner || source.owner === active.owner
   }
 
   unregister(widget: Focusable): void {
@@ -493,9 +507,17 @@ export class FocusManager {
   }
 
   private readonly _routedKeyboardEvents = new WeakMap<KeyboardEvent, boolean>()
+  private _shortcuts?: (e: KeyboardEvent, root?: RenderObject) => boolean
+
+  /** @internal Shared shortcut stage between routed listeners and focused-control defaults. */
+  bindKeyboardShortcuts(handler: (e: KeyboardEvent, root?: RenderObject) => boolean): DisposeFn {
+    this._shortcuts = handler
+    return () => { if (this._shortcuts === handler) this._shortcuts = undefined }
+  }
 
   handleKeyDownEvent(e: KeyboardEvent): boolean {
-    return this._routeKeyboardEvent(e, () => this._handleDefaultKeyDown(e))
+    return this._routeKeyboardEvent(e, () =>
+      this._shortcuts?.(e) || this._handleDefaultKeyDown(e))
   }
 
   handleKeyUpEvent(e: KeyboardEvent): boolean {
@@ -518,7 +540,7 @@ export class FocusManager {
       // Closing a window or moving focus during capture must not send the same key
       // to the newly focused control through legacy default actions.
       const invalidated = route?.invalidated || scope !== this._activeScope || focused !== scope.current
-      handled = route?.defaultPrevented || invalidated || false
+      handled = e.defaultPrevented || route?.defaultPrevented || invalidated || false
       if (!handled) handled = defaultAction()
     } catch (error) {
       // DOM dispatch continues after a listener throws. An aborted framework

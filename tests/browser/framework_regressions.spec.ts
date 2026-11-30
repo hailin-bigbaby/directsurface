@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { expect, test } from 'playwright/test'
 
 declare const renderingUnderTest: typeof import('../../src/index')
@@ -1154,4 +1155,77 @@ test('passive notifications pause on hover while clicks still reach the page', a
   } finally {
     await page.evaluate(() => { (window as any).notificationProbe.dispose(); delete (window as any).notificationProbe })
   }
+})
+
+
+declare const resourceAudit: any
+test('browser image selection, stale replacement, recovery and resource disposal', async ({page}, info) => {
+ const errors: string[]=[];page.on('pageerror', error=>errors.push(error.message))
+ await page.goto('http://127.0.0.1:4176/');await page.waitForFunction(()=>!!(window as any).renderingUnderTest)
+ const png=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=80;c.height=40;const ctx=c.getContext('2d');ctx.fillStyle='#2675d8';ctx.fillRect(0,0,80,40);return c.toDataURL().split(',')[1]})
+ const oldPng=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=40;c.height=80;const ctx=c.getContext('2d');ctx.fillStyle='#d84226';ctx.fillRect(0,0,40,80);return c.toDataURL().split(',')[1]})
+ await page.evaluate(()=>{
+  const a=(window as any).renderingUnderTest;document.body.innerHTML='<canvas id="app" style="position:fixed;inset:0;width:100%;height:100%"></canvas>'
+  const created: string[]=[],revoked: string[]=[],create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL)
+  URL.createObjectURL=value=>{const url=create(value);created.push(url);return url};URL.revokeObjectURL=url=>{revoked.push(url);revoke(url)}
+  const preview=new a.RenderImagePreview({width:320,height:160}),main=new a.RenderWindow({title:'Browser image lifecycle',chrome:'none',width:900,height:650}),root=new a.RenderStackPanel({padding:24,spacing:16})
+  const upload=new a.RenderUpload({accept:'image/*',autoUpload:false,onChange:items=>{const file=items[0]?.file;if(file)void file.arrayBuffer().then(bytes=>{preview.source={bytes:new Uint8Array(bytes),mediaType:file.type}})}})
+  root.addChild(new a.RenderText('Browser image selection and resource lifecycle'));root.addChild(upload);root.addChild(preview);main.addChild(root)
+  const host=a.Application.mount('#app').run(main,{theme:a.ModernCompactLightTheme});(window as any).resourceAudit={upload,preview,host,root,created,revoked}
+ })
+ await page.waitForFunction(()=>resourceAudit.upload._selectButton.size.width>0)
+ async function pick(name: string){await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));const p=await page.evaluate(()=>resourceAudit.upload._selectButton.globalOffset);const chosen=page.waitForEvent('filechooser');await page.mouse.click(p.x+12,p.y+12);await(await chosen).setFiles({name,mimeType:'image/png',buffer:Buffer.from(png,'base64')});await page.waitForFunction(()=>resourceAudit.preview.loadState==='loaded');assert.equal(await page.locator('input[type=file]').count(),0)}
+ await pick('first.png');assert.deepEqual(await page.evaluate(()=>resourceAudit.preview.debugState().imageSize),{width:80,height:40})
+ let oldRoute,oldSeen;const seenOld=new Promise(r=>oldSeen=r);await page.route('**/slow-old.png',route=>{oldRoute=route;oldSeen()})
+ await page.evaluate(()=>{resourceAudit.preview.source='/dist-lib/slow-old.png'});await seenOld
+ await page.evaluate(()=>resourceAudit.upload.clear());await pick('replacement.png')
+ await oldRoute.fulfill({status:200,contentType:'image/png',body:Buffer.from(oldPng,'base64')});await page.waitForTimeout(50)
+ assert.deepEqual(await page.evaluate(()=>resourceAudit.preview.debugState().imageSize),{width:80,height:40});assert.equal(await page.evaluate(()=>resourceAudit.preview.loadState),'loaded');assert.equal(await page.evaluate(()=>resourceAudit.preview.source.mediaType),'image/png')
+ await page.screenshot({path:info.outputPath('browser-image.png')})
+ await page.evaluate(()=>{resourceAudit.preview.source={bytes:new Uint8Array([0,1,2]),mediaType:'image/png'}});await page.waitForFunction(()=>resourceAudit.preview.loadState==='error')
+ await page.evaluate(()=>resourceAudit.upload.clear());await pick('recovered.png')
+ let disposedRoute,disposedSeen;const seenDisposed=new Promise(r=>disposedSeen=r);await page.route('**/slow-disposed.png',route=>{disposedRoute=route;disposedSeen()})
+ await page.evaluate(()=>{resourceAudit.preview.source='/dist-lib/slow-disposed.png'});await seenDisposed
+ await page.evaluate(()=>{const children=[...resourceAudit.root.children];resourceAudit.root.clearChildren();children.forEach(child=>child.dispose())})
+ await disposedRoute.fulfill({status:200,contentType:'image/png',body:Buffer.from(png,'base64')});await page.waitForTimeout(50)
+ assert.equal(await page.evaluate(()=>resourceAudit.preview.debugState().imageSize),null)
+ assert.equal(await page.evaluate(()=>resourceAudit.created.length),4)
+ assert.deepEqual(await page.evaluate(()=>[...resourceAudit.created].sort()),await page.evaluate(()=>[...resourceAudit.revoked].sort()))
+ await page.evaluate(()=>resourceAudit.host.dispose());assert.deepEqual(errors,[])
+
+})
+
+
+declare const controlAudit: any
+test('browser control editing, tree navigation, disabled hints and pending grid paste', async ({page}, info) => {
+ await page.setViewportSize({width:1000,height:850})
+ const errors: string[]=[];page.on('pageerror', error=>errors.push(error.message))
+ await page.goto('http://127.0.0.1:4176/');await page.waitForFunction(()=>!!(window as any).renderingUnderTest)
+ await page.evaluate(()=>{
+  const a=(window as any).renderingUnderTest;document.body.innerHTML='<canvas id="app" style="position:fixed;inset:0;width:100%;height:100%"></canvas>'
+  const rows=[{id:1,name:'Alpha',team:'a'},{id:2,name:'Beta',team:'b'}],events=[];let clicks=0
+  const area=new a.RenderTextArea({value:'Alpha\nBeta',height:140,onChange:v=>events.push(v)}),password=new a.RenderPasswordField({value:'secret',revealed:true})
+  const toolbar=new a.RenderToolbar({groups:[{id:'actions',slot:'leading',items:[{id:'menu',kind:'dropdown',label:'Menu',items:[{key:'open',label:'Open'}]},{id:'locked',kind:'button',label:'Locked action',disabled:true,onClick:()=>clicks++}]}]})
+  const grid=new a.RenderDataGrid({height:240,rows,rowKey:'id',editable:true,selectionMode:'row',columns:[{key:'name',title:'Name',type:'text'},{key:'team',title:'Team',type:'text',editor:{kind:'drop-tree',searchable:true,roots:[{key:'a',label:'Alpha team'},{key:'b',label:'Beta team'}]}}]})
+  const root=new a.RenderStackPanel({padding:24,spacing:20});[toolbar,area,password,grid].forEach(c=>root.addChild(c));const main=new a.RenderWindow({title:'Control migration',chrome:'none',width:1000,height:850});main.addChild(root)
+  const host=a.Application.mount('#app').run(main,{theme:a.ModernCompactLightTheme});(window as any).controlAudit={a,area,password,toolbar,grid,root,main,host,rows,events,getClicks:()=>clicks}
+ })
+ await page.waitForFunction(()=>controlAudit.area.size.width>0)
+ await page.evaluate(()=>controlAudit.area.requestFocus());await page.keyboard.press('ControlOrMeta+A')
+ await page.evaluate(()=>{const ta=document.activeElement;ta.dispatchEvent(new CompositionEvent('compositionstart'));ta.dispatchEvent(new CompositionEvent('compositionupdate',{data:'中'}));ta.dispatchEvent(new CompositionEvent('compositionend',{data:''}))})
+ assert.equal(await page.evaluate(()=>controlAudit.area.value),'Alpha\nBeta');assert.equal(await page.evaluate(()=>controlAudit.events.length),0)
+ await page.keyboard.insertText('Replaced');assert.equal(await page.evaluate(()=>controlAudit.area.value),'Replaced')
+ await page.evaluate(()=>{controlAudit.area.readonly=true});assert.equal(await page.evaluate(()=>document.activeElement.readOnly),true);await page.keyboard.insertText('blocked');assert.equal(await page.evaluate(()=>controlAudit.area.value),'Replaced')
+ await page.evaluate(()=>{controlAudit.area.readonly=false;controlAudit.a.FocusManager.instance.setFocus(controlAudit.grid);controlAudit.grid.beginEdit(0,'team')})
+ await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');assert.equal(await page.evaluate(()=>controlAudit.rows[0].team),'b')
+ const menu=await page.evaluate(()=>{const r=controlAudit.toolbar.itemRect('menu'),p=controlAudit.toolbar.globalOffset;return{x:r.x+p.x,y:r.y+p.y}});await page.mouse.click(menu.x+10,menu.y+10)
+ const locked=await page.evaluate(()=>{const r=controlAudit.toolbar.itemRect('locked'),p=controlAudit.toolbar.globalOffset;return{x:r.x+p.x,y:r.y+p.y}});await page.mouse.move(locked.x+10,locked.y+10);await page.waitForTimeout(700)
+ assert.equal(await page.evaluate(()=>controlAudit.toolbar.tooltip),'Locked action');assert.equal(await page.evaluate(()=>controlAudit.toolbar.debugState().openItemId),'menu')
+ await page.screenshot({path:info.outputPath('controls.png')});await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>controlAudit.getClicks()),0)
+ await page.evaluate(()=>{controlAudit.unbind=controlAudit.a.ClipboardController.instance.bindPort({readText:()=>new Promise(resolve=>controlAudit.finish=resolve),writeText:()=>true});controlAudit.a.FocusManager.instance.setFocus(controlAudit.grid);controlAudit.grid.setSelectedRows([0])})
+ await page.keyboard.press('ControlOrMeta+v');await page.waitForFunction(()=>typeof controlAudit.finish==='function')
+ await page.evaluate(()=>{controlAudit.grid.setSelectedRows([1]);controlAudit.finish('Name\r\nChanged')});await page.waitForFunction(()=>controlAudit.rows[0].name==='Changed');assert.equal(await page.evaluate(()=>controlAudit.rows[1].name),'Beta')
+ await page.evaluate(()=>{controlAudit.finish=null;controlAudit.grid.setSelectedRows([0])});await page.keyboard.press('ControlOrMeta+v');await page.waitForFunction(()=>typeof controlAudit.finish==='function')
+ await page.evaluate(()=>{controlAudit.host.dispose();controlAudit.finish('Name\nLate')});await page.waitForTimeout(30);assert.equal(await page.evaluate(()=>controlAudit.rows[0].name),'Changed')
+ await page.evaluate(()=>controlAudit.unbind());assert.deepEqual(errors,[])
 })

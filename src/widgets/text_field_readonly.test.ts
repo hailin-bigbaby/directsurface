@@ -4,6 +4,8 @@ import { TextInputController } from '../core/text_input_controller'
 import { FocusManager } from '../core/focus_manager'
 import { TextMeasurer } from '../core/text_measurer'
 import { RenderTextBox } from './text_field'
+import { RenderPasswordField } from './password_field'
+import { WebTextInputPort } from '../core/web_text_input_port'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -98,4 +100,15 @@ it('keeps readonly set before restoring focus when a large textarea is recycled'
     expect(states.length).toBeGreaterThan(0)
     expect(states.every(Boolean)).toBe(true)
   } finally { controller.dispose() }
+})
+
+it.each([false, true])('keeps password sessions marked secure even when revealed=%s', revealed => {
+  const begin = vi.spyOn(WebTextInputPort.instance, 'beginSession')
+  const field = new RenderPasswordField({ value: 'example', revealed })
+  try {
+    field.focusIn()
+    expect(begin).toHaveBeenCalled()
+    expect(begin.mock.calls.at(-1)?.[0].secure).toBe(true)
+    expect(field.value).toBe('example')
+  } finally { field.dispose() }
 })

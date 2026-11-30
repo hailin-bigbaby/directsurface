@@ -206,6 +206,41 @@ describe('TextInputController', () => {
     expect(controller.hasSession).toBe(false)
   })
 
+  it.each([
+    { initial: '', start: 0, end: 0, preview: '中文', nativeCaret: 2 },
+    { initial: '甲乙丙', start: 1, end: 3, preview: '甲中', nativeCaret: 2 },
+  ])('keeps key and paste selections in committed text while composing $preview', ({ initial, start, end, preview, nativeCaret }) => {
+    const controller = new TextInputController()
+    const selections: number[][] = []
+    const commits: string[] = []
+    const captureSelection = () => selections.push([controller.selStart, controller.selEnd])
+    controller.beginSession({
+      onKeyDown: captureSelection,
+      onPaste: captureSelection,
+      onCompositionEnd: value => commits.push(value),
+    }, initial)
+    try {
+      const input = inputElement()
+      input.setSelectionRange(start, end)
+      input.dispatchEvent(new CompositionEvent('compositionstart'))
+      input.value = preview
+      input.setSelectionRange(nativeCaret, nativeCaret)
+      input.dispatchEvent(new CompositionEvent('compositionupdate', { data: '中' }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', isComposing: true }))
+      input.dispatchEvent(new Event('paste'))
+      controller.syncSelectionFromComposer()
+      expect([controller.selStart, controller.selEnd]).toEqual([start, end])
+      expect(selections).toEqual([[start, end], [start, end]])
+      expect(commits).toEqual([])
+
+      input.dispatchEvent(new CompositionEvent('compositionend', { data: '中' }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }))
+      expect(commits).toEqual([preview])
+      expect(selections.at(-1)).toEqual([nativeCaret, nativeCaret])
+      expect(controller.composing).toBe(false)
+    } finally { controller.dispose() }
+  })
+
   it('tracks composition state and cursor blinking', () => {
     vi.useFakeTimers()
     const onInvalidate = vi.fn()
@@ -256,4 +291,17 @@ describe('TextInputController', () => {
     expect(InputComposer.instance.hasSession).toBe(true)
     expect(InputComposer.instance.value).toBe('second')
   })
+})
+
+it('preserves a portable key timestamp when there is no browser event object', () => {
+  const port = new FakeTextInputPort(), controller = new TextInputController({ port }), onKeyDown = vi.fn()
+  try {
+    controller.beginSession({ onKeyDown }, '')
+    const handle = port.activeSessionHandles[0]!, revision = port.getState(handle).revision
+    expect(port.dispatch({ type: 'key-down', sessionId: handle.sessionId, revision, timeStamp: 1234,
+      key: 'F2', code: 'F2', keyCode: 113, location: 0, repeat: false, composing: false,
+      selection: { start: 0, end: 0 }, modifiers: { alt: false, control: false, meta: false, shift: false },
+      preventDefault: vi.fn(), stopImmediatePropagation: vi.fn() })).toBe(true)
+    expect(onKeyDown).toHaveBeenCalledWith(expect.objectContaining({ key: 'F2', timeStamp: 1234 }), controller)
+  } finally { controller.dispose() }
 })

@@ -1117,3 +1117,20 @@ describe('RenderWindow docked presentation', () => {
     expect(win.hitTest({ x: 4, y: 22 })).toBe(false)
   })
 })
+
+it('reattaches the active document after its previous presentation clears the parent', () => {
+  const owner = new PipelineOwner(), manager = new DockWindowManager()
+  manager.openDocument({ tabId: 'a', title: 'A', content: new TestDocumentBox() })
+  const workspace = new RenderDockWorkspace({ manager })
+  workspace.attach(owner)
+  workspace.layout({ minWidth: 500, maxWidth: 500, minHeight: 300, maxHeight: 300 })
+  try {
+    const win = manager.getDocument('a')!.window
+    const groupView = [...(workspace as any)._groupViews.values()][0] as any
+    win.parent = undefined; win.detach()
+    groupView.syncGroup(manager.root)
+    expect(win.parent).toBe(groupView)
+    expect(win.owner).toBe(owner)
+    expect(win.presentation).toBe('tabbed')
+  } finally { workspace.dispose(); manager.dispose() }
+})

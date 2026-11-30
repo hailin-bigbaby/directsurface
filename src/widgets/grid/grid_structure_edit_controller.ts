@@ -24,6 +24,10 @@ export interface GridVisibleCellCommitOptions<T extends Record<string, any> = an
   origin?: GridDataChangeOrigin
 }
 
+interface GridSourceCellCommitOptions<T extends Record<string, any>> extends GridVisibleCellCommitOptions<T> {
+  onRowIdChanged?: (row: T, id: GridRowId | null) => void
+}
+
 export interface GridEditableStructure<T extends Record<string, any> = any> {
   readonly validationRevision: number
   canEditColumn(column: GridColumnDef<T> | null | undefined): boolean
@@ -198,7 +202,7 @@ export class GridStructureEditController<T extends Record<string, any> = any> im
     colIndex: number,
     value: any,
     originalValue?: any,
-    options: { origin?: GridDataChangeOrigin } = {},
+    options: Pick<GridSourceCellCommitOptions<T>, 'origin' | 'onRowIdChanged'> = {},
   ): boolean {
     const column = this._getColumns()[colIndex]
     if (!column || !this.canEditColumn(column)) return false
@@ -207,11 +211,11 @@ export class GridStructureEditController<T extends Record<string, any> = any> im
       : originalValue
     const nextValue = this.normalizeValue(column, value, effectiveOriginalValue)
     return this.commitSourceValue(sourceRowIndex, column.key, nextValue, {
+      ...options,
       column,
       originalValue: effectiveOriginalValue,
       normalized: true,
       rawValue: value,
-      origin: options.origin,
     })
   }
 
@@ -219,7 +223,7 @@ export class GridStructureEditController<T extends Record<string, any> = any> im
     sourceRowIndex: number,
     key: string,
     value: any,
-    options: GridVisibleCellCommitOptions<T> = {},
+    options: GridSourceCellCommitOptions<T> = {},
   ): boolean {
     const column = options.column ?? this.columnForKey(key)
     const row = this._dataModel.rows[sourceRowIndex]
@@ -240,6 +244,7 @@ export class GridStructureEditController<T extends Record<string, any> = any> im
     return this._dataModel.setSourceCellValue(sourceRowIndex, key, nextValue, {
       invalidate: reason,
       origin: options.origin,
+      onRowIdChanged: options.onRowIdChanged,
     })
   }
 

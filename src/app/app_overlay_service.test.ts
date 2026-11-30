@@ -414,6 +414,25 @@ describe('AppOverlayService app context', () => {
 })
 
 describe('AppOverlayService.showModalWindow', () => {
+  it('keeps the originating document as the base of a nested modal stack', async () => {
+    const service = new AppOverlayService()
+    const host = createModalWindowHost()
+    service.bindWindowHost(new RenderWindow({title:'Workbench'}))
+    service.bindModalWindowHost(host.host)
+    const document = service.showWindow(new RenderWindow({title:'Document'}))
+    const source = new TestOverlayBox()
+    document.addChild(source)
+    const outer = new RenderWindow({title:'Outer'}), inner = new RenderWindow({title:'Inner'})
+    const first = service.showModalWindow(outer, { source })
+    const second = service.showModalWindow(inner, { source: outer })
+    expect(host.host.setModalWindows).toHaveBeenLastCalledWith([outer, inner], document, undefined)
+    inner.closeWithResult(true)
+    expect(host.host.setModalWindows).toHaveBeenLastCalledWith([outer], document, outer)
+    outer.closeWithResult(false)
+    expect(await Promise.all([first, second])).toEqual([false, true])
+    service.dispose()
+  })
+
   it('resolves true or false through closeWithResult', async () => {
     const service = new AppOverlayService()
     const hostWindow = new RenderWindow({ title: 'Host' })

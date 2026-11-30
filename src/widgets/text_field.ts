@@ -124,6 +124,7 @@ export class RenderTextBox extends RenderBox implements
   onBlur?: (value: string) => void
   onKeyDown?: (event: KeyboardEvent) => boolean | void
   password: boolean
+  protected get secureInputSession(): boolean { return this.password }
   private _readonly: boolean
   private _disabled: boolean
   private _status: FormFieldStatus
@@ -918,6 +919,7 @@ export class RenderTextBox extends RenderBox implements
     this._textInput.setScrollX(0)
     this._editSession.start({
       initialValue: this.value,
+      secure: this.secureInputSession,
       initialSelection: {
         start: this.value.length,
         end: this.value.length,

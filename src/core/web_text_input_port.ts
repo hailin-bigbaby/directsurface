@@ -21,6 +21,7 @@ interface WebTextInputSession {
 }
 
 export class WebTextInputPort implements TextInputPort {
+  get composing(): boolean { return InputComposer.activeComposing }
   private static _instance?: WebTextInputPort
 
   static get instance(): WebTextInputPort {
@@ -59,6 +60,7 @@ export class WebTextInputPort implements TextInputPort {
           key: event.key,
           code: event.code,
           keyCode: event.keyCode,
+          timeStamp: event.timeStamp,
           location: event.location,
           repeat: event.repeat,
           composing: event.isComposing,

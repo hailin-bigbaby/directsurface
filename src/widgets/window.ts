@@ -87,7 +87,8 @@ export interface RenderWindowOptions extends RenderBoxOptions {
   borderStyle?: RenderWindowBorderStyle
   showCloseButton?: boolean
   showMaximizeButton?: boolean
-  onClose?: () => void
+  /** Return false to defer default close while confirmation is pending. */
+  onClose?: () => unknown
   canCloseFromButton?: () => boolean
 }
 
@@ -118,7 +119,13 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   static override debugTypeName = 'RenderWindow'
   private static readonly _emptyAppContext = new AppContextRegistry()
 
-  title: string
+  private _title = ''
+  get title(): string { return this._title }
+  set title(value: string) {
+    if (value === this._title) return
+    this._title = value
+    this.markNeedsPaint()
+  }
   children: RenderBox[] = []
 
   private _windowX = 50
@@ -149,7 +156,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   private _viewportWidth = 0
   private _viewportHeight = 0
   private _releasePointerCapture?: () => void
-  private _onClose?: () => void
+  private _onClose?: RenderWindowOptions['onClose']
   private readonly _canCloseFromButton?: () => boolean
   private readonly _managed = new DisposableBag()
   private readonly _ownedWindows: RenderWindow[] = []
@@ -219,6 +226,12 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   set windowY(value: number) { this._windowY = assertFiniteNumber(value, 'Window y') }
   get disposed(): boolean { return this._disposeState !== 'active' }
   get ownerWindow(): RenderWindow | undefined { return this._ownerWindow }
+  isOwnedBy(owner: RenderWindow): boolean {
+    for (let current = this.ownerWindow; current; current = current.ownerWindow) {
+      if (current === owner) return true
+    }
+    return false
+  }
   get presentation(): RenderWindowPresentation { return this._presentation }
   get chrome(): RenderWindowChrome { return this._chrome }
   get draggable(): boolean { return this._draggable }
@@ -229,7 +242,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
 
   constructor(opts: RenderWindowOptions) {
     super(resolveRenderWindowBoxOptions(opts))
-    this.title = opts.title
+    this._title = opts.title
     this.windowX = opts.x ?? 50
     this.windowY = opts.y ?? 50
     this._heightSizing = opts.heightSizing ?? 'fixed'
@@ -283,7 +296,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   }
 
   get TITLE_HEIGHT(): number { return this._titleHeight }
-  get onCloseHandler(): (() => void) | undefined { return this._onClose }
+  get onCloseHandler(): RenderWindowOptions['onClose'] { return this._onClose }
   get contentPadding(): number | undefined { return this._contentPaddingOverride }
   get contentSpacing(): number | undefined { return this._contentSpacingOverride }
   get heightSizing(): RenderWindowHeightSizing { return this._heightSizing }
@@ -292,7 +305,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     return undefined
   }
 
-  setOnClose(handler?: () => void): void {
+  setOnClose(handler?: RenderWindowOptions['onClose']): void {
     this._onClose = handler
   }
 

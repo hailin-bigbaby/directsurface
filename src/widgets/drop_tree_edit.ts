@@ -137,6 +137,8 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
 
   get searchText(): string { return this._searchText }
 
+  private get inputOwnsFocus(): boolean { return this._ownerInput || this._searchable }
+
   get selectedValue(): string { return this._selectedValue }
 
   get expandedKeys(): string[] {
@@ -148,7 +150,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
     if (nextValue === this._selectedValue) return
     this._selectedValue = nextValue
     if (this._tree) {
-      if (this._ownerInput) this._tree.setNavigationKey(null)
+      if (this.inputOwnsFocus) this._tree.setNavigationKey(null)
       this._tree.expandedKeys = this._defaultExpandedKeys()
       this._tree.selectedKey = nextValue
     }
@@ -211,7 +213,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
   }
 
   clearNavigation(): void {
-    if (!this._ownerInput) return
+    if (!this.inputOwnsFocus) return
     this._tree?.setNavigationKey(null)
     PopupManager.instance.requestPaint()
   }
@@ -268,8 +270,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
         value: this._searchText,
         placeholder: '搜索...',
         onInput: value => {
-          this._searchText = value
-          this.refresh()
+          this.setQuery(value)
           if (session !== this._session) return
           this._onSearchTextChange?.(value)
           PopupManager.instance.requestPaint()
@@ -278,8 +279,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
           PopupManager.instance.requestPaint()
         },
         onCompositionEnd: value => {
-          this._searchText = value
-          this.refresh()
+          this.setQuery(value)
           if (session !== this._session) return
           this._onSearchTextChange?.(value)
           PopupManager.instance.requestPaint()
@@ -386,7 +386,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
   }
 
   focusRoots(): readonly RenderObject[] {
-    return this.visible && this._tree && !this._ownerInput ? [this._tree] : []
+    return this.visible && this._tree && !this.inputOwnsFocus ? [this._tree] : []
   }
 
   paint(context: PaintContext): void {
@@ -475,7 +475,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
     const select = (node: TreeNode<T>) => { if (session === this._session) this._select(node) }
     const tree = new RenderTreeView<T>({
       roots: this.filteredRoots,
-      focusMode: this._ownerInput ? 'owner' : 'self',
+      focusMode: this.inputOwnsFocus ? 'owner' : 'self',
       defaultExpandedKeys: this._defaultExpandedKeys(),
       onSelect: select,
       onActivate: select,
@@ -505,11 +505,11 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
 
   private _syncTree(): void {
     if (!this._tree) return
-    const navigation = this._ownerInput ? this._tree.navigationKey : null
+    const navigation = this._tree.navigationKey
     this._tree.setRoots(this.filteredRoots)
     this._tree.selectedKey = this._selectedValue
     this._tree.expandedKeys = this._defaultExpandedKeys()
-    if (this._ownerInput) this._tree.setNavigationKey(navigation)
+    if (this.inputOwnsFocus) this._tree.setNavigationKey(navigation)
   }
 
   private _handleNavigationKey(event: KeyboardEvent): boolean {
@@ -523,7 +523,16 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
       this.close()
       return true
     }
-    if (this._ownerInput) {
+    if (this.inputOwnsFocus) {
+      if (this._searchable && this._tree && !this._tree.navigationKey &&
+          !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+          ['ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) {
+        // In a grid edit the current cell value is already selected. The first
+        // arrow should move from that row if it survived the search filter.
+        this._tree.setNavigationKey(this._selectedValue)
+        if (event.key === 'Enter' && !this._tree.navigationKey)
+          this._tree.setNavigationKey(this.filteredRoots[0]?.key ?? null)
+      }
       const handled = this._tree?.handleOwnedKeyDown(event) ?? false
       if (handled || event.key === 'Enter') {
         event.preventDefault()

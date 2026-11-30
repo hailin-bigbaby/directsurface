@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { test, expect } from 'playwright/test'
 
 // Internal render handles are inspected only to assert ownership and hit geometry.
@@ -180,4 +181,50 @@ test('a second native touch cannot finish the first touch paging gesture', async
       host.dispose(); view.dispose()
     })
   }
+})
+
+
+declare const windowAudit: any
+test('browser document drag, modal auxiliary focus and deferred close', async ({page}, info) => {
+ await page.setViewportSize({width:1000,height:700})
+ const errors: string[]=[]; page.on('pageerror', error=>errors.push(error.message))
+ await page.goto('http://127.0.0.1:4176/');await page.waitForFunction(()=>!!(window as any).renderingUnderTest)
+ await page.evaluate(()=>{
+  const a=(window as any).renderingUnderTest;document.body.innerHTML='<canvas id="app" style="position:fixed;inset:0;width:100%;height:100%"></canvas>'
+  const main=new a.RenderWindow({title:'Workspace',chrome:'none',width:1000,height:700}),manager=new a.DockWindowManager()
+  const inputs=[new a.RenderTextBox({value:'First document'}),new a.RenderTextBox({value:'Second document'})]
+  manager.openDocument({tabId:'a',title:'A',content:inputs[0]});manager.openDocument({tabId:'b',title:'B',content:inputs[1]})
+  const view=new a.RenderDockWorkspace({manager,width:700,height:420});main.addChild(view);manager.setWindowHost(main)
+  const host=a.Application.mount('#app').run(main,{theme:a.ModernCompactLightTheme})
+  ;(window as any).windowAudit={a,main,manager,view,host,inputs}
+ })
+ await page.waitForTimeout(100)
+ const start=await page.evaluate(()=>{const tabs=[...windowAudit.view._groupViews.values()][0].tabs;const r=tabs._tabRectForKey('b');return{x:tabs.globalOffset.x+r.x+r.w/2,y:tabs.globalOffset.y+12}})
+ await page.mouse.move(start.x,start.y);await page.mouse.down();await page.mouse.move(850,540,{steps:12});await page.mouse.up();await page.waitForTimeout(100)
+ assert.equal(await page.evaluate(()=>windowAudit.manager.floatingWindows.length),1)
+ const floating=await page.evaluate(()=>{const w=windowAudit.manager.getDocument('b').window;return{x:w.windowX+75,y:w.windowY+12}})
+ const target=await page.evaluate(()=>{const v=[...windowAudit.view._groupViews.values()][0];const r=windowAudit.view._paneGuideHits(v).find(x=>x.zone==='center').guideRect;return{x:r.x+r.width/2,y:r.y+r.height/2}})
+ await page.mouse.move(floating.x,floating.y);await page.mouse.down();await page.mouse.move(target.x,target.y,{steps:15});await page.screenshot({path:info.outputPath('dock-preview.png')});await page.mouse.up();await page.waitForTimeout(100)
+ assert.equal(await page.evaluate(()=>windowAudit.manager.floatingWindows.length),0)
+ assert.equal(await page.evaluate(()=>windowAudit.manager.activeTabId),'b')
+ await page.evaluate(()=>windowAudit.manager.activateDocument('a'));await page.evaluate(()=>windowAudit.inputs[0].requestFocus());await page.keyboard.press('End');await page.keyboard.insertText(' updated')
+ assert.equal(await page.evaluate(()=>windowAudit.inputs[0].value),'First document updated')
+ await page.evaluate(()=>{
+  const {a,host}=windowAudit;const modal=new a.RenderWindow({title:'Modal',width:340,height:240});modal.addChild(new a.RenderText('Modal owner'))
+  windowAudit.modal=modal;windowAudit.result=host.uiServices.showModalWindow(modal,{source:windowAudit.main})
+  const aux=new a.RenderWindow({title:'Auxiliary',x:500,y:170,width:300,height:180});const field=new a.RenderTextBox({value:''});aux.addChild(field)
+  host.uiServices.showWindow(aux,{source:modal});windowAudit.aux=aux;windowAudit.field=field;field.requestFocus()
+ })
+ await page.waitForFunction(()=>windowAudit.field.size.width>0 && windowAudit.field.globalOffset.x>=500)
+ const auxiliaryPosition=await page.evaluate(()=>windowAudit.field.globalOffset)
+ await page.mouse.click(auxiliaryPosition.x+12,auxiliaryPosition.y+12)
+ await page.keyboard.insertText('Aux input');assert.equal(await page.evaluate(()=>windowAudit.field.value),'Aux input')
+ assert.equal(await page.evaluate(()=>windowAudit.aux.isOwnedBy(windowAudit.modal)),true)
+ await page.screenshot({path:info.outputPath('modal-auxiliary.png')})
+ await page.evaluate(()=>windowAudit.aux.close());assert.equal(await page.evaluate(()=>windowAudit.a.FocusManager.instance.current===windowAudit.modal),true)
+ await page.evaluate(async()=>{windowAudit.modal.closeWithResult(true);return await windowAudit.result})
+ const closed=await page.evaluate(async()=>await windowAudit.manager.closeDocument('b'));assert.equal(closed,true)
+ await page.evaluate(()=>{let allow=false;const w=new windowAudit.a.RenderWindow({title:'Deferred',onClose:()=>allow});windowAudit.host.uiServices.showWindow(w);w.close();if(w.disposed)throw Error('Deferred window was closed');allow=true;w.close();if(!w.disposed)throw Error('Allowed window did not close')})
+ assert.deepEqual(errors,[]);await page.evaluate(()=>{windowAudit.host.dispose();windowAudit.manager.dispose()})
+
 })

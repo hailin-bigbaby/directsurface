@@ -233,7 +233,7 @@ describe('RenderToolbar', () => {
     expect(toolbar.tooltipDelay).toBeUndefined()
   })
 
-  it('keeps disabled items inert', () => {
+  it('shows the label of a disabled button on hover while keeping it inert', () => {
     const onClick = vi.fn()
     const toolbar = new RenderToolbar({
       groups: [
@@ -249,10 +249,18 @@ describe('RenderToolbar', () => {
 
     toolbar.layout({ minWidth: 0, maxWidth: 180, minHeight: 0, maxHeight: 40 }, false, { theme: ImGuiDarkTheme })
     const rect = toolbar.itemRect('disabled-save')!
+    const position = { x: rect.x + 8, y: rect.y + 8 }
 
-    toolbar.onPointerDown({ pointerId: 1, position: { x: rect.x + 8, y: rect.y + 8 }, type: 'down' })
-    toolbar.onPointerUp({ pointerId: 1, position: { x: rect.x + 8, y: rect.y + 8 }, type: 'up' })
+    toolbar.onPointerMove({ pointerId: 1, position, type: 'move' })
+    expect(toolbar.tooltip).toBe('保存')
+    expect(toolbar.tooltipDelay).toBe(250)
+    toolbar.onPointerLeave({ pointerId: 1, position, type: 'move' })
+    expect(toolbar.tooltip).toBeUndefined()
 
+    toolbar.onPointerDown({ pointerId: 1, position, type: 'down' })
+    toolbar.onPointerUp({ pointerId: 1, position, type: 'up' })
+    const enter = { key: 'Enter', preventDefault: vi.fn() } as unknown as KeyboardEvent
+    expect(toolbar.onKeyDown(enter)).toBe(false)
     expect(onClick).not.toHaveBeenCalled()
   })
 
@@ -324,7 +332,7 @@ describe('RenderToolbar', () => {
     })
   })
 
-  it('toggles dropdown menus from the same toolbar item', () => {
+  it('keeps the open menu when hovering a disabled dropdown with its own tooltip', () => {
     PopupManager.instance.setContextProvider(() => ({
       theme: ImGuiDarkTheme,
       viewport: { width: 800, height: 600, dpr: 1 },
@@ -342,6 +350,7 @@ describe('RenderToolbar', () => {
               icon: 'window',
               items: [{ key: 'inspect', label: '检查器' }],
             },
+            { id: 'export', kind: 'dropdown', label: '导出', tooltip: '导出当前文档', disabled: true, items: [{ key: 'pdf', label: 'PDF' }] },
           ],
         },
       ],
@@ -355,6 +364,10 @@ describe('RenderToolbar', () => {
 
     expect(PopupManager.instance.hasOverlays).toBe(true)
     expect(toolbar.debugState().openItemId).toBe('more')
+    const disabledRect = toolbar.itemRect('export')!
+    PopupManager.instance.handlePointerMove({ pointerId: 1, position: { x: disabledRect.x + 8, y: disabledRect.y + 8 }, type: 'move' })
+    expect(toolbar.tooltip).toBe('导出当前文档')
+    expect(toolbar.debugState().openItemId).toBe('more')
 
     ;((toolbar as any)._popupProxy as { onPointerDown?: (event: { pointerId: number; position: { x: number; y: number }; type: string }) => void }).onPointerDown?.({
       pointerId: 1,
@@ -364,6 +377,37 @@ describe('RenderToolbar', () => {
 
     expect(PopupManager.instance.hasOverlays).toBe(false)
     expect(toolbar.debugState().openItemId).toBe('')
+    expect(toolbar.tooltip).toBeUndefined()
+  })
+
+  it.each([false, true])('keeps tooltip and menus closed when preflight disables the toolbar and returns %s', accepted => {
+    PopupManager.instance.setContextProvider(() => ({
+      theme: ImGuiDarkTheme,
+      viewport: { width: 800, height: 600, dpr: 1 },
+    }))
+    const toolbar = new RenderToolbar({
+      onActionRequest: id => {
+        if (id !== 'second') return true
+        toolbar.disabled = true
+        return accepted
+      },
+      groups: [{ id: 'menus', slot: 'leading', items: [
+        { id: 'first', kind: 'dropdown', label: '更多', items: [{ key: 'a', label: '检查器' }] },
+        { id: 'second', kind: 'dropdown', label: '导出', tooltip: '导出当前文档', items: [{ key: 'b', label: 'PDF' }] },
+      ] }],
+    })
+    toolbar.layout({ minWidth: 0, maxWidth: 300, minHeight: 0, maxHeight: 40 }, false, { theme: ImGuiDarkTheme })
+    const first = toolbar.itemRect('first')!, second = toolbar.itemRect('second')!
+    const position = { x: first.x + 8, y: first.y + 8 }
+    toolbar.onPointerDown({ pointerId: 1, position, type: 'down' })
+    toolbar.onPointerUp({ pointerId: 1, position, type: 'up' })
+    expect(toolbar.debugState().openItemId).toBe('first')
+
+    PopupManager.instance.handlePointerMove({ pointerId: 1, position: { x: second.x + 8, y: second.y + 8 }, type: 'move' })
+    expect(toolbar.disabled).toBe(true)
+    expect(toolbar.tooltip).toBeUndefined()
+    expect(toolbar.debugState().openItemId).toBe('')
+    expect(PopupManager.instance.hasOverlays).toBe(false)
   })
 
   it('clears focus pointer and menu state when disabled dynamically', () => {

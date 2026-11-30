@@ -2067,6 +2067,30 @@ describe('RuntimeHost', () => {
     host.dispose()
   })
 
+  it('keeps a main or owned window mounted when its close handler defers the decision', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const onMainWindowClose = vi.fn()
+    const host = new RuntimeHost({ canvas, getViewportSize: () => ({ width: 320, height: 240 }) })
+    let allowMainClose = false
+    const main = new RenderWindow({ title: 'Main', onClose: () => allowMainClose })
+    const child = new RenderWindow({ title: 'Document', onClose: () => false })
+    main.addOwnedWindow(child)
+    host.initTheme(ImGuiDarkTheme)
+    host.runMainWindow(main, { onMainWindowClose })
+    child.close()
+    main.close()
+    expect(host.getRoots()).toEqual([main, child])
+    expect(onMainWindowClose).not.toHaveBeenCalled()
+    allowMainClose = true
+    main.close()
+    expect(onMainWindowClose).toHaveBeenCalledOnce()
+    child.dispose()
+    expect(host.getRoots()).toEqual([main])
+    host.dispose()
+  })
+
   it('unmounts owned windows when they are disposed directly', () => {
     vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
     const canvas = document.createElement('canvas')

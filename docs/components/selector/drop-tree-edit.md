@@ -569,3 +569,5 @@ const requiredDepartmentTree = new RenderDropTreeEdit({
 - [DropCheckTreeEdit](./drop-check-tree-edit.md)
 - [DropTreeGridEdit](./drop-tree-grid-edit.md)
 - [LookupEdit](./lookup-edit.md)
+
+网格单元格等调用方使用弹层内搜索框时，输入框同样持有真实焦点，树使用独立逻辑导航；`focusRoots()` 不再把该树注册为独立焦点根。方向键可从仍在过滤结果中的当前值开始移动，查询改变会重建候选；纯树模式保持原有独立树焦点行为。

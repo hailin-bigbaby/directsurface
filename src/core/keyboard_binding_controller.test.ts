@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardBindingController } from './keyboard_binding_controller'
 import { FocusManager, FocusScope, FocusScopeType } from './focus_manager'
+import { RenderWindow } from '../widgets/window'
 
 describe('KeyboardBindingController', () => {
   afterEach(() => {
@@ -25,6 +26,20 @@ describe('KeyboardBindingController', () => {
     expect(calls).toEqual(['high'])
   })
 
+  it('honors a window listener cancelling Enter before a matching command', () => {
+    const win = new RenderWindow({title:'Capture'})
+    const command = vi.fn(()=>true)
+    try {
+      FocusManager.instance.setActiveRoot(win)
+      KeyboardBindingController.instance.addBinding(command, 0, {source:()=>win})
+      win.addKeyboardEventListener('keydown', event => event.preventDefault(), {capture:true, once:true})
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter', cancelable:true}))
+      expect(command).not.toHaveBeenCalled()
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter', cancelable:true}))
+      expect(command).toHaveBeenCalledOnce()
+    } finally {win.dispose()}
+  })
+
   it('uses newest binding first for equal priorities and supports removal', () => {
     const calls: string[] = []
     const first = vi.fn(() => { calls.push('first') })
@@ -44,14 +59,15 @@ describe('KeyboardBindingController', () => {
     expect(calls).toEqual(['first'])
   })
 
-  it('removes the global listener on dispose', () => {
-    const addSpy = vi.spyOn(window, 'addEventListener')
-    const removeSpy = vi.spyOn(window, 'removeEventListener')
-
+  it('detaches shortcuts on dispose without removing the shared focus route', () => {
+    const manager = FocusManager.instance
+    const route = vi.spyOn(manager, 'handleKeyDownEvent')
+    const handler = vi.fn()
+    KeyboardBindingController.instance.addBinding(handler)
     KeyboardBindingController.instance.dispose()
-
-    expect(addSpy).toHaveBeenCalledWith('keydown', expect.any(Function), { capture: true })
-    expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function), { capture: true })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(route).toHaveBeenCalledOnce()
+    expect(handler).not.toHaveBeenCalled()
   })
 
   it('consumes registered shortcuts before a focused input mutates its value', () => {
@@ -86,6 +102,21 @@ describe('KeyboardBindingController', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
 
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('dispatches window shortcuts only within the active window and outside IME composition', () => {
+    const active = new RenderWindow({title:'Active'}), other = new RenderWindow({title:'Other'})
+    const first = vi.fn(), second = vi.fn()
+    try {
+      FocusManager.instance.setActiveRoot(active)
+      KeyboardBindingController.instance.addBinding(first,0,{source:()=>active})
+      KeyboardBindingController.instance.addBinding(second,0,{source:()=>other})
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',isComposing:true}))
+      expect(first).not.toHaveBeenCalled()
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
+      expect(first).toHaveBeenCalledOnce()
+      expect(second).not.toHaveBeenCalled()
+    } finally {active.dispose();other.dispose()}
   })
 })
 

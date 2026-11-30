@@ -123,6 +123,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
   private _visibleItemPathIndexCache: Map<string, number> | null = null
   private _allGroupPathKeysCache: string[] | null = null
   private _rowIdSourceIndexCache: Map<GridRowId, number> | null = null
+  private _uniqueReferenceIndices: WeakMap<T, number> | null = null
   private _summaryAggregateCache: number[] | null = null
   private _summaryRowsCache: T[] | null = null
   private _distinctFilterValuesCache: GridDistinctFilterValuesCacheEntry[] = []
@@ -175,6 +176,16 @@ export class GridDataModel<T extends Record<string, any> = any> {
     this._filters = this.normalizeFilters(this._filters)
     this._summary = this.normalizeSummary(this._summary)
     this.invalidateVisibleRows('columns')
+  }
+
+  setInteractiveColumnWidths(widths: ReadonlyMap<string, number>): void {
+    this._columns = this._columns.map(column => {
+      const width = widths.get(column.key)
+      return width === undefined ? column : { ...column, width, widthMode: 'interactive' }
+    })
+    // A custom display resolver can read column.width when matching a quick filter.
+    this.invalidateDistinctFilterValuesCache()
+    if (this._quickFilter && this._getCellDisplayText) this.invalidateVisibleRows('columns')
   }
 
   get rows(): T[] { return this._rows }
@@ -327,6 +338,15 @@ export class GridDataModel<T extends Record<string, any> = any> {
 
   sourceRowIndexForRowId(rowId: GridRowId): number {
     return this.rowIdSourceIndex().get(rowId) ?? -1
+  }
+
+  uniqueSourceIndexForRow(row: T): number {
+    if (!this._uniqueReferenceIndices) {
+      const indices = new WeakMap<T, number>()
+      this._rows.forEach((entry, index) => indices.set(entry, indices.has(entry) ? -1 : index))
+      this._uniqueReferenceIndices = indices
+    }
+    return this._uniqueReferenceIndices.get(row) ?? -1
   }
 
   rowIdForSourceIndex(sourceIndex: number): GridRowId | null {
@@ -586,6 +606,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
     options: {
       invalidate?: GridDataModelInvalidationReason | false
       origin?: GridDataChangeOrigin
+      onRowIdChanged?: (row: T, id: GridRowId | null) => void
     } = {},
   ): boolean {
     const row = this._rows[sourceRowIndex]
@@ -596,6 +617,8 @@ export class GridDataModel<T extends Record<string, any> = any> {
     const previousRowId = this.rowIdForRow(row)
     ;(row as any)[key] = value
     const nextRowId = this.rowIdForRow(row)
+    // Supply the identity produced by this write before observers can rebind the data.
+    if (previousRowId !== nextRowId) options.onRowIdChanged?.(row, nextRowId)
     this.invalidateDistinctFilterValuesCache()
     this.invalidateSummaryCache()
     const invalidateReason = options.invalidate || (previousRowId !== nextRowId ? 'cell' : false)
@@ -675,6 +698,9 @@ export class GridDataModel<T extends Record<string, any> = any> {
   }
 
   invalidateVisibleRows(reason: GridDataModelInvalidationReason = 'rows'): void {
+    if (reason === 'rows' || reason === 'addRows' || reason === 'removeRows') {
+      this._uniqueReferenceIndices = null
+    }
     if (this.invalidatesDistinctFilterValues(reason)) {
       this.invalidateDistinctFilterValuesCache()
     }

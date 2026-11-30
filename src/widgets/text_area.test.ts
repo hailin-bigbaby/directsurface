@@ -252,3 +252,136 @@ describe('TextArea optional count', () => {
     area.dispose()
   })
 })
+
+  it('blocks composer input after readonly is enabled dynamically', () => {
+    const onChange = vi.fn()
+    const area = new RenderTextArea({
+      value: 'open',
+      onChange,
+    })
+
+    area.focusIn()
+    area.readonly = true
+    const ta = inputElement()
+    ta.value = 'changed'
+    ta.dispatchEvent(new Event('input'))
+
+    expect(area.value).toBe('open')
+    expect(ta.value).toBe('open')
+    expect(onChange).not.toHaveBeenCalled()
+
+    area.dispose()
+  })
+
+  it.each(['initial','toggle','empty paste'])('preserves selected text and sends no change for %s', mode => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const onChange = vi.fn()
+    const area = new RenderTextArea({value:'alpha beta',readonly:mode==='initial',onChange})
+    try {
+      area.layout(constraints)
+      const padding = deriveTextInputStyle(ImGuiDarkTheme).padding
+      area.onDoubleClick({x:padding+4,y:padding+4})
+      if (mode==='toggle') area.readonly=true
+      const input=inputElement()
+      expect(input.readOnly).toBe(mode!=='empty paste')
+      const event = mode==='empty paste' ? pasteEvent('') : new KeyboardEvent('keydown',{key:'x',bubbles:true,cancelable:true})
+      input.dispatchEvent(event)
+      expect(area.value).toBe('alpha beta')
+      expect(input.value.slice(input.selectionStart,input.selectionEnd)).toBe('alpha')
+      expect(onChange).not.toHaveBeenCalled()
+      if (mode==='empty paste') expect(event.defaultPrevented).toBe(true)
+      area.readonly=false
+      expect(input.readOnly).toBe(false)
+    } finally {area.dispose()}
+  })
+
+
+  it('replaces the current selected range when typing text', () => {
+    const onChange = vi.fn()
+    const area = new RenderTextArea({
+      value: 'hello\nworld',
+      onChange,
+    })
+
+    area.layout(constraints)
+    area.focusIn()
+    ;(area as any)._selection.setNormalizedRange(1, 8)
+    ;(area as any)._cursor = { line: 1, col: 2 }
+
+    ;(area as any)._syncToComposer()
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'X', bubbles: true, cancelable: true }))
+    const ta = inputElement()
+    expect(area.value).toBe('hello\nworld')
+    expect(onChange).not.toHaveBeenCalled()
+
+    ta.value = 'hXrld'
+    ta.setSelectionRange(2, 2)
+    ta.dispatchEvent(new Event('input'))
+
+    expect(area.value).toBe('hXrld')
+    expect((area as any)._selection.hasRange).toBe(false)
+    expect((area as any)._cursor).toEqual({ line: 0, col: 2 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('hXrld')
+
+    area.dispose()
+  })
+
+  it('replaces the current selected range when pressing enter', () => {
+    const onChange = vi.fn()
+    const area = new RenderTextArea({
+      value: 'hello\nworld',
+      onChange,
+    })
+
+    area.layout(constraints)
+    area.focusIn()
+    ;(area as any)._selection.setNormalizedRange(1, 8)
+    ;(area as any)._cursor = { line: 1, col: 2 }
+
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+
+    expect(area.value).toBe('h\nrld')
+    expect((area as any)._selection.hasRange).toBe(false)
+    expect((area as any)._cursor).toEqual({ line: 1, col: 0 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('h\nrld')
+
+    area.dispose()
+  })
+
+  it('preserves the selected range until the IME commits a replacement', () => {
+    const onChange = vi.fn()
+    const area = new RenderTextArea({
+      value: 'hello\nworld',
+      onChange,
+    })
+
+    area.layout(constraints)
+    area.focusIn()
+    ;(area as any)._selection.setNormalizedRange(1, 8)
+    ;(area as any)._cursor = { line: 1, col: 2 }
+
+    ;(area as any)._syncToComposer()
+    const ta = inputElement()
+    ta.dispatchEvent(new CompositionEvent('compositionstart'))
+    ta.dispatchEvent(new CompositionEvent('compositionupdate',{data:'ni'}))
+    expect(area.value).toBe('hello\nworld')
+    expect(onChange).not.toHaveBeenCalled()
+    ta.dispatchEvent(new CompositionEvent('compositionend',{data:''}))
+    expect(ta.value.slice(ta.selectionStart,ta.selectionEnd)).toBe('ello\nwo')
+    expect(onChange).not.toHaveBeenCalled()
+    ta.dispatchEvent(new CompositionEvent('compositionstart'))
+
+    ta.value = 'h你rld'
+    ta.setSelectionRange(2, 2)
+    ta.dispatchEvent(new CompositionEvent('compositionend', { data: '你' }))
+
+    expect(area.value).toBe('h你rld')
+    expect((area as any)._selection.hasRange).toBe(false)
+    expect((area as any)._cursor).toEqual({ line: 0, col: 2 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('h你rld')
+
+    area.dispose()
+  })

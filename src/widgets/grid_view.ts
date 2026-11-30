@@ -1901,17 +1901,13 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
   private applyColumnWidths(widths: Map<string, number>): void {
     if (widths.size === 0) return
-    const next = this.getColumnState().map(column => {
-      const width = widths.get(column.key)
-      return width === undefined
-        ? column
-        : {
-            ...column,
-            width,
-            widthMode: 'interactive' as const,
-          }
-    })
-    this.setColumnState(next)
+    this.closeFilterPopupForExternalMutation()
+    this.pointer.cancelColumnResize()
+    this.editing.endEdit({ restoreFocus: false })
+    this.dataModel.setInteractiveColumnWidths(widths)
+    this.viewport.resetColumnWidths()
+    if (this.visibleColumns.some(column => column.mergeRows)) this.syncMergeSelection()
+    this.markNeedsLayout()
   }
 
   private resizeVisibleColumn(colIndex: number, width: number): void {
@@ -2350,6 +2346,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   detach(): void {
+    this.interaction.cancelPendingPaste()
     this.cancelPendingRowReveal()
     this.editing.endEdit()
     super.detach()
@@ -2401,6 +2398,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   dispose(): void {
+    this.interaction.cancelPendingPaste()
     this.cancelPendingRowReveal()
     this._gridDisposed = true
     if (this._focusRegistered) FocusManager.instance.unregister(this)

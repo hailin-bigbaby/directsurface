@@ -80,3 +80,170 @@ for (const dark of [false, true]) test(`popup confirmation and input ownership (
   expect(await visible()).toBe(false)
   expect(await result()).toEqual({start:'2026-10-22',end:'2026-10-23'})
 })
+
+// Uses the built public entry and actual browser pointer/keyboard dispatch.
+declare const dateConfirmationAudit: any
+
+test('date fields accept empty OK, close on date selection and retain date-time drafts', async ({ page }, info) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 30, 10, 15, 30))
+  await page.goto('/')
+  await page.waitForFunction(() => !!(window as any).renderingUnderTest)
+  await page.evaluate(() => {
+    const a = (window as any).renderingUnderTest
+    document.body.innerHTML = '<canvas id="app" style="position:fixed;inset:0;width:100%;height:100%"></canvas>'
+    const fields = [new a.RenderDatePicker({ value: '', width: 280 }), new a.RenderDatePicker({ value: '', width: 280, showTime: true })]
+    const root = new a.RenderStackPanel({ padding: 24, spacing: 20 })
+    fields.forEach((child: any, index: number) => root.addChild(new a.RenderFormField({ label: index ? 'Date and time' : 'Date', labelWidth: 110, child })))
+    const main = new a.RenderWindow({ title: 'Date confirmation', chrome: 'none', width: 900, height: 650 })
+    main.addChild(root)
+    const host = a.Application.mount('#app').run(main, { theme: a.ModernCompactLightTheme })
+    ;(window as any).dateConfirmationAudit = { fields, host }
+  })
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.waitForTimeout(100)
+  const open = async (index: number) => {
+    const position = await page.evaluate(index => dateConfirmationAudit.fields[index].globalOffset, index)
+    await page.mouse.click(position.x + 12, position.y + 13)
+    return page.evaluate(index => dateConfirmationAudit.fields[index]._popup.debugState(), index)
+  }
+  const selectDay = async (p: any) => page.mouse.click(p.panelX + p.padding + p.cellSize * 4.5, p.panelY + p.headerHeight + p.cellSize * 1.5)
+  const confirm = async (p: any) => page.mouse.click(p.panelX + p.panelW / 2, p.panelY + p.panelH - p.footerHeight / 2)
+  let p = await open(0)
+  await confirm(p)
+  expect(await page.evaluate(() => dateConfirmationAudit.fields[0].value)).toBe('2026-11-30')
+  p = await open(0)
+  await selectDay(p)
+  expect(await page.evaluate(() => dateConfirmationAudit.fields[0].value)).toBe('2026-11-05')
+  expect(await page.evaluate(() => dateConfirmationAudit.fields[0]._popup.visible)).toBe(false)
+  p = await open(1)
+  await selectDay(p)
+  expect(await page.evaluate(() => dateConfirmationAudit.fields[1].value)).toBe('')
+  expect(await page.evaluate(() => dateConfirmationAudit.fields[1]._popup.visible)).toBe(true)
+  const hour = await page.evaluate(() => dateConfirmationAudit.fields[1]._popup.debugState().segments.hour)
+  await page.mouse.click(hour.x + hour.w / 2, hour.y + hour.h / 2)
+  await page.keyboard.press('1')
+  await page.keyboard.press('4')
+  await page.screenshot({ path: info.outputPath('date-time-pending.png') })
+  await confirm(await page.evaluate(() => dateConfirmationAudit.fields[1]._popup.debugState()))
+  expect(await page.evaluate(() => dateConfirmationAudit.fields[1].value)).toBe('2026-11-05T14:00:00')
+  expect(await page.evaluate(() => dateConfirmationAudit.fields[1]._popup.visible)).toBe(false)
+  await page.screenshot({ path: info.outputPath('dates-confirmed.png') })
+  expect(errors).toEqual([])
+  await page.evaluate(() => dateConfirmationAudit.host.dispose())
+})
+
+declare const inputSessionAudit: any
+
+test('input sessions preserve command cancellation, composition and window ownership', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto('/')
+  await page.waitForFunction(() => !!(window as any).renderingUnderTest)
+  await page.evaluate(() => {
+    const a = (window as any).renderingUnderTest
+    document.body.innerHTML = '<canvas id="app" style="position:fixed;inset:0;width:100%;height:100%"></canvas>'
+    const main = new a.RenderWindow({ title: 'Main', chrome: 'none', width: 900, height: 650 })
+    const first = new a.RenderTextBox({ value: '', width: 280 })
+    main.addChild(first)
+    const host = a.Application.mount('#app').run(main)
+    const other = new a.RenderWindow({ title: 'Other', x: 400, y: 140, width: 360, height: 240 })
+    const second = new a.RenderTextBox({ value: '' })
+    const combo = new a.RenderComboBox({ searchable: true, options: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }] })
+    other.addChild(second); other.addChild(combo)
+    host.uiServices.showWindow(other)
+    const counts = [0, 0], managers = [new a.CommandManager(), new a.CommandManager()]
+    const bindings = [main, other].map((source, index) => {
+      managers[index].rootScope.register({ id: 'probe', title: 'Probe', shortcut: 'F6', execute: () => { counts[index]++ } })
+      return new a.CommandShortcutController({ commandManager: managers[index], source })
+    })
+    main.addKeyboardEventListener('keydown', (event: any) => { if (event.key === 'F6') event.preventDefault() }, { capture: true, once: true })
+    ;(window as any).inputSessionAudit = { fields: [first, second], combo, host, bindings, managers, counts }
+    first.requestFocus()
+  })
+  await page.keyboard.press('F6')
+  expect(await page.evaluate(() => inputSessionAudit.counts)).toEqual([0, 0])
+  await page.keyboard.press('F6')
+  await expect.poll(() => page.evaluate(() => inputSessionAudit.counts)).toEqual([1, 0])
+  await page.keyboard.insertText('Alpha')
+  await page.evaluate(() => {
+    const ta = document.activeElement as HTMLTextAreaElement
+    ta.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '中文', bubbles: true }))
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6', isComposing: true, bubbles: true, cancelable: true }))
+    ta.value = 'Alpha中文'; ta.setSelectionRange(7, 7)
+    ta.dispatchEvent(new CompositionEvent('compositionend', { data: '中文', bubbles: true }))
+  })
+  expect(await page.evaluate(() => inputSessionAudit.counts)).toEqual([1, 0])
+  expect(await page.evaluate(() => inputSessionAudit.fields[0].value)).toBe('Alpha中文')
+  await page.evaluate(() => inputSessionAudit.fields[1].requestFocus())
+  await page.keyboard.press('F6')
+  await page.keyboard.insertText('Beta')
+  await expect.poll(() => page.evaluate(() => inputSessionAudit.counts)).toEqual([1, 1])
+  expect(await page.evaluate(() => inputSessionAudit.fields.map((field: any) => field.value))).toEqual(['Alpha中文', 'Beta'])
+  const position = await page.evaluate(() => inputSessionAudit.combo.globalOffset)
+  await page.mouse.click(position.x + 12, position.y + 13)
+  await page.keyboard.insertText('Alpha')
+  expect(await page.evaluate(() => inputSessionAudit.combo._popup.visible)).toBe(true)
+  await page.screenshot({ path: info.outputPath('input-window-popup.png') })
+  await page.keyboard.press('Escape')
+  expect(await page.evaluate(() => inputSessionAudit.combo._popup.visible)).toBe(false)
+  expect(await page.evaluate(() => inputSessionAudit.combo._focused)).toBe(true)
+  expect(await page.evaluate(() => inputSessionAudit.fields.map((field: any) => field.value))).toEqual(['Alpha中文', 'Beta'])
+  await page.evaluate(() => {
+    inputSessionAudit.bindings.forEach((binding: any) => binding.dispose())
+    inputSessionAudit.managers.forEach((manager: any) => manager.dispose())
+    inputSessionAudit.host.dispose()
+  })
+  expect(errors).toEqual([])
+})
+
+declare const hoverHandoffAudit: any
+
+test('popup hover keeps its tooltip and hidden pressed content cannot click', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto('/')
+  await page.waitForFunction(() => !!(window as any).renderingUnderTest)
+  await page.evaluate(() => {
+    const a = (window as any).renderingUnderTest
+    document.body.innerHTML = '<canvas id="app" style="position:fixed;inset:0;width:100%;height:100%"></canvas>'
+    const main = new a.RenderWindow({ title: 'Hover transition', chrome: 'none', width: 900, height: 650 })
+    const button = new a.RenderButton({ label: 'Main button', tooltip: 'Main hint', width: 260 })
+    button.tooltipDelay = 0
+    main.addChild(button)
+    const host = a.Application.mount('#app').run(main, { theme: a.ModernCompactLightTheme })
+    const events: string[] = [], clicks: string[] = []
+    const content = new a.RenderButton({ label: 'Popup button', tooltip: 'Popup hint', width: 260, onClick: () => clicks.push('click') })
+    content.tooltipDelay = 0
+    const anchor = { [a.GET_POPUP_ANCHOR_RECT]: () => ({ x: button.globalOffset.x, y: button.globalOffset.y, width: button.size.width, height: button.size.height }) }
+    const popup = new a.PopoverPopup({ anchor, content, width: 280 })
+    button.addPointerEventListener('pointerleave', () => events.push('main leave'))
+    content.addPointerEventListener('pointerenter', () => events.push('popup enter'))
+    ;(window as any).hoverHandoffAudit = { host, button, content, popup, events, clicks }
+  })
+  await page.waitForFunction(() => hoverHandoffAudit.button.size.width > 0)
+  const position = await page.evaluate(() => hoverHandoffAudit.button.globalOffset)
+  await page.mouse.move(position.x + 30, position.y + 12)
+  await page.evaluate(() => hoverHandoffAudit.popup.open())
+  const rect = await page.evaluate(() => hoverHandoffAudit.popup.debugState().panelRect)
+  await page.mouse.move(rect.x + 30, rect.y + 15)
+  await expect.poll(() => page.evaluate(() => hoverHandoffAudit.host.uiServices.tooltipManager.visible)).toBe(true)
+  expect(await page.evaluate(() => hoverHandoffAudit.events)).toEqual(['main leave', 'popup enter'])
+  await page.mouse.move(rect.x + 31, rect.y + 15)
+  expect(await page.evaluate(() => hoverHandoffAudit.host.uiServices.tooltipManager.visible)).toBe(true)
+  await page.screenshot({ path: info.outputPath('popup-hover.png') })
+  await page.mouse.down()
+  await page.evaluate(() => { hoverHandoffAudit.content.visible = false })
+  await page.mouse.up()
+  expect(await page.evaluate(() => hoverHandoffAudit.clicks)).toEqual([])
+  await page.evaluate(() => hoverHandoffAudit.popup.close())
+  await page.mouse.move(850, 600)
+  expect(await page.evaluate(() => hoverHandoffAudit.host.uiServices.tooltipManager.visible)).toBe(false)
+  await page.evaluate(() => {
+    hoverHandoffAudit.content.dispose()
+    hoverHandoffAudit.host.dispose()
+  })
+  await page.mouse.move(860, 610)
+  expect(errors).toEqual([])
+})

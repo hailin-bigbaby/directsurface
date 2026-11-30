@@ -417,7 +417,7 @@ export class PopupManager {
     }
   }
 
-  handlePointerMove(event: PointerEvent): boolean {
+  handlePointerMove(event: PointerEvent, beforeHoverDispatch?: () => boolean): boolean {
     this.observePointer(event)
     const key = pointerKey(event)
     const generation = this._pointerSequenceGenerations.get(key)
@@ -445,9 +445,16 @@ export class PopupManager {
       }
       return true
     }
-    const hit = this._findTopmostHit(event.position)
+    let hit = this._findTopmostHit(event.position)
     if (hit === INVALIDATED_POPUP_HIT) return true
-    const popupEntry = hit?.entry ?? this._currentEntry()
+    let popupEntry = hit?.entry ?? this._currentEntry()
+    if (beforeHoverDispatch && popupEntry && isPointInsidePopupViewport(event.position, hit?.context ?? this._context(popupEntry.popup))) {
+      if (!beforeHoverDispatch() || this._pointerSequenceGenerations.get(key) !== generation) return true
+      // Main pointerleave handlers can change the popup stack or its geometry.
+      hit = this._findTopmostHit(event.position)
+      if (hit === INVALIDATED_POPUP_HIT) return true
+      popupEntry = hit?.entry ?? this._currentEntry()
+    }
     const previousHoverOwner = this._pointerHoverOwners.get(key)
     if (previousHoverOwner && previousHoverOwner !== popupEntry) {
       this._pointerHoverOwners.delete(key)

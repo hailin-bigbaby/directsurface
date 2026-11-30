@@ -4,7 +4,9 @@
 
 `RenderDatePicker` 用于录入日期或日期时间。它不是自由文本输入框，而是“触发框 + 日历弹窗 + 分段数字输入”的日期组件。
 
-日期表单框负责显示、清除、分段编辑和打开日历；`DatePickerPopup` 负责日历面板、年月日视图、确认取消、今日按钮和可选的时间分段输入。
+日期表单框负责显示、清除、分段编辑和打开日历；`DatePickerPopup` 负责日历面板、年月日视图、确认取消、今日按钮和常驻的手工分段输入区。
+
+标准 `RenderDatePicker` 的纯日期模式（`showTime: false`）点击日历日期或“今日”后立即提交并关闭；日期时间模式保留弹窗，允许继续编辑时间，点击“确定”后才提交。两种模式都保留手工输入区和确定按钮。
 
 ## API 总览
 
@@ -111,7 +113,8 @@ const visitDateTimePicker = new RenderDatePicker({
 | --- | --- | --- | --- |
 | `value` | `ISODate` | `''` | 初始值。日期模式为 `YYYY-MM-DD`；日期时间模式为 `YYYY-MM-DDTHH:mm:ss`。 |
 | `placeholder` | `string` | `showTime ? '选择日期时间' : '选择日期'` | 空值提示文本。 |
-| `showTime` | `boolean` | `false` | 是否显示并输出时间部分。当前表单框固定使用秒精度。 |
+| `showTime` | `boolean` | `false` | 是否显示并输出时间部分。时间粒度由 `timePrecision` 决定。 |
+| `timePrecision` | `CalendarTimePrecision` | `'second'` | `'minute'` 显示、输出到分钟；`'second'` 显示、输出到秒。 |
 | `onChange` | `(value: ISODate) => void` | `undefined` | 日期值变化时触发。日历确认、分段编辑、步进、清除都会触发。 |
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可打开弹窗、不可清除。 |
 | `readonly` | `boolean` | `false` | 只读。不可聚焦、不可打开弹窗、不可分段编辑、不可清除。 |
@@ -278,6 +281,7 @@ const clearableDatePicker = new RenderDatePicker({
 | `selectedTime` | `CalendarTime \| null` | 当前时间 | 当前时间值。 |
 | `showTime` | `boolean` | `false` | 是否显示时间编辑行。 |
 | `timePrecision` | `CalendarTimePrecision` | `'second'` | 时间精度。可选 `'minute'` 或 `'second'`。 |
+| `confirmOnDateClick` | `boolean` | `false` | 仅在 `showTime: false` 时生效，点击日历最终日期或“今日”后提交并关闭。标准日期框启用；独立弹窗默认等待确认。回调返回 false 时保持打开。 |
 | `onSelect` | `(date, time?) => boolean \| void` | 必填 | 确认选择后触发；返回 false 保持 popup 打开。`showTime` 为 true 时第二个参数为时间。 |
 | `clearable` | `boolean` | `false` | 是否在 footer 显示“清空”。 |
 | `onClear` | `() => boolean \| void` | `undefined` | 清空时触发；返回 false 保持 popup 打开。 |
@@ -363,9 +367,9 @@ standaloneDatePopup.open({
 | --- | --- |
 | 点击上一月/下一月 | day 视图切换月份；month/year 视图切换年份或年份区间。 |
 | 点击标题 | day -> month，month -> year，year -> day。 |
-| 点击日期 | 只更新当前选中日期，不立即关闭。 |
-| 点击今日 | 选中今天，不立即关闭。 |
-| 点击确定 | 提交选中日期和时间并关闭。 |
+| 点击日期 | 更新候选；`confirmOnDateClick: true` 且 `showTime: false` 时立即提交并关闭。 |
+| 点击今日 | 选中今天；是否立即提交与点击日历日期采用相同规则。 |
+| 点击确定 | 完成当前分段输入并提交；尚未选择日期时接受手工输入区显示的默认日期。回调返回 false 时保持打开。 |
 | 点击取消 | 关闭，不触发 `onSelect`。 |
 | Escape | 关闭，不触发 `onSelect`。 |
 | Tab | 关闭弹窗并不消费焦点移动。 |
@@ -467,7 +471,13 @@ const endDatePicker = new RenderDatePicker({
 
 `DatePickerPopup.dispose()` 会关闭 popup、解绑键盘路由并清理 PopupManager 当前弹窗引用。页面、表格编辑器、文档编辑器销毁时，应同步释放持有的 popup。
 
+确认和清除按打开会话隔离。若 `onSelect` 或 `onClear` 同步关闭、销毁或重新打开同一个弹窗，旧流程不会关闭新会话。`onSelect` 重开后即使返回 `false` 或抛错，新会话仍保留，异常继续传播。Tab 确认期间重新打开弹窗也不会继续触发旧会话的 `onTab`。
+
 ## 常见问题
+
+### 空值打开后直接点击确定会怎样？
+
+打开只定位到今天，不写入字段；点击“确定”才接受面板手工输入区显示的默认日期。浏览到其他月份而未选日期时，使用该区显示的日期；年精度的月日为 1，月精度的日为 1。取消、关闭或仅打开不提交。`ownerInput` 模式未激活候选时的 Enter，以及 `confirmOnEnter: false` 时的 Enter，仍保持原有不提交规则。
 
 ### 为什么 DatePicker 不允许直接输入任意日期字符串？
 
@@ -477,9 +487,11 @@ DatePicker 是受控日期组件，目的是避免自由文本造成格式不一
 
 `T` 是持久化格式，便于和 ISO 日期时间字符串兼容；显示时用空格更符合表单阅读习惯。
 
-### 为什么点击日期不会立即关闭弹窗？
+### 点击日期后何时关闭？
 
-弹窗提供“今日 / 确定 / 取消”三类明确操作。点击日期只改变临时选择，点击确定才提交，点击取消不提交。
+标准纯日期框点击日期或“今日”即提交并关闭；手工输入仍可使用确定按钮。日期时间框选日仅更新候选，继续编辑时间后点击确定才提交，取消不提交。
+
+独立 `DatePickerPopup` 的 `confirmOnDateClick` 默认为 `false`，保留既有确认方式。此选项与 `confirmOnEnter` 分别控制指针和 Enter；时间模式始终不会因选日提前关闭。浏览月份和年份、激活分段或输入数字不会触发即选即提交。
 
 ### 为什么时间段输入完成后不自动跳到下一段？
 

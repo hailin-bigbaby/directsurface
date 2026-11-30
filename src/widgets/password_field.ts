@@ -5,6 +5,7 @@ import { RenderTextBox } from './text_field'
 export class RenderPasswordField extends RenderTextBox {
   static override debugTypeName = 'RenderPasswordField'
   private _revealed: boolean
+  protected override get secureInputSession(): boolean { return true }
   onRevealChange?: (revealed: boolean) => void
 
   constructor(options: RenderBoxOptions & {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PipelineOwner, type BoxConstraints } from '../core/render_object'
 import { PaintContext } from '../rendering/paint_context'
 import { FocusManager, type Focusable } from '../core/focus_manager'
@@ -1416,4 +1416,386 @@ it.each(['mouse', 'Tab', 'ArrowRight'])('manual popup %s segment switching commi
   click('day'); key('1'); key('5'); click('day'); key('2'); key('0')
   expect(popup.debugState().selected?.day).toBe(20)
   expect(onSelect).not.toHaveBeenCalled(); popup.dispose()
+})
+
+describe('explicit confirmation of an empty date popup', () => {
+  const currentDate = { year: 2026, month: 11, day: 30 }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 10, 30, 10, 15, 30))
+    setPopupTestContext()
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  function footer(popup: DatePickerPopup, key: 'ok' | 'cancel'): void {
+    const state = popup.debugState()
+    const clearable = (popup as any)._clearable as boolean
+    const count = clearable ? 4 : 3
+    const col = key === 'ok' ? count - 2 : count - 1
+    const width = (state.panelW - state.padding * 2) / count
+    popup.onPointerDown({ type: 'down', pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1,
+      position: { x: state.panelX + state.padding + (col + 0.5) * width, y: state.panelY + state.panelH - state.footerHeight / 2 } })
+  }
+
+  it.each([false, true])('writes the displayed default date only after explicit OK, showTime=%s', showTime => {
+    const change = vi.fn(), valueChange = vi.fn()
+    const picker = new RenderDatePicker({ value: '', showTime, timePrecision: 'minute', onChange: change })
+    picker.layout(constraints, false, { theme: ImGuiDarkTheme })
+    picker.subscribeValueChange(valueChange)
+    ;(picker as any)._openPopup()
+    const popup = (picker as any)._popup as DatePickerPopup
+    expect(picker.value).toBe('')
+    expect(popup.debugState().selected).toBe(null)
+    expect(change).not.toHaveBeenCalled()
+    footer(popup, 'ok')
+    const expected = showTime ? '2026-11-30T00:00' : '2026-11-30'
+    expect(picker.value).toBe(expected)
+    expect(change).toHaveBeenCalledOnce()
+    expect(change).toHaveBeenCalledWith(expected)
+    expect(valueChange).toHaveBeenCalledOnce()
+    expect(valueChange).toHaveBeenCalledWith(expect.objectContaining({ previousValue: '', value: expected, reason: 'selection' }))
+    expect(popup.visible).toBe(false)
+    picker.dispose()
+  })
+
+  it('does not write a default date when the empty field is canceled', () => {
+    const change = vi.fn()
+    const picker = new RenderDatePicker({ value: '', onChange: change })
+    picker.layout(constraints, false, { theme: ImGuiDarkTheme })
+    ;(picker as any)._openPopup()
+    footer((picker as any)._popup, 'cancel')
+    expect(picker.value).toBe('')
+    expect(change).not.toHaveBeenCalled()
+    picker.dispose()
+  })
+
+  it.each([
+    { ownerInput: false, datePrecision: 'day' as const, clearable: false, expected: currentDate },
+    { ownerInput: true, datePrecision: 'day' as const, clearable: true, expected: currentDate },
+    { ownerInput: true, datePrecision: 'month' as const, clearable: false, expected: { year: 2026, month: 11, day: 1 } },
+    { ownerInput: true, datePrecision: 'year' as const, clearable: false, expected: { year: 2026, month: 1, day: 1 } },
+  ])('accepts the displayed $datePrecision default on the OK button, owner=$ownerInput', ({ ownerInput, datePrecision, clearable, expected }) => {
+    const popup = new DatePickerPopup(), onSelect = vi.fn()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, ownerInput, datePrecision, clearable,
+      confirmOnEnter: false, onSelect, onClose: vi.fn() })
+    expect(popup.debugState().selected).toBe(null)
+    expect(onSelect).not.toHaveBeenCalled()
+    if (ownerInput) {
+      expect(popup.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))).toBe(false)
+      expect(onSelect).not.toHaveBeenCalled()
+    }
+    footer(popup, 'ok')
+    expect(onSelect).toHaveBeenCalledOnce()
+    expect(onSelect).toHaveBeenCalledWith(expected)
+    expect(popup.visible).toBe(false)
+    popup.dispose()
+  })
+
+  it('confirms the displayed view date rather than today after browsing another month', () => {
+    const popup = new DatePickerPopup(), onSelect = vi.fn()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, onSelect, onClose: vi.fn() })
+    popup.syncView(2027, 2)
+    expect(popup.debugState().selected).toBe(null)
+    footer(popup, 'ok')
+    expect(onSelect).toHaveBeenCalledWith({ year: 2027, month: 2, day: 1 })
+    popup.dispose()
+  })
+
+  it('commits an unfinished time segment before accepting the displayed default date', () => {
+    const popup = new DatePickerPopup(), onSelect = vi.fn()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, ownerInput: true, showTime: true,
+      timePrecision: 'minute', selectedTime: { hour: 9, minute: 30, second: 42 }, confirmOnEnter: false, onSelect, onClose: vi.fn() })
+    const hour = popup.debugState().segments.hour!
+    popup.onPointerDown({ type: 'down', pointerId: 1, pointerType: 'mouse', button: 0,
+      position: { x: hour.x + hour.w / 2, y: hour.y + hour.h / 2 } })
+    popup.onKeyDown(new KeyboardEvent('keydown', { key: '1', cancelable: true }))
+    expect(popup.debugState().selected).toBe(null)
+    footer(popup, 'ok')
+    expect(onSelect).toHaveBeenCalledWith(currentDate, { hour: 1, minute: 30, second: 0 })
+    popup.dispose()
+  })
+
+  it('retains the proposed date and popup when the default-date confirmation is rejected', () => {
+    const popup = new DatePickerPopup(), onSelect = vi.fn(() => false), close = vi.fn()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, onSelect, onClose: close })
+    footer(popup, 'ok')
+    expect(onSelect).toHaveBeenCalledWith(currentDate)
+    expect(popup.visible).toBe(true)
+    expect(popup.debugState().selected).toEqual(currentDate)
+    expect(close).not.toHaveBeenCalled()
+    footer(popup, 'cancel')
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledOnce()
+    popup.dispose()
+  })
+
+  it('still closes the popup when a consumer throws while accepting the default date', () => {
+    const popup = new DatePickerPopup(), onSelect = vi.fn(() => { throw new Error('selection failed') }), close = vi.fn()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, onSelect, onClose: close })
+    expect(() => footer(popup, 'ok')).toThrow('selection failed')
+    expect(onSelect).toHaveBeenCalledWith(currentDate)
+    expect(popup.visible).toBe(false)
+    expect(close).toHaveBeenCalledOnce()
+    popup.dispose()
+  })
+
+  it('preserves an existing value and suppresses unchanged formal change events', () => {
+    const change = vi.fn(), valueChange = vi.fn()
+    const picker = new RenderDatePicker({ value: '2024-02-29', onChange: change })
+    picker.layout(constraints, false, { theme: ImGuiDarkTheme })
+    picker.subscribeValueChange(valueChange)
+    ;(picker as any)._openPopup()
+    footer((picker as any)._popup, 'ok')
+    expect(picker.value).toBe('2024-02-29')
+    expect((picker as any)._popup.visible).toBe(false)
+    expect(change).toHaveBeenCalledOnce()
+    expect(change).toHaveBeenCalledWith('2024-02-29')
+    expect(valueChange).not.toHaveBeenCalled()
+    picker.dispose()
+  })
+})
+
+describe('calendar click confirmation by date mode', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 10, 30, 10, 15, 30))
+    setPopupTestContext(ImGuiDarkTheme, { width: 800, height: 600, dpr: 1 })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  function click(popup: DatePickerPopup, x: number, y: number): void {
+    popup.onPointerDown({ type: 'down', pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, position: { x, y } })
+  }
+  function day(popup: DatePickerPopup, col = 4): void {
+    const p = popup.debugState()
+    click(popup, p.panelX + p.padding + p.cellSize * (col + 0.5), p.panelY + p.headerHeight + p.cellSize * 1.5)
+  }
+  function footer(popup: DatePickerPopup, key: 'ok' | 'cancel' | 'today'): void {
+    const p = popup.debugState(), count = (popup as any)._clearable ? 4 : 3
+    const col = key === 'today' ? 0 : key === 'ok' ? count - 2 : count - 1
+    click(popup, p.panelX + p.padding + (p.panelW - p.padding * 2) / count * (col + 0.5), p.panelY + p.panelH - p.footerHeight / 2)
+  }
+  function picker(showTime = false, timePrecision: 'minute' | 'second' = 'second') {
+    const change = vi.fn(), values = vi.fn()
+    const field = new RenderDatePicker({ value: '', showTime, timePrecision, onChange: change })
+    field.layout(constraints, false, { theme: ImGuiDarkTheme })
+    field.subscribeValueChange(values)
+    ;(field as any)._openPopup()
+    return { field, popup: (field as any)._popup as DatePickerPopup, change, values }
+  }
+
+  it('immediately commits a clicked calendar day in a standard date-only field', () => {
+    const { field, popup, change, values } = picker()
+    day(popup)
+    expect(field.value).toBe('2026-11-05')
+    expect(popup.visible).toBe(false)
+    expect(change).toHaveBeenCalledOnce()
+    expect(values).toHaveBeenCalledOnce()
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ value: '2026-11-05', reason: 'selection' }))
+    field.dispose()
+  })
+
+  it.each(['minute', 'second'] as const)('keeps the date-time field open until time editing and explicit OK, precision=%s', precision => {
+    const { field, popup, change, values } = picker(true, precision)
+    day(popup)
+    expect(popup.visible).toBe(true)
+    expect(field.value).toBe('')
+    expect(popup.debugState().selected).toEqual({ year: 2026, month: 11, day: 5 })
+    expect(change).not.toHaveBeenCalled()
+    expect(values).not.toHaveBeenCalled()
+    const hour = popup.debugState().segments.hour!
+    click(popup, hour.x + hour.w / 2, hour.y + hour.h / 2)
+    for (const key of ['1', '4']) popup.onKeyDown(new KeyboardEvent('keydown', { key, cancelable: true }))
+    expect(popup.visible).toBe(true)
+    expect(field.value).toBe('')
+    footer(popup, 'ok')
+    expect(field.value).toBe(precision === 'minute' ? '2026-11-05T14:00' : '2026-11-05T14:00:00')
+    expect(popup.visible).toBe(false)
+    expect(change).toHaveBeenCalledOnce()
+    expect(values).toHaveBeenCalledOnce()
+    field.dispose()
+  })
+
+  it('retains the OK button for manually entered date segments', () => {
+    const { field, popup, change } = picker()
+    const year = popup.debugState().segments.year!
+    click(popup, year.x + year.w / 2, year.y + year.h / 2)
+    for (const key of ['2', '0', '2', '8']) popup.onKeyDown(new KeyboardEvent('keydown', { key, cancelable: true }))
+    expect(field.value).toBe('')
+    expect(popup.visible).toBe(true)
+    expect(change).not.toHaveBeenCalled()
+    footer(popup, 'ok')
+    expect(field.value).toBe('2028-11-30')
+    expect(popup.visible).toBe(false)
+    expect(change).toHaveBeenCalledOnce()
+    field.dispose()
+  })
+
+  it('does not submit while using the calendar header to navigate month and year views', () => {
+    const { field, popup, change } = picker()
+    for (const mode of ['month', 'year']) {
+      const p = popup.debugState()
+      click(popup, p.panelX + p.panelW / 2, p.panelY + p.padding + p.cellSize / 2)
+      expect(popup.debugState().viewMode).toBe(mode)
+      expect(popup.visible).toBe(true)
+      expect(field.value).toBe('')
+    }
+    expect(change).not.toHaveBeenCalled()
+    footer(popup, 'cancel')
+    field.dispose()
+  })
+
+  it.each([false, true])('keeps auto-confirm rejection open and permits a subsequent accepted date, owner=%s', ownerInput => {
+    const onSelect = vi.fn(() => true).mockReturnValueOnce(false), onClose = vi.fn(), popup = new DatePickerPopup()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, ownerInput, confirmOnDateClick: true, onSelect, onClose })
+    day(popup)
+    expect(onSelect).toHaveBeenCalledWith({ year: 2026, month: 11, day: 5 })
+    expect(popup.visible).toBe(true)
+    expect(onClose).not.toHaveBeenCalled()
+    day(popup, 5)
+    expect(onSelect).toHaveBeenLastCalledWith({ year: 2026, month: 11, day: 6 })
+    expect(onSelect).toHaveBeenCalledTimes(2)
+    expect(popup.visible).toBe(false)
+    expect(onClose).toHaveBeenCalledOnce()
+    popup.dispose()
+  })
+
+  it('keeps the standalone popup confirmation contract by default', () => {
+    const popup = new DatePickerPopup(), onSelect = vi.fn()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, onSelect, onClose: vi.fn() })
+    day(popup)
+    expect(popup.visible).toBe(true)
+    expect(onSelect).not.toHaveBeenCalled()
+    footer(popup, 'ok')
+    expect(onSelect).toHaveBeenCalledWith({ year: 2026, month: 11, day: 5 })
+    expect(onSelect).toHaveBeenCalledOnce()
+    popup.dispose()
+  })
+
+  it.each([false, true])('applies the same mode distinction to the Today shortcut, showTime=%s', showTime => {
+    const { field, popup, change } = picker(showTime)
+    footer(popup, 'today')
+    expect(popup.visible).toBe(showTime)
+    if (showTime) {
+      expect(field.value).toBe('')
+      expect(change).not.toHaveBeenCalled()
+      footer(popup, 'ok')
+      expect(field.value).toBe('2026-11-30T00:00:00')
+    } else expect(field.value).toBe('2026-11-30')
+    expect(change).toHaveBeenCalledOnce()
+    field.dispose()
+  })
+
+  it('discards unfinished date digits before auto-confirming a calendar choice', () => {
+    const onSelect = vi.fn(), popup = new DatePickerPopup()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: { year: 2024, month: 2, day: 29 }, confirmOnDateClick: true, onSelect, onClose: vi.fn() })
+    const r = popup.debugState().segments.year!
+    click(popup, r.x + r.w / 2, r.y + r.h / 2)
+    for (const key of ['1', '9', '9']) popup.onKeyDown(new KeyboardEvent('keydown', { key, cancelable: true }))
+    day(popup)
+    expect(onSelect).toHaveBeenCalledWith({ year: 2024, month: 2, day: 1 })
+    expect(onSelect).toHaveBeenCalledOnce()
+    expect(popup.visible).toBe(false)
+    popup.dispose()
+  })
+
+  it('discards a picked date and time draft when canceled before OK', () => {
+    const { field, popup, change, values } = picker(true)
+    day(popup)
+    footer(popup, 'cancel')
+    expect(field.value).toBe('')
+    expect(change).not.toHaveBeenCalled()
+    expect(values).not.toHaveBeenCalled()
+    ;(field as any)._openPopup()
+    expect(popup.debugState().selected).toBe(null)
+    field.dispose()
+  })
+
+  it('cleans up the popup when the auto-confirm consumer throws', () => {
+    const onSelect = vi.fn(() => { throw new Error('auto selection') }), onClose = vi.fn(), popup = new DatePickerPopup()
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, confirmOnDateClick: true, onSelect, onClose })
+    expect(() => day(popup)).toThrow('auto selection')
+    expect(onSelect).toHaveBeenCalledOnce()
+    expect(popup.visible).toBe(false)
+    expect(onClose).toHaveBeenCalledOnce()
+    popup.dispose()
+  })
+})
+
+describe('date popup confirmation session isolation', () => {
+  beforeEach(() => {
+    setPopupTestContext(ImGuiDarkTheme, { width: 800, height: 600, dpr: 1 })
+  })
+
+  const anchor = { [GET_POPUP_ANCHOR_RECT]: () => ({ x: 10, y: 10, width: 180, height: 24 }) }
+  const selected = { year: 2026, month: 11, day: 30 }
+  const next = { year: 2027, month: 1, day: 2 }
+
+  it.each(['day', 'today', 'ok', 'tab'] as const)('preserves a reopened session after %s confirmation, including rejection and exceptions', trigger => {
+    for (const outcome of ['accept', 'reject', 'throw'] as const) {
+      const popup = new DatePickerPopup()
+      const oldClose = vi.fn(), newClose = vi.fn(), oldTab = vi.fn(), newTab = vi.fn()
+      const onSelect = vi.fn(() => {
+        popup.open({ anchor, selected: next, onSelect: vi.fn(), onClose: newClose, onTab: newTab })
+        if (outcome === 'throw') throw new Error('old selection failed')
+        return outcome !== 'reject'
+      })
+      popup.open({ anchor, selected, confirmOnDateClick: true, onSelect, onClose: oldClose, onTab: oldTab })
+      const p = popup.debugState()
+      const confirm = () => {
+        if (trigger === 'tab') {
+          popup.onKeyDown(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))
+          return
+        }
+        const x = trigger === 'day' ? p.panelX + p.padding + p.cellSize * 4.5
+          : p.panelX + p.padding + (p.panelW - p.padding * 2) / 3 * (trigger === 'today' ? 0.5 : 1.5)
+        const y = trigger === 'day' ? p.panelY + p.headerHeight + p.cellSize * 1.5
+          : p.panelY + p.panelH - p.footerHeight / 2
+        popup.onPointerDown({ type: 'down', pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, position: { x, y } })
+      }
+      if (outcome === 'throw') expect(confirm).toThrow('old selection failed')
+      else confirm()
+      expect(onSelect).toHaveBeenCalledOnce()
+      expect(oldClose).toHaveBeenCalledOnce()
+      expect(newClose).not.toHaveBeenCalled()
+      expect(oldTab).not.toHaveBeenCalled()
+      expect(newTab).not.toHaveBeenCalled()
+      expect(popup.visible).toBe(true)
+      expect(popup.debugState().selected).toEqual(next)
+      popup.dispose()
+      expect(newClose).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('does not navigate the old editor when onClose opens a new session during Tab confirmation', () => {
+    const popup = new DatePickerPopup(), onTab = vi.fn(), newClose = vi.fn()
+    popup.open({ anchor, selected, onSelect: vi.fn(), onTab, onClose: () => {
+      popup.open({ anchor, selected: next, onSelect: vi.fn(), onClose: newClose })
+    } })
+    popup.onKeyDown(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))
+    expect(onTab).not.toHaveBeenCalled()
+    expect(newClose).not.toHaveBeenCalled()
+    expect(popup.visible).toBe(true)
+    expect(popup.debugState().selected).toEqual(next)
+    popup.dispose()
+  })
+
+  it.each([true, false])('preserves a new session opened by onClear, accepted=%s', accepted => {
+    const popup = new DatePickerPopup(), newClose = vi.fn(), oldClose = vi.fn()
+    const onClear = vi.fn(() => {
+      popup.open({ anchor, selected: next, onSelect: vi.fn(), onClose: newClose })
+      return accepted
+    })
+    popup.open({ anchor, selected, clearable: true, onClear, onSelect: vi.fn(), onClose: oldClose })
+    const p = popup.debugState()
+    popup.onPointerDown({ type: 'down', pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1,
+      position: { x: p.panelX + p.padding + (p.panelW - p.padding * 2) / 4 * 1.5, y: p.panelY + p.panelH - p.footerHeight / 2 } })
+    expect(onClear).toHaveBeenCalledOnce()
+    expect(oldClose).toHaveBeenCalledOnce()
+    expect(newClose).not.toHaveBeenCalled()
+    expect(popup.visible).toBe(true)
+    expect(popup.debugState().selected).toEqual(next)
+    popup.dispose()
+  })
 })

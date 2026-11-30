@@ -30,7 +30,19 @@ export class ClipboardController {
   private _writer?: ClipboardTextWriter
   private _disposed = false
 
-  constructor(private readonly port?: ClipboardTextPort) {}
+  private readonly _ports: { port: ClipboardTextPort }[] = []
+  constructor(private readonly defaultPort?: ClipboardTextPort) {}
+
+  private get port(): ClipboardTextPort | undefined { return this._ports.at(-1)?.port ?? this.defaultPort }
+
+  bindPort(port: ClipboardTextPort): () => void {
+    const binding = { port }
+    this._ports.push(binding)
+    return () => {
+      const index = this._ports.indexOf(binding)
+      if (index >= 0) this._ports.splice(index, 1)
+    }
+  }
 
   setWriter(writer?: ClipboardTextWriter): void {
     this._writer = writer
@@ -72,6 +84,7 @@ export class ClipboardController {
 
   dispose(): void {
     this._disposed = true
+    this._ports.length = 0
     this._writer = undefined
   }
 }

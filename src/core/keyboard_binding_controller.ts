@@ -1,4 +1,3 @@
-import { DisposableBag } from './disposable'
 import { FocusManager } from './focus_manager'
 import type { RenderObject } from './render_object'
 
@@ -29,12 +28,12 @@ export class KeyboardBindingController {
     KeyboardBindingController._instance?.dispose()
   }
 
-  private readonly _disposables = new DisposableBag()
+  private readonly _unroute: () => void
   private readonly _bindings: KeyboardBinding[] = []
   private _nextOrder = 0
 
   private constructor() {
-    this._disposables.listen(window, 'keydown', event => this._handleKeyDown(event), { capture: true })
+    this._unroute = FocusManager.instance.bindKeyboardShortcuts((event, root) => this.handleKeyDown(event, root))
   }
 
   addBinding(handler: KeyboardBindingHandler, priority = 0, options?: KeyboardBindingOptions): () => void {
@@ -56,25 +55,29 @@ export class KeyboardBindingController {
 
   dispose(): void {
     this._bindings.length = 0
-    this._disposables.dispose()
+    this._unroute()
     KeyboardBindingController._instance = null
   }
 
-  private _handleKeyDown(event: KeyboardEvent): void {
+  handleKeyDown(event: KeyboardEvent, root?: RenderObject): boolean {
+    if (event.isComposing || event.keyCode === 229) return false
     const bindings = [...this._bindings].sort((a, b) => {
       if (a.priority !== b.priority) return b.priority - a.priority
       return b.order - a.order
     })
 
     for (const binding of bindings) {
-      if (!FocusManager.instance.allowsKeyboardBindingSource(binding.options?.source?.())) continue
+      const source = binding.options?.source?.()
+      if (source && !FocusManager.instance.isInActiveWindow(source,root)) continue
+      if (!FocusManager.instance.allowsKeyboardBindingSource(source)) continue
       const consumed = binding.handler(event)
       if (consumed || event.defaultPrevented) {
         // A consumed shortcut must not reach another capture listener on window.
         // It may have just opened a modal which would otherwise receive the same Enter.
         event.stopImmediatePropagation()
-        return
+        return true
       }
     }
+    return false
   }
 }

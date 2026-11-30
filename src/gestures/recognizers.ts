@@ -437,12 +437,12 @@ export class EventDispatcher {
     this.rootGeneration++
   }
 
-  private _clearHoveredTargets(pointer: PointerIdentitySource, pos: Offset): void {
+  private _clearHoveredTargets(pointer: PointerIdentitySource, pos: Offset, retainSession = false): void {
     let firstError: unknown
     try {
       this.sessions.clearHover(pointer, pos, (target, event) => {
         this.pointerDispatcher.dispatchHover(target, event, 'pointerleave')
-      })
+      }, retainSession)
     } catch (error) {
       firstError = error
     }
@@ -907,11 +907,16 @@ export class EventDispatcher {
         return
       }
 
-      const route = this.routeArbiter.routePointerMove(pe, session)
+      const route = this.routeArbiter.routePointerMove(pe, session, session.hoverEntries.length ? () => {
+        // Retire the main hover before the popup can show its own tooltip.
+        if (!isMoveFrameCurrent()) return false
+        if (session.hoverEntries.length > 0) this._clearHoveredTargets(pe, pe.position, true)
+        return isMoveFrameCurrent()
+      } : undefined)
       if (!isMoveFrameCurrent()) return
       if (route.consumed) {
         if (session?.routeScope) this.sessions.setRoute(pe, route.scope, route.target)
-        this._clearHoveredTargets(pe, pe.position)
+        if (route.scope !== 'popup' || session.hoverEntries.length > 0) this._clearHoveredTargets(pe, pe.position)
         return
       }
 

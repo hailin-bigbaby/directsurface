@@ -386,13 +386,14 @@ describe('GridCellPopupEditors', () => {
     })
 
     const popup = controller.dropTreePopup
-    const tree = popup.focusRoots()[0] as any
+    const tree = (popup as any)._tree
     expect(InputComposer.instance.hasSession).toBe(true)
-    expect(popup.focusRoots()).toHaveLength(1)
-    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp']) {
+    expect(popup.focusRoots()).toHaveLength(0)
+    // The first arrow establishes navigation while the search field keeps focus.
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp']) {
       pressSearchKey(key)
     }
-    expect(FocusManager.instance.current).toBe(tree)
+    expect(FocusManager.instance.current).not.toBe(tree)
     expect(tree.debugState().focusedIndex).toBe(1)
     pressSearchKey('Enter')
     expect(commitVisibleValue).toHaveBeenCalledWith(0, 'department', 'cardiology')

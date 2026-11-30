@@ -1,3 +1,4 @@
+export type { PreferenceStore } from './runtime/preference_store'
 export type { PointerEventType, PointerEventListenerOptions, PointerEventListener, RoutedPointerEvent } from './gestures/pointer_event_listeners'
 export type { KeyboardEventType, KeyboardEventListenerOptions, KeyboardEventListener, RoutedKeyboardEvent } from './core/keyboard_event'
 export { Application, AppHost, type ApplicationRunOptions } from './app/application'

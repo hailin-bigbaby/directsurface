@@ -115,6 +115,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
   private _onTab?: (direction: 1 | -1) => void
   private _onClose?: () => void
   private _clearable = false
+  private _session = 0
 
   private get _viewYear(): number { return this._calendar.viewYear }
   private set _viewYear(value: number) { this._calendar.viewYear = value }
@@ -141,6 +142,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
   private _ownerInput = false
   private _candidateActivated = false
   private _confirmOnEnter = true
+  private _confirmOnDateClick = false
   protected override get popupContext(): PopupContext { return this.hostSurface?.context() ?? super.popupContext }
   protected override requestPopupPaint(fallback?: () => void): void { if (this.hostSurface) this.hostSurface.repaint(); else super.requestPopupPaint(fallback) }
   constructor(private readonly hostSurface?: { context: () => PopupContext; repaint: () => void }) {
@@ -265,6 +267,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     datePrecision?: 'year' | 'month' | 'day'
     ownerInput?: boolean
     confirmOnEnter?: boolean
+    confirmOnDateClick?: boolean
     selectedTime?: CalendarTime | null
     showTime?: boolean
     timePrecision?: CalendarTimePrecision
@@ -275,6 +278,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     onClose: () => void
   }): void {
     if (this.popupOpen) this.close()
+    ++this._session
     const previousFocus = FocusManager.instance.current
     this._anchor = opts.anchor
     this._onSelect = opts.onSelect
@@ -287,6 +291,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
 
     this._ownerInput = opts.ownerInput ?? false; this._candidateActivated = false
     this._confirmOnEnter = opts.confirmOnEnter ?? true
+    this._confirmOnDateClick = opts.confirmOnDateClick ?? false
     this._calendar.selectionPrecision = opts.datePrecision ?? 'day'
     const sel = opts.selected
     const t = today()
@@ -336,7 +341,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     const footer = this._footerBtnAt(point, layout)
     if (footer === 'today') { this._selectDate(today()); this._finishCalendarSelection(); return }
     if (footer === 'clear') { this._clearAndClose(); return }
-    if (footer === 'ok') { this._confirmAndClose(); return }
+    if (footer === 'ok') { this._confirmAndClose(undefined, true); return }
     if (footer === 'cancel') { this.close(); return }
     const segment = this._segmentAt(point, layout)
     if (segment) {
@@ -360,6 +365,10 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     this._segmentInputBuffer = ''
     this._segmentInputFresh = true
     this._hoveredSegment = null
+    if (this._confirmOnDateClick && !this._showTime) {
+      this._confirmAndClose()
+      return
+    }
     this.requestPopupPaint()
   }
 
@@ -413,21 +422,38 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     this._calendar.syncSelected(d)
   }
 
-  private _confirmAndClose(tabDirection?: 1 | -1): boolean {
+  private _confirmAndClose(tabDirection?: 1 | -1, useDisplayedDate = false): boolean {
+    if (!this.popupOpen) return false
+    const session = this._session
+    const onSelect = this._onSelect
+    const onTab = this._onTab
     this._commitActiveSegment()
+    if (!this.popupOpen || this._session !== session) return false
+    if (useDisplayedDate && !this._selected) {
+      // Opening only positions the calendar; clicking OK explicitly accepts its displayed date.
+      const base = this._selectionBase()
+      const precision = this._calendar.selectionPrecision
+      this._calendar.syncSelected({
+        year: base.year,
+        month: precision === 'year' ? 1 : base.month,
+        day: precision === 'day' ? base.day : 1,
+      }, { alignView: false })
+    }
     let accepted: boolean | void = true
     runCleanupSteps([
       () => {
+        if (!this.popupOpen || this._session !== session) return
         if (!this._selected) return
-        if (this._showTime) accepted = this._onSelect?.(this._selected, { ...this._selectedTime })
-        else accepted = this._onSelect?.(this._selected)
+        if (this._showTime) accepted = onSelect?.(this._selected, { ...this._selectedTime })
+        else accepted = onSelect?.(this._selected)
       },
       () => {
+        // A callback may close, dispose, or reopen this popup. Only finish its original session.
+        if (!this.popupOpen || this._session !== session) return
         if (accepted === false) this.requestPopupPaint()
         else {
-          const onTab = this._onTab
           this.close()
-          if (tabDirection && onTab) onTab(tabDirection)
+          if (this._session === session + 1 && !this.popupOpen && tabDirection && onTab) onTab(tabDirection)
         }
       },
     ])
@@ -435,11 +461,12 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
   }
 
   private _clearAndClose(): boolean {
+    const session = this._session
     if (!this._clearable || this._onClear?.() === false) {
-      this.requestPopupPaint()
+      if (this.popupOpen && this._session === session) this.requestPopupPaint()
       return false
     }
-    this.close()
+    if (this.popupOpen && this._session === session) this.close()
     return true
   }
 
@@ -738,6 +765,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
   // ---- 绘制 ----
 
   protected override onPopupClose(): void {
+    ++this._session
     super.onPopupClose()
     this._onClose?.()
   }
@@ -1347,6 +1375,7 @@ export class RenderDatePicker extends RenderBox implements
       selectedTime: { hour: this._hour, minute: this._minute, second: this._second },
       showTime: this._showTime,
       timePrecision: this._timePrecision,
+      confirmOnDateClick: true,
       onSelect: (d, time) => {
         const previousValue = this._value
         this._year = d.year; this._month = d.month; this._day = d.day

@@ -87,7 +87,7 @@ The visible performance panel repaints the union of its previous and current bou
 
 ## 输入会话与窗口边界
 
-`InputComposer` 的 `onSessionEnd` 在会话失去所有权后通知调用方；`ownsSession(token)` 可检查令牌是否仍有效。原生输入消费者可使用 `onBeforeInput`、`onNativeInput` 和 `onNativeCompositionEnd`；原生回调与对应的简化回调不会重复触发。`isolateNativeEvents` 会在释放时更换原生输入载体，隔离排队中的旧事件。只读输入仍在聚焦之前设置只读状态。
+`InputComposer` 的 `onSessionEnd` 在会话失去所有权后通知调用方；`ownsSession(token)` 可检查令牌是否仍有效。原生输入消费者可使用 `onBeforeInput`、`onNativeInput` 和 `onNativeCompositionEnd`；原生回调与对应的简化回调不会重复触发。`isolateNativeEvents` 会在释放时更换原生输入载体，隔离排队中的旧事件。只读输入仍在聚焦之前设置只读状态。 `InputComposer.activeComposing` 可在不创建输入载体的情况下查询当前组字状态；`InputSession.onCompositionInput(event)` 可选择接收组字期间载体的 `input` 事件，用于预览。未配置时保持原有行为；这些事件不会同时触发普通 `onInput` / `onNativeInput`，预览也不代表提交。
 
 按内容高度布局的窗口在居中之前完成测量；宿主缩小时会修正越出可见范围的模态窗口位置。事件监听的传播边界和清理规则见 [Event routing](event-routing.md)。
 
@@ -108,3 +108,41 @@ Import `applicationFiles` and the `ApplicationFilePort`, `SaveFileOptions`, and 
 ## Window close-button guard
 
 `RenderWindowOptions.canCloseFromButton?: () => boolean` can reject a close-button request by returning `false`. The guard applies only to `close('button')`; explicit API closes retain their existing behavior. This is useful for prompting before leaving an unfinished edit.
+
+## Clipboard port bindings
+
+`ClipboardController.bindPort(port)` temporarily selects a text clipboard port and returns an idempotent cancellation function. The newest live binding takes precedence; removing an older binding does not remove a newer binding, even when both use the same port object. Removing the final binding restores the constructor port or browser clipboard fallback. `setWriter()` remains an explicit write override. Dispose the controller to clear bindings and reject late results. This generic port does not provide operating-system clipboard access beyond the browser implementation.
+
+## Owned windows and deferred close
+
+`RenderWindow.isOwnedBy(owner)` checks the transitive ownership chain; a window does not own itself. Assigning a different `title` requests repaint automatically.
+
+For main and owned windows managed by `RuntimeHost`, returning exactly `false` synchronously from `onClose` defers the default close/disposal. Existing callbacks returning `undefined` retain default closing behavior. An asynchronous confirmation should return `false` immediately, then call `close()` again after updating the confirmation state, or explicitly dispose the window when appropriate. Returning a Promise does not defer close. This does not change `showModalWindow()` result handling via `closeWithResult()`.
+
+While a modal window is active, `uiServices.showWindow(auxiliary, { source: modal })` can open an auxiliary browser window owned by that modal. The auxiliary window participates in the same modal focus boundary; unrelated windows remain blocked. Closing it restores focus to its invoking modal/auxiliary owner. For nested `showModalWindow()` calls, pass the invoking window or one of its children as `source` to restore the intended owner after the inner modal closes.
+
+Custom `AppModalWindowHost` implementations receive `setModalWindows(windows, sourceWindow?, focusWindow?)`: `sourceWindow` identifies the originating window of the outermost modal workflow, and `focusWindow` optionally selects an auxiliary window within the current modal ownership branch. Implementations accepting only the original window list remain compatible. The browser `RuntimeHost` uses the same optional focus target.
+
+## Browser image selection and replacement
+
+`RenderUpload` uses the browser file picker by default; its existing `filePicker` option can supply a per-component implementation. Temporary file inputs are removed when selection completes, is cancelled, or the picker request is aborted.
+
+`RenderImagePreview` cancels its previous image subscription when the source changes or the preview is disposed. A late result cannot replace the current image. Encoded image data is decoded using temporary Blob URLs, which are revoked on completion or cancellation. Borrowed external image sources remain owned by their caller; releasing one preview does not close the shared external source.
+
+When an application converts a selected `File` asynchronously before assigning `preview.source`, it should also check that its selected file and page are still current. The preview guards its own loading session, not asynchronous work started by application callbacks.
+
+## Application preferences
+
+`PreferenceStore` is a type exported from the package root. It describes asynchronous string-key/string-value storage; a missing key returns `null`. The interface provides no storage implementation or global binding. Applications choose their keys and supply an implementation, for example browser `localStorage`:
+
+```ts
+import type { PreferenceStore } from 'directsurface'
+
+const preferences: PreferenceStore = {
+  async get(key) { return localStorage.getItem(key) },
+  async set(key, value) { localStorage.setItem(key, value) },
+  async remove(key) { localStorage.removeItem(key) },
+}
+```
+
+Storage access failures reject the returned Promise. Application code owns serialization, user/account key namespaces, and restoration of layout or other preferences.

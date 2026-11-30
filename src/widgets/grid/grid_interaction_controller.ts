@@ -35,6 +35,7 @@ export interface GridInteractionControllerOptions<T extends Record<string, any>>
 export class GridInteractionController<T extends Record<string, any> = any> {
   rowMerges?: GridRowMergeModel<T>
   private _rowSelectionRevision = 0
+  private _pasteGeneration = 0
   private _selectionPrefixRevision = -1
   private _selectionPrefixItems: ReturnType<GridDataModel<T>['visibleItems']> | null = null
   private _selectionPrefix: number[] = []
@@ -886,38 +887,45 @@ export class GridInteractionController<T extends Record<string, any> = any> {
     return this.copySelection()
   }
 
+  cancelPendingPaste(): void {
+    this._pasteGeneration++
+  }
+
   pasteFromClipboard(): void {
     if (!this._editable()) return
-    if (this._selectionMode !== 'row') return
+    if (this._selectionMode !== 'row' || !this.selectedRows.size) return
+    const generation = this._pasteGeneration
+    const visibleRows = this._dataModel.visibleRows()
+    const selection = [...this.selectedRows].sort((a, b) => a - b).map(visibleIndex => {
+      const row = visibleRows[visibleIndex]
+      if (!row) return null
+      const rowId = this._dataModel.rowIdForRow(row)
+      if (rowId === null && this._dataModel.uniqueSourceIndexForRow(row) < 0) return null
+      return { row, visibleIndex, rowId, sourceIndex: this._dataModel.visibleRowIndex(visibleIndex) }
+    })
     ClipboardController.instance.readText().then(text => {
-      if (!text) return
-      const lines = text.split('\n')
+      if (!text || generation !== this._pasteGeneration || !this._editable() || this._selectionMode !== 'row') return
+      const lines = text.split(/\r?\n/)
       if (lines.length < 2) return
       const headerKeys = lines[0]!.split('\t')
       const dataLines = lines.slice(1)
       const columns = this._getColumns()
       const keyToColumn = new Map(columns.map((column, columnIndex) => [column.title, { column, columnIndex }]))
-      const visibleRows = this._dataModel.visibleRows()
-      const selectedIndices = [...this.selectedRows].sort((a, b) => a - b)
-      if (selectedIndices.length === 0) return
-      const referenceCounts = new Map<T, number>()
-      for (const sourceRow of this._dataModel.rows) {
-        referenceCounts.set(sourceRow, (referenceCounts.get(sourceRow) ?? 0) + 1)
-      }
-
-      const targets = selectedIndices.slice(0, dataLines.length).map((visibleIndex, rowOffset) => {
-        const row = visibleRows[visibleIndex]
-        if (!row) return null
+      const visibleBySource = visibleRows === this._dataModel.visibleRows() ? null :
+        new Map(this._dataModel.visibleRowIndices().map((source, visible) => [source, visible]))
+      const targets = selection.slice(0, dataLines.length).map((target, rowOffset) => {
+        if (!target) return null
+        const visibleIndex = visibleBySource
+          ? visibleBySource.get(this.sourceIndexForPasteTarget(target.row, target.rowId, target.sourceIndex))
+          : target.visibleIndex
+        if (visibleIndex === undefined) return null
         const values = dataLines[rowOffset]!.split('\t')
         return {
-          row,
-          rowId: this._dataModel.rowIdForRow(row),
-          sourceIndex: this._dataModel.visibleRowIndex(visibleIndex),
-          uniqueReference: referenceCounts.get(row) === 1,
+          ...target,
           cells: headerKeys.slice(0, values.length).map((header, columnOffset) => {
-            const target = keyToColumn.get(header)
-            return target && this._structureEditing.canEditCell(visibleIndex, target.columnIndex)
-              ? { key: target.column.key, rawValue: values[columnOffset]! }
+            const match = keyToColumn.get(header)
+            return match && this._structureEditing.canEditCell(visibleIndex, match.columnIndex)
+              ? { key: match.column.key, rawValue: values[columnOffset]! }
               : null
           }).filter((cell): cell is { key: string; rawValue: string } => cell !== null),
         }
@@ -927,9 +935,15 @@ export class GridInteractionController<T extends Record<string, any> = any> {
       const validationRevision = this._structureEditing.validationRevision
       for (const target of targets) {
         if (!target) continue
+        const commitOptions = {
+          onRowIdChanged(row: T, id: GridRowId | null) {
+            target.row = row
+            target.rowId = id
+          },
+        }
         for (const cell of target.cells) {
-          const sourceIndex = this.sourceIndexForPasteTarget(target.row, target.rowId,
-            target.sourceIndex, target.uniqueReference)
+          if (generation !== this._pasteGeneration) return
+          const sourceIndex = this.sourceIndexForPasteTarget(target.row, target.rowId, target.sourceIndex)
           if (sourceIndex < 0) break
           const columnIndex = this._getColumns().findIndex(column => column.key === cell.key)
           const column = this._getColumns()[columnIndex]
@@ -941,6 +955,7 @@ export class GridInteractionController<T extends Record<string, any> = any> {
             columnIndex,
             nextValue,
             this._dataModel.rows[sourceIndex]?.[column.key],
+            commitOptions,
           )) continue
           changed = true
         }
@@ -952,16 +967,13 @@ export class GridInteractionController<T extends Record<string, any> = any> {
   }
 
   private sourceIndexForPasteTarget(row: T, rowId: GridRowId | null,
-    originalIndex: number, uniqueReference: boolean): number {
-    const rows = this._dataModel.rows
-    if (uniqueReference && rows[originalIndex] === row) return originalIndex
-    const byReference = rows.indexOf(row)
-    if (byReference >= 0 && uniqueReference) return byReference
+    originalIndex: number): number {
     if (rowId !== null) {
-      const byId = this._dataModel.sourceRowIndexForRowId(rowId)
-      if (byId >= 0 && rows[byId]) return byId
+      if (this._dataModel.rowIdForSourceIndex(originalIndex) === rowId) return originalIndex
+      const index = this._dataModel.sourceRowIndexForRowId(rowId)
+      return this._dataModel.rowIdForSourceIndex(index) === rowId ? index : -1
     }
-    return -1
+    return this._dataModel.uniqueSourceIndexForRow(row)
   }
 
   deleteSelectedRows(): void {

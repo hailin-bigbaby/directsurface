@@ -329,3 +329,7 @@ await overlay.confirm({
 ```
 
 未指定时显示 `info` 图标，显式传入 `intent: null` 可隐藏；`intent` 只表达信息语义，不隐式改变按钮颜色、返回值或确认行为。破坏性操作的按钮仍通过 `danger` 配置。图标出现后会为标题预留空间，窄屏下标题仍限制在可用区域内。
+
+## Auxiliary windows inside a modal workflow
+
+For a custom modal `RenderWindow`, open a helper with `uiServices.showWindow(helper, { source: modalWindow })`. The helper remains inside the modal ownership and focus boundary, can receive pointer and keyboard input, and restores focus to its owner when closed. Unrelated background windows remain blocked. Pass `source` explicitly for nested modal dialogs as well. See [owned window lifecycle](../../lifecycle.md#owned-windows-and-deferred-close).

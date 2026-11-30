@@ -460,6 +460,7 @@ export class PointerDispatchSessions {
     pointer: PointerIdentitySource,
     position: Offset,
     dispatchLeave: (target: HitTestTarget, event: PointerEvent) => void,
+    retainSession = false,
   ): void {
     const identity = resolvePointerIdentity(pointer)
     const session = this.get(identity)
@@ -493,7 +494,7 @@ export class PointerDispatchSessions {
         }
       }
     } finally {
-      if (isTransitionCurrent()) {
+      if (!retainSession && isTransitionCurrent()) {
         this._deleteIfIdle(identity, session)
       }
     }

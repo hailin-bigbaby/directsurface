@@ -61,7 +61,7 @@ export class PointerRouteArbiter {
     return decision
   }
 
-  routePointerMove(event: PointerEvent, session?: PointerDispatchSession): PointerRouteDecision {
+  routePointerMove(event: PointerEvent, session?: PointerDispatchSession, beforePopupHover?: () => boolean): PointerRouteDecision {
     if (session?.routeScope === 'interceptor' && session.routeTarget) {
       PopupManager.instance.observePointer(event)
       const interceptor = session.routeTarget as PointerRouteInterceptor
@@ -73,7 +73,7 @@ export class PointerRouteArbiter {
       return { scope: 'main', consumed: false }
     }
 
-    const popupConsumed = PopupManager.instance.handlePointerMove(event)
+    const popupConsumed = PopupManager.instance.handlePointerMove(event, beforePopupHover)
     if (popupConsumed) return { scope: 'popup', consumed: true }
 
     const interceptor = this._topmostInterceptorAt(event.position)

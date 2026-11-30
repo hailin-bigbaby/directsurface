@@ -370,6 +370,7 @@ export class TextInputController {
       code: event.code,
       keyCode: event.keyCode,
       which: event.keyCode,
+      timeStamp: event.timeStamp ?? performance.now(),
       location: event.location,
       repeat: event.repeat,
       isComposing: event.composing,

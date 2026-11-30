@@ -108,6 +108,9 @@ export class RenderTextArea extends RenderBox implements
     },
   })
   private _cursor: CursorPos = { line: 0, col: 0 }
+  private _composerFirstLine = 0
+  private _composerLastLine = 0
+  private _compositionRange: { start: CursorPos; end: CursorPos } | null = null
   private _selection = new SelectionController({ anchor: 0, focus: 0 })
   private _scrollY = 0
   private _dragging = false
@@ -206,24 +209,15 @@ export class RenderTextArea extends RenderBox implements
   set readonly(readonly: boolean) {
     if (this._readonly === readonly) return
     this._readonly = readonly
+    if (this._focused) this._textInput.setComposerReadOnly(readonly)
     if (readonly && this._focused) {
-      const currentLine = this._lines[this._cursor.line] ?? ''
-      const col = Math.min(this._cursor.col, currentLine.length)
       this._dragging = false
       this._scrollbarController.reset()
       this._pendingGesture.resolveTerminal(
         'rejected',
         () => { this._dragStartPosition = undefined },
         () => this._textInput.clearComposition(),
-        () => {
-          if (this._textInput.hasSession) {
-            this._textInput.setComposerLineMode(currentLine, col)
-            this._textInput.setSelection(col, col, {
-              cursorPos: col,
-              syncComposer: true,
-            })
-          }
-        },
+        () => this._restoreReadOnlyLine(),
       )
     }
     this.markNeedsPaint()
@@ -454,9 +448,11 @@ export class RenderTextArea extends RenderBox implements
     this._vlines = []
     this._lineStartFlat = []
     let flat = 0
+    const previewRange = this._textInput.composing && this._textInput.compositionText ? this._compositionRange : null
     for (let i = 0; i < this._lines.length; i++) {
       this._lineStartFlat[i] = flat
       flat += (this._lines[i]?.length ?? 0) + 1
+      if (previewRange && i >= previewRange.start.line && i <= previewRange.end.line && i !== this._cursor.line) continue
       const layoutText = this._lineTextForLayout(i)
       let segs: VLine[] | null | undefined
       if (this._isCompositionLine(i)) {
@@ -568,8 +564,26 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private _syncToComposer(): void {
-    const line = this._lines[this._cursor.line] ?? ''
-    this._textInput.setComposerLineMode(line, this._cursor.col)
+    // Keep ordinary editing line-sized. A cross-line selection must also be
+    // available to the platform's copy, cut and text-replacement operations.
+    const range = this._selRange()
+    this._composerFirstLine = range?.start.line ?? this._cursor.line
+    this._composerLastLine = range?.end.line ?? this._cursor.line
+    const text = this._composerFirstLine === this._composerLastLine ? this._lines[this._composerFirstLine] ?? '' :
+      this._lines.slice(this._composerFirstLine, this._composerLastLine + 1).join('\n')
+    if (!range) {
+      this._textInput.setComposerLineMode(text, this._cursor.col)
+      return
+    }
+    const start = range.start.col, end = start + this._selection.end - this._selection.start
+    const cursor = this._cursor.line === range.start.line && this._cursor.col === start ? start : end
+    this._textInput.setComposerLineMode(text, cursor)
+    this._textInput.setSelection(start, end, {cursorPos:cursor, syncComposer:true})
+  }
+
+  private _restoreReadOnlyLine(): void {
+    if (!this._textInput.hasSession) return
+    this._syncToComposer()
   }
 
   private _isCompositionLine(line: number): boolean {
@@ -584,13 +598,14 @@ export class RenderTextArea extends RenderBox implements
   private _lineTextForLayout(line: number): string {
     const value = this._lines[line] ?? ''
     if (!this._isCompositionLine(line)) return value
-    const col = Math.max(0, Math.min(value.length, this._cursor.col))
-    return value.slice(0, col) + this._textInput.compositionText + value.slice(col)
+    const start = this._compositionRange?.start ?? this._cursor
+    const end = this._compositionRange?.end ?? this._cursor
+    return this._lines[start.line]!.slice(0,start.col) + this._textInput.compositionText + this._lines[end.line]!.slice(end.col)
   }
 
   private _visualCursorCol(cursor: CursorPos): number {
     if (!this._isCompositionLine(cursor.line)) return cursor.col
-    return cursor.col + this._textInput.compositionText.length
+    return (this._compositionRange?.start.col ?? cursor.col) + this._textInput.compositionText.length
   }
 
   private _updateTextareaPos(): void {
@@ -651,19 +666,9 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private _syncSelectionFromLineInput(): void {
-    const lineBase = this._lineStartFlat[this._cursor.line] ?? this._flatOffset({ line: this._cursor.line, col: 0 })
+    const lineBase = this._flatOffset({line:this._composerFirstLine,col:0})
     this._selection.setNormalizedRange(lineBase + this._textInput.selStart, lineBase + this._textInput.selEnd)
-  }
-
-  private _prepareSelectionReplacement(): boolean {
-    if (!this._selection.hasRange) return false
-    this._deleteSelectedRange({ notifyChange: false })
-    return true
-  }
-
-  private _isPrintableInputKey(e: KeyboardEvent): boolean {
-    if (e.ctrlKey || e.metaKey || e.altKey) return false
-    return e.key.length === 1
+    this._cursor = this._posFromFlat(lineBase + this._textInput.cursorPos)
   }
 
   private _posFromFlat(flat: number): CursorPos {
@@ -714,7 +719,7 @@ export class RenderTextArea extends RenderBox implements
     const textX = x + px
     const baseY = y + px - this._scrollY
     const vlines = this._getVLines()
-    const sel = this._selRange()
+    const sel = this._textInput.composing && this._textInput.compositionText ? null : this._selRange()
     const selSFlat = sel ? this._flatOffset(sel.start) : 0
     const selEFlat = sel ? this._flatOffset(sel.end) : 0
 
@@ -745,7 +750,7 @@ export class RenderTextArea extends RenderBox implements
       }
 
       // 文字 + IME 组字
-      const compositionStart = this._isCompositionLine(logicLine) ? this._cursor.col : -1
+      const compositionStart = this._isCompositionLine(logicLine) ? this._compositionRange?.start.col ?? this._cursor.col : -1
       const compositionEnd = compositionStart >= 0 ? compositionStart + this._textInput.compositionText.length : -1
       if (compositionStart >= 0 && startCol < compositionEnd && startCol + text.length > compositionStart) {
         const localStart = Math.max(0, compositionStart - startCol)
@@ -875,35 +880,43 @@ export class RenderTextArea extends RenderBox implements
     const currentLine = this._lines[this._cursor.line] ?? ''
     this._editSession.start({
       initialValue: currentLine,
+      readOnly: this.readonly,
       syncComposerOnStart: true,
       refreshOnStart: true,
       onInput: (lineValue, session) => {
         if (this._textInput.composing) return
-        if (this.readonly) return
+        if (this.readonly) { this._restoreReadOnlyLine(); return }
         const previousValue = this.value
         this._applyLineValue(lineValue)
         if (this.value !== previousValue) this._publishUserValueChange(previousValue, 'input')
         session.refresh({ syncComposer: true })
       },
-      onCompositionStart: session => {
+      onCompositionStart: () => {
         if (this.readonly) return
-        if (this._prepareSelectionReplacement()) {
-          session.refresh({ syncComposer: true, resetBlink: true })
-        }
+        this._compositionRange = this._selRange()
       },
       onCompositionUpdate: (_compositionText, session) => {
         if (this.readonly) return
         this._invalidateLine(this._cursor.line)
         session.refresh()
       },
-      onCompositionEnd: (lineValue, session) => {
-        if (this.readonly) return
+      onCompositionCancel: session => {
+        this._compositionRange = null
+        session.refresh({ syncComposer:true, resetBlink:true })
+      },
+      onCompositionEnd: (lineValue, session, committedText) => {
+        this._compositionRange = null
+        if (this.readonly || committedText === '') {
+          session.refresh({syncComposer:true, resetBlink:true})
+          return
+        }
         const previousValue = this.value
         this._applyLineValue(lineValue)
         if (this.value !== previousValue) this._publishUserValueChange(previousValue, 'composition')
         session.refresh({ syncComposer: true })
       },
       onKeyDown: (e, session) => {
+        if (e.isComposing || this._textInput.composing || e.keyCode === 229) return
         if (e.key === 'Escape') { e.preventDefault(); this._blur(); return }
         if ((e.key === 'Backspace' || e.key === 'Delete') && this._selection.hasRange) {
           e.preventDefault()
@@ -917,58 +930,31 @@ export class RenderTextArea extends RenderBox implements
           }
           return
         }
-        if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+        const shortcut = (e.ctrlKey || e.metaKey) && !e.altKey ? e.key.toLowerCase() : ''
+        if (shortcut === 'a') {
           e.preventDefault()
           const lastLine = this._lines.length - 1
           this._cursor = { line: lastLine, col: this._lines[lastLine]?.length ?? 0 }
           this._selection.setNormalizedRange(0, this.value.length)
-          session.defer(() => {}, { syncComposer: true })
+          session.refresh({ syncComposer: true })
           return
         }
-        if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'x' || e.key === 'z')) {
-          session.defer(() => {
-            if (!this.readonly) {
-              const previousValue = this.value
-              const lineVal = this._textInput.composerValue
-              this._lines[this._cursor.line] = lineVal
-              this._invalidateLine(this._cursor.line)
-              this._textInput.syncSelectionFromComposer({ ignoreComposing: true })
-              this._cursor = { line: this._cursor.line, col: this._textInput.cursorPos }
-              this._syncSelectionFromLineInput()
-              this._publishUserValueChange(previousValue, 'keyboard')
-            }
-          })
-          return
-        }
-        if (this._isPrintableInputKey(e) && this._prepareSelectionReplacement()) {
-          session.refresh({ syncComposer: true, resetBlink: true })
-          return
-        }
+        if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) return
         session.defer(() => {
-          if (this.readonly) return
           if (this._textInput.composing) return
-          const lineVal = this._textInput.composerValue
-          this._lines[this._cursor.line] = lineVal
-          this._invalidateLine(this._cursor.line)
           this._textInput.syncSelectionFromComposer({ ignoreComposing: true })
-          this._cursor = { line: this._cursor.line, col: this._textInput.cursorPos }
           this._syncSelectionFromLineInput()
         })
       },
       onPaste: (event, session) => {
+        event.preventDefault()
         if (this.readonly) return
         const text = this._clipboardText(event)
-        if (text.length > 0) {
-          event.preventDefault()
-          const previousValue = this.value
-          this._insertTextAtSelection(text)
-          if (this.value !== previousValue) this._publishUserValueChange(previousValue, 'paste')
-          session.refresh({ syncComposer: true, resetBlink: true })
-          return
-        }
-        if (this._prepareSelectionReplacement()) {
-          session.refresh({ syncComposer: true, resetBlink: true })
-        }
+        if (!text) return
+        const previousValue = this.value
+        this._insertTextAtSelection(text)
+        if (this.value !== previousValue) this._publishUserValueChange(previousValue, 'paste')
+        session.refresh({ syncComposer: true, resetBlink: true })
       },
     })
     this.markNeedsPaint()
@@ -977,11 +963,11 @@ export class RenderTextArea extends RenderBox implements
 
   private _applyLineValue(lineValue: string): void {
     const previousValue = this.value
-    const line = this._cursor.line
+    const line = this._composerFirstLine
     const lineBase = this._flatOffset({ line, col: 0 })
     this._textInput.syncSelectionFromComposer({ ignoreComposing: true })
     const next = [...this._lines]
-    next.splice(line, 1, lineValue)
+    next.splice(line, this._composerLastLine - line + 1, lineValue)
     const result = limitTextEdit(previousValue, next.join('\n'),
       lineBase + this._textInput.selStart, lineBase + this._textInput.selEnd, this.maxLength)
     this.value = result.value
@@ -1139,10 +1125,6 @@ export class RenderTextArea extends RenderBox implements
     const lineStart = this._flatOffset({ line: hit.line, col: 0 })
     this._selection.setNormalizedRange(lineStart + range.start, lineStart + range.end)
     this._syncToComposer()
-    this._textInput.setSelection(range.start, range.end, {
-      cursorPos: range.end,
-      syncComposer: true,
-    })
     this._editSession.refresh({
       scrollToCursor: false,
       updateComposerPosition: true,

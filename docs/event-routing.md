@@ -180,7 +180,7 @@ window.removeKeyboardEventListener('keydown', onWindowKey)
 
 新注册的捕获、目标和冒泡监听先执行，然后才运行已有 `onKeyDown`、焦点作用域处理、Tab 导航及窗口未处理按键回调。因此窗口冒泡监听可以观察原先由文本框 `onKeyDown` 消费的按键。调用 `preventDefault()` 后，已有按键处理不会执行。未取消默认行为时，文本编辑、Enter 提交、Escape 和输入法逻辑继续使用原有实现；IME 按键会暴露给新监听器，业务快捷键通常应跳过 `isComposing`。
 
-这不会把已有 `onKeyDown` 方法自动变成祖先冒泡监听，也不会把文本 `onChange` 转为键盘事件。原有全局快捷键注册仍是独立机制；需要窗口隔离的业务快捷键应注册在对应窗口上。
+这不会把已有 `onKeyDown` 方法自动变成祖先冒泡监听，也不会把文本 `onChange` 转为键盘事件。`CommandShortcutController` 使用同一键盘路由：监听器先执行，未取消时再匹配命令快捷键，之后才执行控件默认处理。带 `source` 的命令绑定只在其所属活动窗口执行，并继续遵守模态焦点作用域；业务快捷键应提供对应窗口或窗口内控件作为 `source`。IME 组字按键（`isComposing` 或 keyCode 229）不会触发命令快捷键。
 
 ### 监听器生命周期
 
@@ -214,3 +214,7 @@ window.removeKeyboardEventListener('keydown', onWindowKey)
 - 不要在 pointer move 中做全量数据计算。
 - 不要在事件处理里创建大量临时对象。
 - 组件销毁时必须清理拖拽、弹窗、输入会话和订阅。
+
+## Hover transitions into popups
+
+Moving from main content into a popup clears the main hover path and its tooltip before the popup handles the move. Later moves within the popup keep its tooltip alive. If `pointerleave` changes the popup stack, routing rechecks the target; closing or destroying a target does not resume a stale move. Hiding pressed content still cancels activation when the pointer is released.

@@ -56,7 +56,7 @@ export interface AppDockWindowController {
 }
 
 export interface AppModalWindowHost {
-  setModalWindows(windows: readonly RenderWindow[]): void
+  setModalWindows(windows: readonly RenderWindow[], sourceWindow?: RenderWindow, focusWindow?: RenderWindow): void
   centerWindowInViewport(window: RenderWindow): void
 }
 
@@ -188,6 +188,7 @@ interface WindowBoundsSnapshot {
 
 interface ModalWindowRecord {
   window: RenderWindow
+  sourceWindow?: RenderWindow
   resolve: (value: boolean) => void
   cleanup?: () => void
   previousShowCloseButton: boolean
@@ -1015,7 +1016,7 @@ export class AppOverlayService {
         window.setShowMaximizeButton(record.previousShowMaximizeButton)
       }
       window.setDialogResultHandler(undefined)
-      this._syncModalWindowState()
+      this._syncModalWindowState(record.sourceWindow)
       record.resolve(result)
     }
     const modalOnClose = (): void => {
@@ -1031,8 +1032,11 @@ export class AppOverlayService {
       }
     }
 
+    let source = options.source ?? FocusManager.instance.activeRoot
+    while (source && !(source instanceof RenderWindow)) source = source.parent ?? undefined
     return new Promise(resolve => {
       record = {
+        sourceWindow: source instanceof RenderWindow ? source : undefined,
         window,
         resolve,
         previousShowCloseButton: window.showCloseButton,
@@ -1047,7 +1051,7 @@ export class AppOverlayService {
       try {
         window.setShowCloseButton(true)
         window.setShowMaximizeButton(false)
-        this.showWindow(window, options)
+        this._showWindow(window, options, true)
         this._modalWindowHost?.centerWindowInViewport(window)
         record.cleanup = window.manage(() => settle(false))
         this._modalWindowRecords.push(record)
@@ -1070,10 +1074,31 @@ export class AppOverlayService {
   }
 
   showWindow(window: RenderWindow, options: AppOverlayContextOptions = {}): RenderWindow {
+    return this._showWindow(window, options)
+  }
+
+  private _showWindow(window: RenderWindow, options: AppOverlayContextOptions, openingModal = false): RenderWindow {
     this._assertActive()
-    if (window.disposed) {
-      throw new Error('AppOverlayService cannot show a disposed RenderWindow.')
-    }
+    if (window.disposed) throw new Error('AppOverlayService cannot show a disposed RenderWindow.')
+    const windowHost = this._requireWindowHost()
+    const modal = this.activeModalWindow
+    let source = options.source ?? FocusManager.instance.activeRoot
+    while (source && !(source instanceof RenderWindow)) source = source.parent ?? undefined
+    const invokingOwner = modal && source instanceof RenderWindow &&
+      (source === modal || source.isOwnedBy(modal)) && !this._floatingWindows.has(window) ? source : undefined
+    const auxiliaryOwner = openingModal ? undefined : invokingOwner
+    const owner = invokingOwner ?? (this._floatingWindows.has(window) ? window.ownerWindow : undefined) ?? windowHost
+    this._attachFloatingWindow(window, options, owner)
+    if (auxiliaryOwner) window.manage(() => {
+      const active = this.activeModalWindow
+      if (active && !auxiliaryOwner.disposed && (active === auxiliaryOwner || auxiliaryOwner.isOwnedBy(active)))
+        this._syncModalWindowState(auxiliaryOwner)
+    })
+    if (modal && !openingModal) this._syncModalWindowState(auxiliaryOwner ? window : undefined)
+    return window
+  }
+
+  private _attachFloatingWindow(window: RenderWindow, options: AppOverlayContextOptions, windowHost: RenderWindow): void {
     const wasDocked = this._dockWindows.has(window)
     if (wasDocked) {
       this._dockWindowHost?.undockWindow(window)
@@ -1091,7 +1116,6 @@ export class AppOverlayService {
         disposeOnDispose: overlayContext.disposeOnDispose,
       })
     }
-    const windowHost = this._requireWindowHost()
     if (!this._floatingWindows.has(window)) {
       this._floatingWindows.add(window)
       this._floatingWindowCleanup.set(window, window.manage(() => {
@@ -1100,8 +1124,6 @@ export class AppOverlayService {
       }))
     }
     windowHost.addOwnedWindow(window)
-    if (this._modalWindowRecords.length > 0) this._syncModalWindowState()
-    return window
   }
 
   showDockWindow(window: RenderWindow, options: AppDockWindowOptions = {}): RenderWindow {
@@ -1247,13 +1269,15 @@ export class AppOverlayService {
     return undefined
   }
 
-  private _syncModalWindowHost(): void {
-    this._modalWindowHost?.setModalWindows(this._modalWindowRecords.map(record => record.window))
+  private _syncModalWindowHost(focusWindow?: RenderWindow): void {
+    this._modalWindowHost?.setModalWindows(this._modalWindowRecords.map(record => record.window), this._modalWindowRecords[0]?.sourceWindow, focusWindow)
   }
 
-  private _syncModalWindowState(): void {
-    this._syncModalWindowHost()
+  private _syncModalWindowState(preferred?: RenderWindow): void {
     const topModal = this.activeModalWindow
+    const focusWindow = preferred && !preferred.disposed && topModal &&
+      (preferred === topModal || preferred.isOwnedBy(topModal)) ? preferred : undefined
+    this._syncModalWindowHost(focusWindow)
     if (!topModal) {
       const restore = this._modalFocusRestore
       this._modalFocusRestore = null
@@ -1270,8 +1294,9 @@ export class AppOverlayService {
       this._modalFocusScope = new FocusScope(FocusScopeType.Modal)
       this._modalFocusRestore = FocusManager.instance.pushScope(this._modalFocusScope)
     }
-    FocusManager.instance.refreshScopeFocusRoots(this._modalFocusScope, [topModal])
-    FocusManager.instance.setFocus(topModal)
+    const roots = [topModal, ...[...this._floatingWindows].filter(w => !w.disposed && w.isOwnedBy(topModal))]
+    FocusManager.instance.refreshScopeFocusRoots(this._modalFocusScope, roots)
+    FocusManager.instance.setFocus(focusWindow ?? topModal)
   }
 
   private _resolveOverlayContext(options: AppOverlayContextOptions): ResolvedOverlayContext {

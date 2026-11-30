@@ -29,6 +29,7 @@ export interface TextEditSessionDelegate {
 
 export interface TextEditSessionStartOptions {
   initialValue: string
+  secure?: boolean
   initialSelection?: {
     start: number
     end: number
@@ -42,7 +43,8 @@ export interface TextEditSessionStartOptions {
   onInput?: (value: string, session: TextEditSessionApi) => void
   onCompositionStart?: (session: TextEditSessionApi) => void
   onCompositionUpdate?: (text: string, session: TextEditSessionApi) => void
-  onCompositionEnd?: (value: string, session: TextEditSessionApi) => void
+  onCompositionEnd?: (value: string, session: TextEditSessionApi, committedText?: string) => void
+  onCompositionCancel?: (session: TextEditSessionApi) => void
   onKeyDown?: (event: KeyboardEvent, session: TextEditSessionApi) => void
   onPaste?: (event: ClipboardEvent, session: TextEditSessionApi) => void
 }
@@ -67,11 +69,13 @@ export class TextEditSession {
       onInput: value => opts.onInput?.(value, this._api),
       onCompositionStart: () => opts.onCompositionStart?.(this._api),
       onCompositionUpdate: text => opts.onCompositionUpdate?.(text, this._api),
-      onCompositionEnd: value => opts.onCompositionEnd?.(value, this._api),
+      onCompositionEnd: (value, _, committedText) => opts.onCompositionEnd?.(value, this._api, committedText),
+      onCompositionCancel: () => opts.onCompositionCancel?.(this._api),
       onKeyDown: event => opts.onKeyDown?.(event, this._api),
       onPaste: event => opts.onPaste?.(event, this._api),
     }, opts.initialValue, {
       focus: opts.focusComposer !== false,
+      secure: opts.secure,
       readOnly: opts.readOnly,
     })
 

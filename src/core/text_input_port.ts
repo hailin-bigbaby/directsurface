@@ -86,6 +86,7 @@ export type TextInputEvent =
     })
   | (TextInputEventBase & {
       readonly type: 'key-down'
+      readonly timeStamp?: number
       /** Web-only event identity; Native ports keep the existing portable fields. */
       readonly originalEvent?: KeyboardEvent
       readonly key: string
@@ -113,6 +114,8 @@ export interface TextInputEventSink {
 }
 
 export interface TextInputPort {
+  /** Whether the active input session is handling an IME composition. */
+  readonly composing?: boolean
   beginSession(
     request: TextInputSessionRequest,
     sink: TextInputEventSink,
