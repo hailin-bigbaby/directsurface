@@ -79,7 +79,15 @@ export function createWorkbenchView(app: ProcurementWorkbench, services: ViewSer
     const id = app.activeId
     if (await overlay.confirm({ title: '提交审批', intent: 'info', content: '提交后订单不可修改，并占用对应申购需求的可采购量。此演示到提交审批为止。', confirmText: '确认提交' })) await app.write(id, 'submit')
   } })
-  const shortcuts = new CommandShortcutController({ commandManager: commands, source: () => documents.get(app.activeId ?? '')?.grid ?? root, priority: 100 })
+  const shortcuts = new CommandShortcutController({
+    commandManager: commands,
+    priority: 100,
+    source: () => {
+      // Toolbar focus belongs to the workbench window, while a document can be docked or floating.
+      const grid = documents.get(app.activeId ?? '')?.grid
+      return grid && FocusManager.instance.isInActiveWindow(grid) ? grid : root
+    },
+  })
   // Register command shortcuts before creating focusable selector fields.
   const layoutPicker = new RenderComboBox({ value: 'auto', options: [{ value: 'auto', label: '自动布局' }, { value: 'focus', label: '专注编辑' }, { value: 'expanded', label: '展开工具区' }], onChange: value => {
     if (!compactLayout.setPreference(String(value) as WorkspacePreference)) layoutPicker.value = compactLayout.preference
