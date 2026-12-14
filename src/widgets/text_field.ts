@@ -24,6 +24,7 @@ import {
   resolveSingleLineEditableTextLayout,
   SingleLineTextInput,
 } from '../core/single_line_text_input'
+import { historyCommand, TextEditHistory, type TextEditSnapshot } from '../core/text_edit_history'
 import { TextEditSession } from '../core/text_edit_session'
 import { TextInputController } from '../core/text_input_controller'
 import {
@@ -54,7 +55,6 @@ import {
 } from './value_editor'
 
 const DRAG_SLOP = 4
-const EDIT_HISTORY_LIMIT = 100
 
 function isImeCompositionKey(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229
@@ -94,12 +94,6 @@ export interface TextBoxAction {
   readonly disabled?: boolean
   readonly width?: number
   readonly onClick?: () => void
-}
-
-interface TextBoxEditSnapshot {
-  readonly value: string
-  readonly selectionStart: number
-  readonly selectionEnd: number
 }
 
 interface AppliedTextBoxEdit extends TextBoxEditResult {
@@ -150,7 +144,7 @@ export class RenderTextBox extends RenderBox implements
   private _pointerIntent: TextBoxPointerIntent = 'none'
   private _affordancePointer?: PointerIdentity
   private _focusRegistered = false
-  private _textInput = new TextInputController({ onInvalidate: () => this._invalidateCaret() })
+  private _textInput = new TextInputController({ directionalSelection: true, onInvalidate: () => this._invalidateCaret() })
   private _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
     getDisplayText: () => this.password ? '•'.repeat(this.value.length) : this.value,
@@ -181,9 +175,8 @@ export class RenderTextBox extends RenderBox implements
   private _lastDragPosition?: Offset
   private _lastCaretDirtyRect?: Rect
   private _applyingEditorValue = false
-  private _undoHistory: TextBoxEditSnapshot[] = []
-  private _redoHistory: TextBoxEditSnapshot[] = []
-  private _compositionHistoryStart?: TextBoxEditSnapshot
+  private readonly _undoHistory = new TextEditHistory()
+  private _compositionHistoryStart?: TextEditSnapshot
   private readonly _valueEditorEvents =
     new ValueEditorEventEmitter<string, TextBoxValueChangeReason, undefined>()
 
@@ -554,7 +547,13 @@ export class RenderTextBox extends RenderBox implements
   }
 
   private _invalidateCaret(): void {
-    if (!this._focused || this.disabled) return
+    if (!this._focused || this.disabled) {
+      if (this._lastCaretDirtyRect) {
+        this.markNeedsTransientPaint(this._lastCaretDirtyRect)
+        this._lastCaretDirtyRect = undefined
+      }
+      return
+    }
     const next = this._caretDirtyRect()
     this.markNeedsTransientPaint(this._lastCaretDirtyRect ? unionRect(this._lastCaretDirtyRect, next) : next)
     this._lastCaretDirtyRect = next
@@ -787,7 +786,7 @@ export class RenderTextBox extends RenderBox implements
     selectionStart: number,
     selectionEnd: number,
     source: TextBoxEditSource,
-    historyBefore: TextBoxEditSnapshot = this._editSnapshot(),
+    historyBefore: TextEditSnapshot = this._editSnapshot(),
   ): AppliedTextBoxEdit {
     const limited = limitTextEdit(this.value, value, selectionStart, selectionEnd, this.maxLength)
     value = limited.value
@@ -806,13 +805,14 @@ export class RenderTextBox extends RenderBox implements
       selectionStart,
       selectionEnd,
     }
-    return this._setEditorResult(adapted, historyBefore)
+    return this._setEditorResult(adapted, historyBefore, source === 'input' && !this._inputAdapter)
   }
 
   private _setEditorResult(
     result: TextBoxEditResult,
-    historyBefore?: TextBoxEditSnapshot,
-    recordHistory = true,
+    historyBefore?: TextEditSnapshot,
+    typing = false,
+    cursorPos = result.selectionEnd,
   ): AppliedTextBoxEdit {
     const previousValue = this.value
     const value = normalizeTextLength(result.value, this.maxLength)
@@ -829,13 +829,13 @@ export class RenderTextBox extends RenderBox implements
     if (this._focused) {
       if (this._textInput.composerValue !== value) this._textInput.setComposerValue(value)
       this._textInput.setSelection(selectionStart, selectionEnd, {
-        cursorPos: selectionEnd,
+        cursorPos: cursorPos === selectionStart ? selectionStart : selectionEnd,
         syncComposer: true,
       })
     }
     const changed = previousValue !== value
-    if (changed && recordHistory && this._inputAdapter && historyBefore) {
-      this._recordHistory(historyBefore)
+    if (changed && !this.secureInputSession && historyBefore) {
+      this._undoHistory.record(historyBefore, this._editSnapshot(), typing)
     }
     return { value, selectionStart, selectionEnd, changed, previousValue }
   }
@@ -861,52 +861,29 @@ export class RenderTextBox extends RenderBox implements
   }
 
   private _handleHistoryKeyDown(event: KeyboardEvent): boolean {
-    if (!this._inputAdapter || this.readonly || this._textInput.composing) return false
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return false
-    const key = event.key.toLowerCase()
-    const redo = (key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)
-    const undo = key === 'z' && !event.shiftKey
-    if (!undo && !redo) return false
-
+    const command = historyCommand(event)
+    if (!command) return false
     event.preventDefault()
-    this._textInput.syncSelectionFromComposer({ ignoreComposing: true })
-    const source = redo ? this._redoHistory : this._undoHistory
-    const target = source.pop()
-    if (!target) return true
-
-    const current = this._editSnapshot()
-    this._pushHistorySnapshot(redo ? this._undoHistory : this._redoHistory, current)
-    const applied = this._setEditorResult(target, undefined, false)
-    this._publishUserValueChange(applied, redo ? 'redo' : 'undo')
+    if (this.readonly || this.secureInputSession) return true
+    const target = this._undoHistory.move(command)
+    if (target) {
+      const applied = this._setEditorResult(target, undefined, false, target.cursorPos)
+      this._publishUserValueChange(applied, command)
+    }
     return true
   }
 
-  private _editSnapshot(): TextBoxEditSnapshot {
+  private _editSnapshot(): TextEditSnapshot {
     return {
       value: this.value,
+      cursorPos: this._focused ? this._textInput.cursorPos : this.value.length,
       selectionStart: this._focused ? this._textInput.selStart : this.value.length,
       selectionEnd: this._focused ? this._textInput.selEnd : this.value.length,
     }
   }
 
-  private _recordHistory(snapshot: TextBoxEditSnapshot): void {
-    this._pushHistorySnapshot(this._undoHistory, snapshot)
-    this._redoHistory = []
-  }
-
-  private _pushHistorySnapshot(
-    history: TextBoxEditSnapshot[],
-    snapshot: TextBoxEditSnapshot,
-  ): void {
-    const previous = history[history.length - 1]
-    if (previous && sameEditSnapshot(previous, snapshot)) return
-    history.push(snapshot)
-    if (history.length > EDIT_HISTORY_LIMIT) history.splice(0, history.length - EDIT_HISTORY_LIMIT)
-  }
-
   private _clearEditHistory(): void {
-    this._undoHistory = []
-    this._redoHistory = []
+    this._undoHistory.clear()
     this._compositionHistoryStart = undefined
   }
 
@@ -949,7 +926,7 @@ export class RenderTextBox extends RenderBox implements
         session.refresh({ syncSelectionFromComposer: false })
       },
       onCompositionStart: () => {
-        this._compositionHistoryStart = this._inputAdapter && !this.readonly
+        this._compositionHistoryStart = !this.secureInputSession && !this.readonly
           ? this._editSnapshot()
           : undefined
       },
@@ -1022,37 +999,19 @@ export class RenderTextBox extends RenderBox implements
             scrollToCursor: false,
             updateComposerPosition: false,
           })
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x' && !this.secureInputSession && !this.readonly) {
+          const before = this._editSnapshot()
+          // Some hosts mutate the carrier on cut without delivering an input event.
+          session.defer(() => {
+            if (this.readonly || this._textInput.composing || this.value !== before.value) return
+            this._textInput.syncSelectionFromComposer()
+            if (this._textInput.composerValue === before.value) return
+            const applied = this._applyEditorValue(this._textInput.composerValue,
+              this._textInput.selStart, this._textInput.selEnd, 'keyboard', before)
+            this._publishUserValueChange(applied, 'keyboard')
+          })
         } else if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
           session.defer(() => {}, { syncSelectionFromComposer: true })
-        } else if ((e.ctrlKey || e.metaKey) && e.key === 'x') {
-          this._textInput.syncSelectionFromComposer({ ignoreComposing: true })
-          const historyBefore = this._editSnapshot()
-          session.defer(() => {
-            if (!this.readonly) {
-              this._textInput.syncSelectionFromComposer()
-              const applied = this._applyEditorValue(
-                this._textInput.composerValue,
-                this._textInput.selStart,
-                this._textInput.selEnd,
-                'keyboard',
-                historyBefore,
-              )
-              this._publishUserValueChange(applied, 'keyboard')
-            }
-          }, { syncSelectionFromComposer: false })
-        } else if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
-          session.defer(() => {
-            if (!this.readonly) {
-              this._textInput.syncSelectionFromComposer()
-              const applied = this._applyEditorValue(
-                this._textInput.composerValue,
-                this._textInput.selStart,
-                this._textInput.selEnd,
-                'keyboard',
-              )
-              this._publishUserValueChange(applied, 'undo')
-            }
-          }, { syncSelectionFromComposer: false })
         } else {
           session.defer(() => {}, { syncSelectionFromComposer: true })
         }
@@ -1069,6 +1028,7 @@ export class RenderTextBox extends RenderBox implements
   private _blur(): void {
     if (!this._focused) return
     this._focused = false
+    this._undoHistory.breakGroup()
     this._compositionHistoryStart = undefined
     this._clearActionInteraction()
     this._dragging = false
@@ -1508,12 +1468,6 @@ function normalizeTextLength(value: string, maxLength: number | null): string {
 function clampTextIndex(value: number, length: number): number {
   if (!Number.isFinite(value)) return length
   return Math.max(0, Math.min(length, Math.floor(value)))
-}
-
-function sameEditSnapshot(a: TextBoxEditSnapshot, b: TextBoxEditSnapshot): boolean {
-  return a.value === b.value &&
-    a.selectionStart === b.selectionStart &&
-    a.selectionEnd === b.selectionEnd
 }
 
 function unionRect(a: Rect, b: Rect): Rect {

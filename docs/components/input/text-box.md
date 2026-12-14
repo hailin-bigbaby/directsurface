@@ -199,15 +199,17 @@ resettableField.reset('new')
 | `Ctrl/Cmd + A` | 全选文本。 |
 | `Ctrl/Cmd + C` | 复制选区。 |
 | `Ctrl/Cmd + X` | 剪切选区；非只读时同步 `value` 并触发 `onChange`。 |
-| `Ctrl/Cmd + Z` | 普通 TextBox 同步浏览器 textarea 的撤销结果；配置 `inputAdapter` 后由组件撤销最近一次已生效编辑。 |
-| `Ctrl/Cmd + Shift + Z`、`Ctrl + Y` | 配置 `inputAdapter` 后重做最近一次撤销。 |
+| `Ctrl/Cmd + Z` | 撤销最近一次编辑并恢复光标和选区。 |
+| `Ctrl/Cmd + Shift + Z`、`Ctrl + Y` | 重做最近一次撤销。 |
 | Enter | 触发 `onSubmit`。基础 `RenderTextBox` 默认提交后失焦。 |
 | Escape | 清除当前焦点。 |
 | Tab / Shift+Tab | 由 `FocusManager` 在焦点范围内移动焦点。 |
 
 如果设置了 `onKeyDown`，焦点系统会先调用它。返回 `true` 时会调用 `preventDefault()` / `stopImmediatePropagation()`，输入框自己的 Enter 提交、Escape 失焦等默认处理不会继续执行。输入法组字期间的按键会先被识别并让给原生输入法，不会调用业务 `onKeyDown`，也不会误触发 `onSubmit`。典型用途是搜索框结果列表的 `ArrowUp` / `ArrowDown` / `Enter` 导航。普通提交仍优先使用 `onSubmit`；页面级快捷键优先放在父级 render object 的 `handleUnhandledKeyDownFromDescendant` / `handleUnhandledEnterFromDescendant` 中。
 
-配置 `inputAdapter` 后，TextBox 会维护最多 100 个编辑快照。一次粘贴、剪切、清除或完整 IME composition 各记为一次事务；适配后值没有实际变化时，不写历史也不触发 `onChange`。业务直接写入 `value`、调用 `reset()` 或替换 `inputAdapter` 会建立新的外部基线并清空撤销/重做历史，避免撤销回到已经失效的业务状态。
+普通 TextBox 和带 `inputAdapter` 的 TextBox 最多保留 100 次编辑，所有记录的前后文本合计不超过 200 万个 UTF-16 代码单元。连续打字可合并，一次粘贴、剪切、清除或中文确认各自形成一条记录。没有实际值变化时不新增记录。直接写入 `value`、调用 `reset()` 或替换 `inputAdapter` 会清空历史。
+
+密码会话禁止复制、剪切和快捷键撤销重做，不保存组件编辑历史。使用 `RenderPasswordField` 时，即使切换到明文显示，仍保留这些限制。Web 端结束密码会话时会清空并替换共享输入元素。
 
 ## 清除按钮和尾部图标
 

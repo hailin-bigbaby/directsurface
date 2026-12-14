@@ -29,3 +29,21 @@ it.each(['commit', 'cancel'] as const)('forwards composition %s without losing e
       selection: { start: 1, end: 1 } })).toBe(false)
   } finally { controller.dispose() }
 })
+
+it('ignores deferred callbacks after a field regains focus with a new session', () => {
+  let frame!: FrameRequestCallback
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frame = cb; return 1 })
+  const controller = new TextInputController({ port: new FakeTextInputPort() })
+  const invalidate = vi.fn()
+  const task = vi.fn()
+  const session = new TextEditSession({ controller, isActive: () => true, invalidate })
+  session.start({ initialValue: 'first' })
+  session.defer(task)
+  session.end()
+  session.start({ initialValue: 'second' })
+  frame(0)
+  expect(task).not.toHaveBeenCalled()
+  expect(invalidate).not.toHaveBeenCalled()
+  controller.dispose()
+  vi.unstubAllGlobals()
+})

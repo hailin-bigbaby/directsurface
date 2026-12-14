@@ -305,3 +305,13 @@ it('preserves a portable key timestamp when there is no browser event object', (
     expect(onKeyDown).toHaveBeenCalledWith(expect.objectContaining({ key: 'F2', timeStamp: 1234 }), controller)
   } finally { controller.dispose() }
 })
+
+it('drops the secure session text and selection on release', () => {
+  const controller = new TextInputController()
+  controller.beginSession({}, 'demo', { secure: true })
+  controller.setSelection(1, 3, { syncComposer: true })
+  controller.endSession()
+  expect(controller.composerValue).toBe('')
+  expect([controller.selStart, controller.selEnd, controller.cursorPos]).toEqual([0, 0, 0])
+  controller.dispose()
+})

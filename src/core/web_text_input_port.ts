@@ -17,6 +17,7 @@ interface WebTextInputSession {
   readonly handle: TextInputSessionHandle
   readonly sink: TextInputEventSink
   readonly token: InputSessionToken
+  readonly directionalSelection?: boolean
   state: TextInputSessionState
 }
 
@@ -39,6 +40,8 @@ export class WebTextInputPort implements TextInputPort {
     validateTextInputSessionState(request.state)
     const handle = Object.freeze({ sessionId: `web-${this.nextSessionId++}` })
     const token = InputComposer.instance.begin({
+      onCopy: request.secure ? event => event.preventDefault() : undefined,
+      onCut: request.secure ? event => event.preventDefault() : undefined,
       onInput: value => this.dispatchText(handle, sink, value),
       onCompositionStart: () => this.dispatchCompositionStart(handle, sink),
       onCompositionUpdate: text => this.dispatchCompositionUpdate(handle, sink, text),
@@ -94,11 +97,12 @@ export class WebTextInputPort implements TextInputPort {
           preventDefault: () => event.preventDefault(),
         })
       },
-    }, request.state.text, { focus: request.focus, readOnly: request.state.readOnly })
+    }, request.state.text, { focus: request.focus, readOnly: request.state.readOnly, isolateNativeEvents: request.secure })
     const session: WebTextInputSession = {
       handle,
       sink,
       token,
+      directionalSelection: request.directionalSelection,
       state: cloneTextInputSessionState(request.state),
     }
     this.sessions.set(handle.sessionId, session)
@@ -143,7 +147,7 @@ export class WebTextInputPort implements TextInputPort {
     return cloneTextInputSessionState({
       ...session.state,
       text: InputComposer.instance.value,
-      selection: this.composerSelection(),
+      selection: this.composerSelection(session),
     })
   }
 
@@ -156,9 +160,10 @@ export class WebTextInputPort implements TextInputPort {
     if (!previous || state.text !== previous.text) InputComposer.instance.setValue(state.text)
     if (
       !previous || state.selection.start !== previous.selection.start ||
-      state.selection.end !== previous.selection.end || state.text !== previous.text
+      state.selection.end !== previous.selection.end || state.selection.backward !== previous.selection.backward ||
+      state.text !== previous.text
     ) {
-      InputComposer.instance.setSelection(state.selection.start, state.selection.end)
+      InputComposer.instance.setSelection(state.selection.start, state.selection.end, state.selection.backward)
     }
     if (!previous || state.readOnly !== previous.readOnly) {
       InputComposer.instance.setReadOnly(state.readOnly)
@@ -173,7 +178,7 @@ export class WebTextInputPort implements TextInputPort {
   ): void {
     const session = this.sessions.get(handle.sessionId)
     if (!session || this.activeSessionId !== handle.sessionId) return
-    const selection = this.composerSelection()
+    const selection = this.composerSelection(session)
     session.state = cloneTextInputSessionState({
       ...session.state,
       text,
@@ -195,7 +200,7 @@ export class WebTextInputPort implements TextInputPort {
   ): void {
     const session = this.sessions.get(handle.sessionId)
     if (!session || this.activeSessionId !== handle.sessionId) return
-    const selection = this.composerSelection()
+    const selection = this.composerSelection(session)
     session.state = cloneTextInputSessionState({
       ...session.state,
       selection,
@@ -236,7 +241,7 @@ export class WebTextInputPort implements TextInputPort {
   ): void {
     const session = this.sessions.get(handle.sessionId)
     if (!session || this.activeSessionId !== handle.sessionId) return
-    const selection = this.composerSelection()
+    const selection = this.composerSelection(session)
     session.state = cloneTextInputSessionState({
       ...session.state,
       text,
@@ -253,10 +258,11 @@ export class WebTextInputPort implements TextInputPort {
     })
   }
 
-  private composerSelection(): { start: number; end: number } {
+  private composerSelection(session: WebTextInputSession): TextInputSessionState['selection'] {
     return {
       start: InputComposer.instance.selectionStart,
       end: InputComposer.instance.selectionEnd,
+      ...(session.directionalSelection && InputComposer.instance.selectionBackward ? { backward: true } : {}),
     }
   }
 
@@ -266,7 +272,7 @@ export class WebTextInputPort implements TextInputPort {
     // to the committed text until composition-commit supplies both together.
     return composer.composing || composer.value !== session.state.text
       ? session.state.selection
-      : this.composerSelection()
+      : this.composerSelection(session)
   }
 
   private requireSession(handle: TextInputSessionHandle): WebTextInputSession {

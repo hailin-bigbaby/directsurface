@@ -9,6 +9,8 @@ export type TextInputEndReason =
   | 'application-disposed'
 
 export interface TextInputRange {
+  /** Optional for older ports. True when the active end is the smaller offset. */
+  readonly backward?: boolean
   readonly start: number
   readonly end: number
 }
@@ -37,6 +39,7 @@ export interface TextInputSessionRequest {
   readonly inputPurpose: TextInputPurpose
   readonly multiline: boolean
   readonly secure: boolean
+  readonly directionalSelection?: boolean
   readonly focus: boolean
   readonly state: TextInputSessionState
 }

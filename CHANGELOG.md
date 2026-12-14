@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-14
+
+- Date-only fields now confirm a calendar day or Today immediately. Date-time fields keep the popup open for time editing. Explicit confirmation accepts the displayed date even when the field started empty.
+- TextArea supports navigation across wrapped lines, directional selection, and deletion across line breaks. Rapid navigation followed by Enter no longer replaces a stale selection.
+- TextBox and TextArea share bounded undo and redo for typing, paste, composition and replacement. Focus changes clear stale carets and selection highlights.
+- Password sessions block copy and cut, skip component edit history and clear the browser input on release.
+- Improve popup and window lifecycles, Dock interactions, grid paste and toolbar behavior. Expose the PreferenceStore type.
+
 ## 0.4.0 — 2026-11-21
 
 - Searchable ComboBox, LookupEdit, DropTreeEdit, DropTreeGridEdit, and DropCheckTreeEdit now search directly in the field; candidate popups no longer duplicate the search box.

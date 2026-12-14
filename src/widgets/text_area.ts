@@ -20,8 +20,10 @@ import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
 import { pointerKey } from '../gestures/pointer_identity'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
 import { FocusManager, type Focusable } from '../core/focus_manager'
+import { graphemeBoundaries, nextGraphemeBoundary, previousGraphemeBoundary, snapColumnToGraphemeBoundary } from '../core/grapheme'
 import { SelectionController } from '../core/selection_controller'
 import { limitTextEdit, normalizeUtf16ScalarRange, resolveWordSelectionRange, utf16ScalarBoundary } from '../core/text_selection'
+import { historyCommand, TextEditHistory, type TextEditSnapshot } from '../core/text_edit_history'
 import { TextEditSession } from '../core/text_edit_session'
 import { TextInputController } from '../core/text_input_controller'
 import {
@@ -47,7 +49,12 @@ import {
 } from './value_editor'
 import { paintIconGlyph } from './icon'
 
-interface CursorPos { line: number; col: number }
+interface CursorPos {
+  line: number
+  col: number
+  preferredX?: number
+  atWrapEnd?: boolean
+}
 
 // 视觉行：一个逻辑行可能折成多个视觉行
 interface VLine {
@@ -64,14 +71,8 @@ export type TextAreaValueChangeReason =
   | 'paste'
   | 'keyboard'
   | 'clear'
-
-function cursorEq(a: CursorPos, b: CursorPos): boolean {
-  return a.line === b.line && a.col === b.col
-}
-
-function cursorLt(a: CursorPos, b: CursorPos): boolean {
-  return a.line < b.line || (a.line === b.line && a.col < b.col)
-}
+  | 'undo'
+  | 'redo'
 
 export class RenderTextArea extends RenderBox implements
   InteractiveRenderObject,
@@ -95,7 +96,7 @@ export class RenderTextArea extends RenderBox implements
   private _focused = false
   private _hovered = false
   private _focusRegistered = false
-  private _textInput = new TextInputController({ onInvalidate: () => this._invalidateCaret() })
+  private _textInput = new TextInputController({ directionalSelection: true, onInvalidate: () => this._invalidateCaret() })
   private _editSession = new TextEditSession({
     controller: this._textInput,
     isActive: () => this._focused,
@@ -107,7 +108,9 @@ export class RenderTextArea extends RenderBox implements
       this._invalidateCaret()
     },
   })
+  private readonly _history = new TextEditHistory()
   private _cursor: CursorPos = { line: 0, col: 0 }
+  private _pendingNativeSelection = false
   private _composerFirstLine = 0
   private _composerLastLine = 0
   private _compositionRange: { start: CursorPos; end: CursorPos } | null = null
@@ -162,11 +165,14 @@ export class RenderTextArea extends RenderBox implements
 
   get value(): string { return this._lines.join('\n') }
   set value(v: string) {
+    this._history.clear()
     v = normalizeTextLength(v, this._maxLength)
     this._lines = v.split('\n')
     this._invalidateAllLines()
     this._clampCursor()
-    this._selection.clampRange(0, this.value.length)
+    this._selection.clampRange(0, v.length)
+    if (this._selection.hasRange) this._cursor = this._posFromFlat(this._selection.focus!)
+    else this._collapseSelectionAtCursor()
     this._clampScrollY()
     if (this._focused) {
       this._editSession.refresh({ syncComposer: true })
@@ -409,16 +415,19 @@ export class RenderTextArea extends RenderBox implements
     if (maxW <= 0) return [{ logicLine, startCol: 0, text }]
 
     const result: VLine[] = []
-    let startCol = 0
-    while (startCol < text.length) {
-      let lo = 1, hi = text.length - startCol
+    if (this._measureText(text) <= maxW) return [{ logicLine, startCol: 0, text }]
+    const boundaries = graphemeBoundaries(text)
+    let start = 0
+    while (start < boundaries.length - 1) {
+      const startCol = boundaries[start]!
+      let lo = start + 1, hi = boundaries.length - 1
       while (lo < hi) {
         const mid = (lo + hi + 1) >> 1
-        if (this._measureText(text.slice(startCol, startCol + mid)) <= maxW) lo = mid
+        if (this._measureText(text.slice(startCol, boundaries[mid])) <= maxW) lo = mid
         else hi = mid - 1
       }
-      result.push({ logicLine, startCol, text: text.slice(startCol, startCol + lo) })
-      startCol += lo
+      result.push({ logicLine, startCol, text: text.slice(startCol, boundaries[lo]) })
+      start = lo
     }
     return result
   }
@@ -480,15 +489,17 @@ export class RenderTextArea extends RenderBox implements
       const vl = vlines[vi]!
       if (vl.logicLine !== cursor.line) continue
       best = vi
-      if (cursorCol <= vl.startCol + vl.text.length) break
+      const end = vl.startCol + vl.text.length
+      // A soft wrap shares one offset between the previous end and next start.
+      if (cursorCol < end || (cursor.atWrapEnd && cursorCol === end) || vlines[vi + 1]?.logicLine !== cursor.line) break
     }
     return best
   }
 
   private _clampCursor(): void {
-    this._cursor.line = Math.max(0, Math.min(this._lines.length - 1, this._cursor.line))
-    const lineLen = this._lines[this._cursor.line]?.length ?? 0
-    this._cursor.col = Math.max(0, Math.min(lineLen, this._cursor.col))
+    const line = Math.max(0, Math.min(this._lines.length - 1, this._cursor.line))
+    const col = snapColumnToGraphemeBoundary(this._lines[line]!, this._cursor.col)
+    this._cursor = { line, col }
   }
 
   private _scrollToCursor(): void {
@@ -509,8 +520,50 @@ export class RenderTextArea extends RenderBox implements
     const vlines = this._getVLines()
     const vi = Math.max(0, Math.min(vlines.length - 1, Math.floor((localY + this._scrollY) / lh)))
     const vl = vlines[vi]!
-    const col = vl.startCol + this._hitCol(vl.text, localX)
-    return { line: vl.logicLine, col }
+    return this._positionOnLine(vl, localX)
+  }
+
+  private _positionOnLine(vl: VLine, x: number): CursorPos {
+    const line = vl.logicLine
+    const col = vl.startCol + snapColumnToGraphemeBoundary(vl.text, this._hitCol(vl.text, x))
+    return col === vl.startCol + vl.text.length && col < this._lines[line]!.length
+      ? { line, col, atWrapEnd: true }
+      : { line, col }
+  }
+
+  private _adjacentPosition(right: boolean): CursorPos {
+    const { line, col } = this._cursor
+    const text = this._lines[line]!
+    if (right && col === text.length && line + 1 < this._lines.length) return { line: line + 1, col: 0 }
+    if (!right && col === 0 && line > 0) return { line: line - 1, col: this._lines[line - 1]!.length }
+    return { line, col: right ? nextGraphemeBoundary(text, col) : previousGraphemeBoundary(text, col) }
+  }
+
+  private _moveHorizontal(key: string, extend: boolean): void {
+    if (key === 'Home' || key === 'End') {
+      const row = this._getVLines()[this._cursorToVLine(this._cursor)]!
+      this._cursor = this._positionOnLine(row, key === 'Home' ? 0 : Infinity)
+    } else {
+      const right = key === 'ArrowRight'
+      this._cursor = !extend && this._selection.hasRange
+        ? this._posFromFlat(right ? this._selection.end : this._selection.start)
+        : this._adjacentPosition(right)
+    }
+    if (extend) this._selection.extendRange(this._flatOffset(this._cursor))
+    else this._collapseSelectionAtCursor()
+  }
+
+  private _moveVertical(delta: -1 | 1, extend: boolean): void {
+    const lines = this._getVLines()
+    const index = this._cursorToVLine(this._cursor)
+    const current = lines[index]!
+    const x = this._cursor.preferredX ?? this._measureText(current.text.slice(0, this._cursor.col - current.startCol))
+    const target = lines[index + delta]
+    const next = target ? this._positionOnLine(target, x)
+      : this._positionOnLine(current, delta < 0 ? 0 : Infinity)
+    this._cursor = { ...next, preferredX: x }
+    if (extend) this._selection.extendRange(this._flatOffset(next))
+    else this._collapseSelectionAtCursor()
   }
 
   private _hitCharacterPos(localX: number, localY: number): CursorPos | null {
@@ -564,6 +617,7 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private _syncToComposer(): void {
+    this._pendingNativeSelection = false
     // Keep ordinary editing line-sized. A cross-line selection must also be
     // available to the platform's copy, cut and text-replacement operations.
     const range = this._selRange()
@@ -655,7 +709,13 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private _invalidateCaret(): void {
-    if (!this._focused || this.disabled) return
+    if (!this._focused || this.disabled) {
+      if (this._lastCaretDirtyRect) {
+        this.markNeedsTransientPaint(this._lastCaretDirtyRect)
+        this._lastCaretDirtyRect = undefined
+      }
+      return
+    }
     const next = this._caretDirtyRect()
     this.markNeedsTransientPaint(this._lastCaretDirtyRect ? unionRect(this._lastCaretDirtyRect, next) : next)
     this._lastCaretDirtyRect = next
@@ -665,9 +725,13 @@ export class RenderTextArea extends RenderBox implements
     this._selection.collapse(this._flatOffset(this._cursor))
   }
 
-  private _syncSelectionFromLineInput(): void {
-    const lineBase = this._flatOffset({line:this._composerFirstLine,col:0})
-    this._selection.setNormalizedRange(lineBase + this._textInput.selStart, lineBase + this._textInput.selEnd)
+  private _flushNativeSelection(): void {
+    if (!this._pendingNativeSelection || this._textInput.composing) return
+    this._pendingNativeSelection = false
+    this._textInput.syncSelectionFromComposer()
+    const lineBase = this._flatOffset({ line: this._composerFirstLine, col: 0 })
+    const anchor = this._textInput.selAnchor ?? this._textInput.cursorPos
+    this._selection.setRange(lineBase + anchor, lineBase + this._textInput.cursorPos)
     this._cursor = this._posFromFlat(lineBase + this._textInput.cursorPos)
   }
 
@@ -719,7 +783,8 @@ export class RenderTextArea extends RenderBox implements
     const textX = x + px
     const baseY = y + px - this._scrollY
     const vlines = this._getVLines()
-    const sel = this._textInput.composing && this._textInput.compositionText ? null : this._selRange()
+    const sel = this._focused && !this.disabled && !(this._textInput.composing && this._textInput.compositionText)
+      ? this._selRange() : null
     const selSFlat = sel ? this._flatOffset(sel.start) : 0
     const selEFlat = sel ? this._flatOffset(sel.end) : 0
 
@@ -730,22 +795,18 @@ export class RenderTextArea extends RenderBox implements
 
       const { logicLine, startCol, text } = vl
       const isLastVLineOfLogic = vi === vlines.length - 1 || vlines[vi + 1]!.logicLine !== logicLine
-      const visualCursorCol = this._visualCursorCol(this._cursor)
-      const isCursorVLine = this._focused && this._cursor.line === logicLine &&
-        visualCursorCol >= startCol &&
-        (isLastVLineOfLogic ? visualCursorCol <= startCol + text.length : visualCursorCol < startCol + text.length)
-
       // 选区背景
       if (sel) {
         const lineBase = this._lineStartFlat[logicLine] ?? 0
         const vlStart = lineBase + startCol
         const vlEnd = vlStart + text.length
-        if (vlStart < selEFlat && vlEnd > selSFlat) {
+        const selectsBreak = isLastVLineOfLogic && selSFlat <= vlEnd && selEFlat > vlEnd
+        if (selectsBreak || (vlStart < selEFlat && vlEnd > selSFlat)) {
           const selStart = Math.max(0, selSFlat - vlStart)
           const selEnd = Math.min(text.length, selEFlat - vlStart)
           const selX0 = textX + this._measureText(text.slice(0, selStart))
           const selX1 = textX + this._measureText(text.slice(0, selEnd))
-          dl.fillRect(selX0, lineY, (selX1 - selX0) || 2, lh, s.selectionBg, 0)
+          dl.fillRect(selX0, lineY, selX1 - selX0 + (selectsBreak ? 4 : 0), lh, s.selectionBg, 0)
         }
       }
 
@@ -883,13 +944,10 @@ export class RenderTextArea extends RenderBox implements
       readOnly: this.readonly,
       syncComposerOnStart: true,
       refreshOnStart: true,
-      onInput: (lineValue, session) => {
+      onInput: lineValue => {
         if (this._textInput.composing) return
         if (this.readonly) { this._restoreReadOnlyLine(); return }
-        const previousValue = this.value
-        this._applyLineValue(lineValue)
-        if (this.value !== previousValue) this._publishUserValueChange(previousValue, 'input')
-        session.refresh({ syncComposer: true })
+        this._applyLineValue(lineValue, 'input')
       },
       onCompositionStart: () => {
         if (this.readonly) return
@@ -902,31 +960,62 @@ export class RenderTextArea extends RenderBox implements
       },
       onCompositionCancel: session => {
         this._compositionRange = null
-        session.refresh({ syncComposer:true, resetBlink:true })
+        session.refresh({ syncComposer: true, resetBlink: true })
       },
       onCompositionEnd: (lineValue, session, committedText) => {
         this._compositionRange = null
         if (this.readonly || committedText === '') {
-          session.refresh({syncComposer:true, resetBlink:true})
+          session.refresh({ syncComposer: true, resetBlink: true })
           return
         }
-        const previousValue = this.value
-        this._applyLineValue(lineValue)
-        if (this.value !== previousValue) this._publishUserValueChange(previousValue, 'composition')
-        session.refresh({ syncComposer: true })
+        this._applyLineValue(lineValue, 'composition')
       },
       onKeyDown: (e, session) => {
         if (e.isComposing || this._textInput.composing || e.keyCode === 229) return
-        if (e.key === 'Escape') { e.preventDefault(); this._blur(); return }
-        if ((e.key === 'Backspace' || e.key === 'Delete') && this._selection.hasRange) {
+        this._flushNativeSelection()
+        const command = historyCommand(e)
+        if (command) {
           e.preventDefault()
-          if (!this.readonly) this._deleteSelectedRange()
+          if (!this.readonly) {
+            const target = this._history.move(command)
+            if (target) this._applyEdit(target, command)
+          }
+          return
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          if (typeof window !== 'undefined' && FocusManager.instance.current === this) FocusManager.instance.clearFocusOf(this)
+          else this._blur()
+          return
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'Home' || e.key === 'End')) {
+          e.preventDefault()
+          const offset = e.key === 'Home' ? 0 : this.value.length
+          this._cursor = this._posFromFlat(offset)
+          if (e.shiftKey) this._selection.extendRange(offset)
+          else this._selection.collapse(offset)
+          session.refresh({ syncComposer: true, resetBlink: true })
+          return
+        }
+        const plain = !e.ctrlKey && !e.metaKey && !e.altKey
+        // Resolve navigation before the next edit, even when both arrive in one frame.
+        if (plain && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+          e.preventDefault()
+          this._moveHorizontal(e.key, e.shiftKey)
+          session.refresh({ syncComposer: true, resetBlink: true })
+          return
+        }
+        if ((e.key === 'Backspace' || e.key === 'Delete') && (plain || this._selection.hasRange)) {
+          e.preventDefault()
+          if (this.readonly) return
+          const adjacent = this._selection.hasRange ? undefined : this._adjacentPosition(e.key === 'Delete')
+          this._replaceSelection('', 'keyboard', adjacent)
           return
         }
         if (e.key === 'Enter') {
           e.preventDefault()
           if (!this.readonly) {
-            this._insertNewline()
+            this._replaceSelection('\n', 'keyboard')
           }
           return
         }
@@ -939,29 +1028,63 @@ export class RenderTextArea extends RenderBox implements
           session.refresh({ syncComposer: true })
           return
         }
-        if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) return
-        session.defer(() => {
-          if (this._textInput.composing) return
-          this._textInput.syncSelectionFromComposer({ ignoreComposing: true })
-          this._syncSelectionFromLineInput()
-        })
+        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && plain) {
+          e.preventDefault()
+          this._moveVertical(e.key === 'ArrowUp' ? -1 : 1, e.shiftKey)
+          session.refresh({ syncComposer: true, resetBlink: true })
+          return
+        }
+        // Platform word/paragraph shortcuts can finish after keydown. Flush them before
+        // any following command, even if the scheduled paint has not run yet.
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return
+        this._pendingNativeSelection = true
+        session.defer(() => this._flushNativeSelection())
       },
-      onPaste: (event, session) => {
+      onPaste: event => {
         event.preventDefault()
         if (this.readonly) return
         const text = this._clipboardText(event)
         if (!text) return
-        const previousValue = this.value
-        this._insertTextAtSelection(text)
-        if (this.value !== previousValue) this._publishUserValueChange(previousValue, 'paste')
-        session.refresh({ syncComposer: true, resetBlink: true })
+        this._flushNativeSelection()
+        this._replaceSelection(text, 'paste')
       },
     })
     this.markNeedsPaint()
     this._invalidateCaret()
   }
 
-  private _applyLineValue(lineValue: string): void {
+  private _snapshot(): TextEditSnapshot {
+    return {
+      value: this.value,
+      selectionStart: this._selection.start,
+      selectionEnd: this._selection.end,
+      cursorPos: this._flatOffset(this._cursor),
+      atWrapEnd: this._cursor.atWrapEnd,
+    }
+  }
+
+  private _applyEdit(target: TextEditSnapshot, reason: TextAreaValueChangeReason): void {
+    const before = this._snapshot()
+    // Keep measured wraps for unchanged rows. Line numbers are part of each cached segment.
+    const lines = target.value.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i] !== this._lines[i]) this._lineWraps[i] = null
+    }
+    this._lineWraps.length = lines.length
+    this._lines = lines
+    this._vlines = []
+    this._cursor = this._posFromFlat(target.cursorPos)
+    if (target.atWrapEnd) this._cursor.atWrapEnd = true
+    const anchor = target.cursorPos === target.selectionStart ? target.selectionEnd : target.selectionStart
+    this._selection.setRange(anchor, target.cursorPos)
+    if (reason !== 'undo' && reason !== 'redo') {
+      this._history.record(before, target, reason === 'input')
+    }
+    this._editSession.refresh({ syncComposer: true, resetBlink: true })
+    if (before.value !== target.value) this._publishUserValueChange(before.value, reason)
+  }
+
+  private _applyLineValue(lineValue: string, reason: 'input' | 'composition'): void {
     const previousValue = this.value
     const line = this._composerFirstLine
     const lineBase = this._flatOffset({ line, col: 0 })
@@ -970,25 +1093,22 @@ export class RenderTextArea extends RenderBox implements
     next.splice(line, this._composerLastLine - line + 1, lineValue)
     const result = limitTextEdit(previousValue, next.join('\n'),
       lineBase + this._textInput.selStart, lineBase + this._textInput.selEnd, this.maxLength)
-    this.value = result.value
-    this._cursor = this._posFromFlat(result.selectionEnd)
-    this._collapseSelectionAtCursor()
+    this._applyEdit({ ...result, cursorPos: result.selectionEnd }, reason)
   }
 
-  private _insertTextAtSelection(text: string): void {
+  private _replaceSelection(text: string, reason: 'keyboard' | 'paste', adjacent?: CursorPos): void {
     const value = this.value
     const textToInsert = text.replace(/\r\n?/g, '\n')
     const caret = this._flatOffset(this._cursor)
+    const other = adjacent ? this._flatOffset(adjacent) : caret
     const { start, end } = normalizeUtf16ScalarRange(value, {
-      start: this._selection.hasRange ? this._selection.start : caret,
-      end: this._selection.hasRange ? this._selection.end : caret,
+      start: this._selection.hasRange ? this._selection.start : Math.min(caret, other),
+      end: this._selection.hasRange ? this._selection.end : Math.max(caret, other),
     })
     const cursorFlat = start + textToInsert.length
     const result = limitTextEdit(value, value.slice(0, start) + textToInsert + value.slice(end),
       cursorFlat, cursorFlat, this.maxLength)
-    this.value = result.value
-    this._cursor = this._posFromFlat(result.selectionEnd)
-    this._collapseSelectionAtCursor()
+    this._applyEdit({ ...result, cursorPos: result.selectionEnd }, reason)
   }
 
   private _clipboardText(event: ClipboardEvent): string {
@@ -997,45 +1117,12 @@ export class RenderTextArea extends RenderBox implements
       ?? ''
   }
 
-  private _insertNewline(): void {
-    const previousValue = this.value
-    this._insertTextAtSelection('\n')
-    if (this.value !== previousValue) this._publishUserValueChange(previousValue, 'keyboard')
-    this._editSession.refresh({ syncComposer: true })
-  }
-
-  private _deleteSelectedRange(options: { notifyChange?: boolean } = {}): void {
-    const sel = this._selRange()
-    if (!sel) return
-
-    const previousValue = this.value
-    const { start, end } = sel
-    let nextLines: string[]
-    if (start.line === end.line) {
-      const line = this._lines[start.line] ?? ''
-      nextLines = [...this._lines]
-      nextLines[start.line] = line.slice(0, start.col) + line.slice(end.col)
-    } else {
-      const merged =
-        (this._lines[start.line] ?? '').slice(0, start.col) +
-        (this._lines[end.line] ?? '').slice(end.col)
-      nextLines = [...this._lines]
-      nextLines.splice(start.line, end.line - start.line + 1, merged)
-    }
-
-    this._cursor = { ...start }
-    this.value = nextLines.join('\n')
-    this._cursor = { ...start }
-    this._collapseSelectionAtCursor()
-    if (options.notifyChange ?? true) {
-      this._publishUserValueChange(previousValue, 'keyboard')
-    }
-    this._editSession.refresh({ syncComposer: true, resetBlink: true })
-  }
-
   private _blur(): void {
     if (!this._focused) return
     this._focused = false
+    this._history.breakGroup()
+    this._pendingNativeSelection = false
+    this._compositionRange = null
     this._dragging = false
     this._scrollbarController.reset()
     this._pendingGesture.resolveTerminal(
@@ -1281,6 +1368,7 @@ export class RenderTextArea extends RenderBox implements
         this._scrollbarController.reset()
         this._dragStartPosition = undefined
       },
+      () => this._history.clear(),
       () => this._textInput.dispose(),
       () => this._valueEditorEvents.dispose(),
       () => {
@@ -1295,14 +1383,8 @@ export class RenderTextArea extends RenderBox implements
 
   private _clearValue(): void {
     if (!this._showClearButton()) return
-    const previousValue = this.value
     FocusManager.instance.setFocus(this)
-    this.value = ''
-    this._cursor = { line: 0, col: 0 }
-    this._selection.collapse(0)
-    this._textInput.setSelection(0, 0, { cursorPos: 0, syncComposer: true })
-    this._publishUserValueChange(previousValue, 'clear')
-    this._editSession.refresh({ resetBlink: true, syncComposer: false })
+    this._applyEdit({ value: '', selectionStart: 0, selectionEnd: 0, cursorPos: 0 }, 'clear')
   }
 
   private _publishUserValueChange(

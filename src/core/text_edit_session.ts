@@ -115,10 +115,11 @@ export class TextEditSession {
   }
 
   defer(task: () => void, opts?: TextEditRefreshOptions): void {
+    const sessionId = this._delegate.controller.sessionId
     requestAnimationFrame(() => {
-      if (!this._delegate.isActive()) return
+      if (!this._delegate.isActive() || sessionId !== this._delegate.controller.sessionId) return
       task()
-      if (!this._delegate.isActive()) return
+      if (!this._delegate.isActive() || sessionId !== this._delegate.controller.sessionId) return
       this.refresh(opts)
     })
   }

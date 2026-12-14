@@ -184,19 +184,25 @@ const commentTextArea = new RenderTextArea({
 | 拖选文本 | 建立或扩展多行选区。 |
 | 普通输入 | 更新当前逻辑行，触发 `onChange`。 |
 | Enter | 在当前光标位置插入换行；如有选区，先删除选区再插入换行。 |
-| Backspace / Delete | 有选区时删除选区；无选区时交给共享输入器处理当前行。 |
-| 中文 IME composition start | 如有选区，先删除选区，但暂不触发 `onChange`。 |
+| ← / → | 按字符移动，可跨越换行符。按住 Shift 可扩展或收缩选区。 |
+| ↑ / ↓ | 按屏幕显示行移动，经过短行后恢复原来的水平位置。按住 Shift 可跨行选择。 |
+| Home / End | 移到当前显示行的开头或末尾。配合 Ctrl 或 Cmd 移到全文开头或末尾。 |
+| Backspace / Delete | 优先删除选区。在行首按 Backspace 或在行尾按 Delete 可合并相邻两行。 |
+| 中文 IME composition start | 保留原文和待替换选区，暂不触发 `onChange`。 |
 | 中文 IME composition update | 绘制拼音预览并参与折行，尚不提交真实值。 |
-| 中文 IME composition end | 写入最终文本，折叠选区，触发 `onChange`。 |
+| 中文 IME composition end | 确认后写入最终文本，折叠选区，值变化时触发 `onChange`。 |
 | 粘贴 | 读取剪贴板文本，保留换行，替换当前选区或插入到光标位置。 |
 | `Ctrl/Cmd + A` | 选择全部文本。 |
 | `Ctrl/Cmd + C` | 复制选区。 |
 | `Ctrl/Cmd + X` | 剪切选区并同步内容。 |
-| `Ctrl/Cmd + Z` | 依赖共享输入器的撤销结果同步当前行。 |
+| `Ctrl/Cmd + Z` | 撤销编辑并恢复光标与选区，支持跨行替换、换行、粘贴和中文确认。 |
+| `Ctrl/Cmd + Shift + Z`、`Ctrl + Y` | 重做最近一次撤销。 |
 | Escape | 失焦。 |
 | Tab / Shift+Tab | 由 `FocusManager` 在焦点范围内移动焦点。 |
 
 TextArea 支持“拖选后直接输入替换选区”。普通字符、Enter、中文输入和粘贴都会先处理当前选区，再写入新内容。
+
+最多保留 100 次编辑，所有记录的前后文本合计不超过 200 万个 UTF-16 代码单元。外部赋值会清空历史，撤销后再编辑会清空重做记录。
 
 ## 中文输入
 

@@ -156,6 +156,18 @@ describe('RenderTextBox input lifecycle', () => {
     field.dispose()
   })
 
+  it('repaints the last transient caret bounds on blur', () => {
+    const field = new RenderTextBox({ value: 'abc' })
+    const repaint = vi.spyOn(field, 'markNeedsTransientPaint')
+    field.focusIn()
+    const bounds = repaint.mock.calls.at(-1)?.[0]
+    expect(bounds).toBeDefined()
+    repaint.mockClear()
+    field.focusOut()
+    expect(repaint).toHaveBeenCalledWith(bounds)
+    field.dispose()
+  })
+
   it('emits blur once when focus leaves the field', () => {
     const onBlur = vi.fn()
     const field = new RenderTextBox({
@@ -1228,4 +1240,19 @@ describe('raw insertion validation',()=>{
   expect((field as any)._replaceSelectionWithText('好','paste').changed).toBe(true)
   field.dispose()
  })
+})
+
+it('undoes a paste over a backward selection and redoes it without losing the original direction', () => {
+  const field = new RenderTextBox({ value: 'ABCDE' })
+  field.focusIn()
+  const ta = inputElement()
+  ta.setSelectionRange(1, 4, 'backward')
+  ta.dispatchEvent(pasteEvent('x'))
+  expect(field.value).toBe('AxE')
+  ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true }))
+  expect(field.value).toBe('ABCDE')
+  expect([ta.selectionStart, ta.selectionEnd, ta.selectionDirection]).toEqual([1, 4, 'backward'])
+  ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, cancelable: true }))
+  expect(field.value).toBe('AxE')
+  field.dispose()
 })

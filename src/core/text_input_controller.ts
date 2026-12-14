@@ -46,15 +46,19 @@ export class TextInputController {
   private _compositionText = ''
   private _cursorTimerDisposer?: DisposeFn
   private _sessionHandle?: TextInputSessionHandle
+  private _secureSession = false
   private _sessionState = createTextInputSessionState('')
   private _disposables = new DisposableBag()
   private readonly _onInvalidate: (reason: TextInputInvalidateReason) => void
+  private readonly _directionalSelection: boolean
   private readonly _port: TextInputPort
 
   constructor(opts?: {
     onInvalidate?: (reason: TextInputInvalidateReason) => void
     port?: TextInputPort
+    directionalSelection?: boolean
   }) {
+    this._directionalSelection = opts?.directionalSelection ?? false
     this._onInvalidate = opts?.onInvalidate ?? (() => {})
     this._port = opts?.port ?? resolveDefaultTextInputPort()
   }
@@ -94,6 +98,7 @@ export class TextInputController {
       inputPurpose: options?.inputPurpose ?? 'text',
       multiline: options?.multiline ?? false,
       secure: options?.secure ?? false,
+      ...(this._directionalSelection ? { directionalSelection: true } : {}),
       focus: options?.focus !== false,
       state: this._sessionState,
     }, {
@@ -103,6 +108,7 @@ export class TextInputController {
       this._stopCursorTimer()
       throw new Error('TextInputPort returned an invalid session handle')
     }
+    this._secureSession = options?.secure ?? false
     this._sessionHandle = handle
   }
 
@@ -113,10 +119,14 @@ export class TextInputController {
     if (handle) this._port.endSession(handle, reason)
     this._composing = false
     this._compositionText = ''
-    this._sessionState = cloneTextInputSessionState({
-      ...this._sessionState,
-      composition: null,
-    })
+    if (this._secureSession) {
+      this._sessionState = createTextInputSessionState('')
+      this._selection.collapse(0)
+      this._cursorPos = 0
+      this._secureSession = false
+    } else {
+      this._sessionState = cloneTextInputSessionState({ ...this._sessionState, composition: null })
+    }
     this.resetBlink()
   }
 
@@ -139,11 +149,14 @@ export class TextInputController {
     opts?: { cursorPos?: number; syncComposer?: boolean },
   ): void {
     this._cursorPos = opts?.cursorPos ?? end
-    this._selection.setNormalizedRange(start, end)
+    const backward = this._directionalSelection && start < end && this._cursorPos === start
+    if (backward) this._selection.setRange(end, start)
+    else this._selection.setNormalizedRange(start, end)
     if (opts?.syncComposer) {
       const textLength = this._sessionState.text.length
       this._updatePortState({
         selection: {
+          ...(backward ? { backward: true } : {}),
           start: Math.max(0, Math.min(textLength, Math.min(start, end))),
           end: Math.max(0, Math.min(textLength, Math.max(start, end))),
         },
@@ -161,6 +174,7 @@ export class TextInputController {
       const textLength = this._sessionState.text.length
       this._updatePortState({
         selection: {
+          ...(this._directionalSelection && this._selection.hasRange && focus === this._selection.start ? { backward: true } : {}),
           start: Math.max(0, Math.min(textLength, this._selection.start)),
           end: Math.max(0, Math.min(textLength, this._selection.end)),
         },
@@ -173,11 +187,7 @@ export class TextInputController {
     if (this._sessionHandle && isReadableSessionPort(this._port)) {
       this._sessionState = this._port.readSessionState(this._sessionHandle)
     }
-    this._cursorPos = this._sessionState.selection.start
-    this._selection.setNormalizedRange(
-      this._sessionState.selection.start,
-      this._sessionState.selection.end,
-    )
+    this._acceptSelection(this._sessionState.selection)
   }
 
   clampSelection(maxLength: number): void {
@@ -338,8 +348,10 @@ export class TextInputController {
   }
 
   private _acceptSelection(selection: TextInputRange): void {
-    this._cursorPos = selection.start
-    this._selection.setNormalizedRange(selection.start, selection.end)
+    const backward = this._directionalSelection && selection.backward
+    this._cursorPos = this._directionalSelection && !backward ? selection.end : selection.start
+    if (backward) this._selection.setRange(selection.end, selection.start)
+    else this._selection.setNormalizedRange(selection.start, selection.end)
   }
 
   private _updatePortState(

@@ -145,12 +145,13 @@ export class InputComposer {
   get composing(): boolean { return this._composing }
   get value(): string { return this._ta.value }
   get selectionStart(): number { return this._ta.selectionStart ?? this._ta.value.length }
+  get selectionBackward(): boolean { return this._ta.selectionDirection === 'backward' }
   get selectionEnd(): number { return this._ta.selectionEnd ?? this._ta.value.length }
   get hasSession(): boolean { return this._session !== null }
   ownsSession(token: InputSessionToken): boolean { return this._sessionToken === token }
 
-  setSelection(start: number, end: number): void {
-    this._ta.setSelectionRange(start, end)
+  setSelection(start: number, end: number, backward = false): void {
+    this._ta.setSelectionRange(start, end, backward ? 'backward' : 'none')
   }
 
   // 开始一个输入会话
@@ -178,7 +179,10 @@ export class InputComposer {
     this._sessionToken = null
     this._composing = false
     this._isolateNativeEvents = false
-    if (retire) this._replaceTextarea(false)
+    if (retire) {
+      this._ta.value = ''
+      this._replaceTextarea(false)
+    }
     previous?.onSessionEnd?.()
   }
 
