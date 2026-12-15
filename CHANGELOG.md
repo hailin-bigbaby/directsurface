@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.1 — 2026-12-15
+
 - Date-time pickers with second precision now show “此刻” (Now). Clicking it confirms the current local date and time immediately. Selecting a calendar day still allows time editing before confirmation.
 
 ## 0.5.0 — 2026-12-14
