@@ -76,8 +76,7 @@ export type ISODate = string
 export interface CalendarTime extends TimeParts {}
 export type CalendarTimePrecision = TimePrecision
 
-function currentTime(): CalendarTime {
-  const d = new Date()
+function currentTime(d = new Date()): CalendarTime {
   return { hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() }
 }
 
@@ -339,7 +338,12 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     }
     const layout = this._layout(popupContext)
     const footer = this._footerBtnAt(point, layout)
-    if (footer === 'today') { this._selectDate(today()); this._finishCalendarSelection(); return }
+    if (footer === 'today') {
+      const now = this._useNowShortcut ? new Date() : undefined
+      this._selectDate(now ? { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() } : today())
+      this._finishCalendarSelection(now)
+      return
+    }
     if (footer === 'clear') { this._clearAndClose(); return }
     if (footer === 'ok') { this._confirmAndClose(undefined, true); return }
     if (footer === 'cancel') { this.close(); return }
@@ -357,15 +361,19 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     if (selected) this._finishCalendarSelection()
   }
 
-  private _finishCalendarSelection(): void {
-    // A calendar choice supersedes unfinished date digits. Time is independent
-    // and can still commit its pending segment without rewriting the chosen date.
-    if (isPopupTimeSegment(this._activeSegment)) this._commitActiveSegment()
+  private get _useNowShortcut(): boolean {
+    return this._showTime && this._timePrecision === 'second' && this._calendar.selectionPrecision === 'day'
+  }
+
+  private _finishCalendarSelection(now?: Date): void {
+    // Only the Now shortcut replaces pending time digits as well as the date.
+    if (now) this._selectedTime = currentTime(now)
+    else if (isPopupTimeSegment(this._activeSegment)) this._commitActiveSegment()
     this._activeSegment = null
     this._segmentInputBuffer = ''
     this._segmentInputFresh = true
     this._hoveredSegment = null
-    if (this._confirmOnDateClick && !this._showTime) {
+    if (now || (this._confirmOnDateClick && !this._showTime)) {
       this._confirmAndClose()
       return
     }
@@ -796,7 +804,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     const footerY = py + ph - layout.footerH
     dl.line(px + s.padding, footerY, px + pw - s.padding, footerY, s.separator, 1)
     const footerBtns: Array<{ key: 'today' | 'clear' | 'ok' | 'cancel'; label: string }> = [
-      { key: 'today', label: '今天' },
+      { key: 'today', label: this._useNowShortcut ? '此刻' : '今天' },
       ...(this._clearable ? [{ key: 'clear' as const, label: '清空' }] : []),
       { key: 'ok', label: '确定' },
       { key: 'cancel', label: '取消' },

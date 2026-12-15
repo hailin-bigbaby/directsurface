@@ -1673,15 +1673,40 @@ describe('calendar click confirmation by date mode', () => {
     popup.dispose()
   })
 
-  it.each([false, true])('applies the same mode distinction to the Today shortcut, showTime=%s', showTime => {
-    const { field, popup, change } = picker(showTime)
+  it('confirms the local date and time at click, replacing pending digits across midnight', () => {
+    const { field, popup, change, values } = picker(true)
+    const hour = popup.debugState().segments.hour!
+    click(popup, hour.x + hour.w / 2, hour.y + hour.h / 2)
+    popup.onKeyDown(new KeyboardEvent('keydown', { key: '2', cancelable: true }))
+    vi.setSystemTime(new Date(2026, 11, 1, 0, 3, 7))
+    footer(popup, 'today')
+    expect(field.value).toBe('2026-12-01T00:03:07')
+    expect(popup.visible).toBe(false)
+    expect(change).toHaveBeenCalledOnce()
+    expect(values).toHaveBeenCalledOnce()
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ value: field.value, reason: 'selection' }))
+    field.dispose()
+  })
+
+  it('keeps the proposed current date and time open when the host rejects confirmation', () => {
+    const popup = new DatePickerPopup(), onSelect = vi.fn(() => false)
+    popup.open({ anchor: staticAnchor(10, 10, 180, 24), selected: null, showTime: true,
+      selectedTime: { hour: 1, minute: 2, second: 3 }, onSelect, onClose: vi.fn() })
+    footer(popup, 'today')
+    expect(onSelect).toHaveBeenCalledOnce()
+    expect(onSelect).toHaveBeenCalledWith({ year: 2026, month: 11, day: 30 }, { hour: 10, minute: 15, second: 30 })
+    expect(popup.visible).toBe(true)
+    popup.dispose()
+  })
+
+  it.each([false, true])('preserves Today for date-only and minute precision, showTime=%s', showTime => {
+    const { field, popup, change } = picker(showTime, 'minute')
     footer(popup, 'today')
     expect(popup.visible).toBe(showTime)
     if (showTime) {
-      expect(field.value).toBe('')
       expect(change).not.toHaveBeenCalled()
       footer(popup, 'ok')
-      expect(field.value).toBe('2026-11-30T00:00:00')
+      expect(field.value).toBe('2026-11-30T00:00')
     } else expect(field.value).toBe('2026-11-30')
     expect(change).toHaveBeenCalledOnce()
     field.dispose()
