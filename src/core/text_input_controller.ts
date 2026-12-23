@@ -94,7 +94,7 @@ export class TextInputController {
   ): void {
     this.endSession('replaced')
     this.resetBlink()
-    this._startCursorTimer()
+    const port = this._port
     this._sessionState = createTextInputSessionState(initialValue)
     if (options?.readOnly) {
       this._sessionState = cloneTextInputSessionState({
@@ -102,7 +102,7 @@ export class TextInputController {
         readOnly: true,
       })
     }
-    const handle = this._port.beginSession({
+    const handle = port.beginSession({
       contractVersion: textInputContractVersion,
       windowId: options?.windowId ?? 'window-1',
       inputPurpose: options?.inputPurpose ?? 'text',
@@ -115,18 +115,21 @@ export class TextInputController {
       dispatch: event => this._dispatchPortEvent(event, handlers),
     })
     if (!handle || typeof handle.sessionId !== 'string' || handle.sessionId.length === 0) {
-      this._stopCursorTimer()
       throw new Error('TextInputPort returned an invalid session handle')
     }
     this._secureSession = options?.secure ?? false
+    this._sessionPort = port
     this._sessionHandle = handle
+    this._startCursorTimer()
   }
 
   endSession(reason: TextInputEndReason = 'blur'): void {
     this._stopCursorTimer()
     const handle = this._sessionHandle
+    const port = this._sessionPort
     this._sessionHandle = undefined
-    if (handle) this._port.endSession(handle, reason)
+    this._sessionPort = undefined
+    if (handle) port?.endSession(handle, reason)
     this._composing = false
     this._compositionText = ''
     if (this._secureSession) {

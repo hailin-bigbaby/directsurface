@@ -8,7 +8,6 @@ import { KeyboardBindingController } from '../core/keyboard_binding_controller'
 import { OverlayInvalidator } from '../core/overlay_invalidator'
 import {
   PopupManager,
-  type Popup,
   type PopupAnchorMode,
   type PopupContext,
 } from '../core/popup_manager'
@@ -225,20 +224,6 @@ export interface RuntimeManagedTargetOptions {
 
 function supportsSizeSync(target: RuntimeManagedTarget): target is RuntimeSizeTarget {
   return typeof target === 'function' || typeof (target as Partial<RuntimeSizeDependent>).updateCanvas === 'function'
-}
-
-interface PaintablePopup extends Popup {
-  overlayLayer?: string
-  paint(context: PaintContext, offset?: Offset): void
-}
-
-function isPaintablePopup(popup: Popup): popup is PaintablePopup {
-  return typeof (popup as Partial<PaintablePopup>).paint === 'function'
-}
-
-function getPopupLayer(popup: Popup): string {
-  const layer = (popup as Partial<PaintablePopup>).overlayLayer
-  return typeof layer === 'string' && layer.length > 0 ? layer : 'overlay'
 }
 
 function normalizeCaptureScale(scale: number | undefined, dpr: number): number {
@@ -1569,11 +1554,7 @@ export class RuntimeHost {
 
   private _paintPopupLayer(context: PaintContext, layer: string): void {
     context.setTheme?.(this.pipelineOwner.theme)
-    for (const popup of PopupManager.instance.stack) {
-      if (!isPaintablePopup(popup)) continue
-      if (getPopupLayer(popup) !== layer) continue
-      PopupManager.instance.withContextFor(popup, () => popup.paint(context))
-    }
+    PopupManager.instance.paintLayer(context, layer)
   }
 
   private _createPopupContext(

@@ -368,11 +368,16 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
           hovered: item.key === this._hoveredKey,
           focused: this._focused && FocusManager.keyboardFocusVisible && index === this._focusedIndex,
         }
-        if (rowState.disabled || rowState.selected || rowState.hovered) {
-          dl.fillRect(x, rowY, contentW, this._rowHeight, resolveBgColor(s.rowBg, rowState), 0)
+        const rowInsetX = 4
+        const rowInsetY = 1
+        const rowRadius = s.borderRadius > 0 ? Math.min(s.borderRadius, 4) : 0
+        const rowDrawW = Math.max(0, contentW - rowInsetX * 2)
+        const rowDrawH = Math.max(0, this._rowHeight - rowInsetY * 2)
+        if ((rowState.disabled || rowState.selected || rowState.hovered) && rowDrawW > 0 && rowDrawH > 0) {
+          dl.fillRect(x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, resolveBgColor(s.rowBg, rowState), rowRadius)
         }
-        if (!rowState.disabled && rowState.focused) {
-          dl.strokeRect(x + 1, rowY + 1, Math.max(0, contentW - 2), this._rowHeight - 2, resolveBgColor(s.rowBorder, 'focused'), 1, 0)
+        if (!rowState.disabled && rowState.focused && rowDrawW > 2 && rowDrawH > 2) {
+          dl.strokeRect(x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, resolveBgColor(s.rowBorder, 'focused'), 1.5, rowRadius)
         }
 
         let cursorX = x + s.paddingH
@@ -477,7 +482,7 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
   }
 
   private _clearInteractionState(): void {
-    if (typeof window !== 'undefined' && FocusManager.instance.current === this) {
+    if (FocusManager.available && FocusManager.instance.current === this) {
       FocusManager.instance.clearFocusOf(this)
     } else if (this._focused) {
       this.focusOut()

@@ -319,7 +319,7 @@ describe('RenderToolbar', () => {
 
     expect(focused.strokeStyles).toContain(colorToCSS({
       ...style.focusedBorder,
-      a: Math.min(0.84, Math.max(0.4, style.focusedBorder.a * 0.76)),
+      a: Math.min(1, Math.max(0.75, style.focusedBorder.a)),
     }))
 
     toolbar.disabled = true

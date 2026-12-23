@@ -130,7 +130,8 @@ const rows = buildPropertyGridRows({ object }, textObjectSchema)
 | `description` / `status` / `errorText` | 辅助说明和状态提示。 |
 | `unit` / `step` | 数字编辑的单位和步进元数据。unit 不进入编辑草稿。 |
 | `min` / `max` / `decimals` | 数字编辑的范围和精度；未指定 decimals 时根据 step 和当前值推导。 |
-| `clearable` | enum、color、date 是否允许提交空值，默认 false。 |
+| `numberStepBase` | 数字草稿和原值都为空时的步进起点，默认 0。例如起点为 10、步长为 2 时，按上箭头得到 12。 |
+| `clearable` | number、enum、color、date 是否允许提交空值，默认 false。数字清空后提交空字符串。 |
 
 ## 交互行为
 

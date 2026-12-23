@@ -34,7 +34,7 @@ import {
 
 ```ts
 const series = [{
-  name: '检验完成',
+  name: '质检完成',
   data: [
     { x: new Date('2026-05-01T00:00:00'), y: 12 },
     { x: new Date('2026-05-01T01:00:00'), y: 18 },

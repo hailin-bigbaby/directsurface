@@ -71,8 +71,8 @@ const departmentRoots: TreeNode<{ py?: string }>[] = [
     label: 'Team group A',
     selectable: false,
     children: [
-      { key: 'dept-cardiology', label: 'TeamAlpha', data: { py: 'xnk' } },
-      { key: 'dept-respiratory', label: 'TeamDevice', data: { py: 'hxk' } },
+      { key: 'dept-design', label: 'TeamAlpha', data: { py: 'xnk' } },
+      { key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } },
     ],
   },
 ]
@@ -286,7 +286,7 @@ const searchableDepartmentRoots: TreeNode<{ py?: string }>[] = [
   {
     key: 'dept-internal',
     label: 'Team group A',
-    children: [{ key: 'dept-respiratory', label: 'TeamDevice', data: { py: 'hxk' } }],
+    children: [{ key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } }],
   },
 ]
 const queryProcessor = defaultDropTreeEditQueryProcessor<{ py?: string }>(
@@ -319,7 +319,7 @@ const customDepartmentRoots: TreeNode<{ py: string }>[] = [
     key: 'dept-internal',
     label: 'Team group A',
     data: { py: 'nkxt' },
-    children: [{ key: 'dept-respiratory', label: 'TeamDevice', data: { py: 'hxk' } }],
+    children: [{ key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } }],
   },
 ]
 const customTree = new RenderDropTreeEdit<{ py: string }>({
@@ -439,12 +439,12 @@ const clearableDepartmentRoots: TreeNode[] = [
   {
     key: 'dept-internal',
     label: 'Team group A',
-    children: [{ key: 'dept-cardiology', label: 'TeamAlpha' }],
+    children: [{ key: 'dept-design', label: 'TeamAlpha' }],
   },
 ]
 const clearableTree = new RenderDropTreeEdit({
   roots: clearableDepartmentRoots,
-  value: 'dept-cardiology',
+  value: 'dept-design',
   clearable: true,
   onChange: (value, node) => {
     state.departmentId = value
@@ -518,7 +518,7 @@ const requiredDepartmentRoots: TreeNode<{ py?: string }>[] = [
   {
     key: 'dept-internal',
     label: 'Team group A',
-    children: [{ key: 'dept-cardiology', label: 'TeamAlpha', data: { py: 'xnk' } }],
+    children: [{ key: 'dept-design', label: 'TeamAlpha', data: { py: 'xnk' } }],
   },
 ]
 const requiredDepartmentTree = new RenderDropTreeEdit({

@@ -29,8 +29,8 @@ describe('RenderPropertyGrid', () => {
     const grid = new RenderPropertyGrid({
       rows: [
         { group: '节点', name: 'type', value: 'data-ele-text' },
-        { group: '标识', name: 'id', value: 'chiefComplaint' },
-        { group: '标识', name: 'caption', value: '主诉' },
+        { group: '标识', name: 'id', value: 'projectSummary' },
+        { group: '标识', name: 'caption', value: '摘要' },
       ],
     })
 
@@ -906,6 +906,29 @@ describe('RenderPropertyGrid', () => {
     expect(grid.rows[0]?.value).toBe('20')
 
     grid.dispose()
+  })
+
+  it('steps from the configured base and accepts clearing an optional number', () => {
+    const grid = new RenderPropertyGrid({
+      rows: [{ id: 'qty', group: 'Basic', name: 'Qty', value: '', editable: true,
+        editor: 'number', numberStepBase: 10, step: 2, clearable: true }],
+    })
+    try {
+      layout(grid)
+      expect(grid.requestEdit('Basic', 'Qty')).toBe(true)
+      const input = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+      expect(grid.commitEdit()).toBe(true)
+      expect(grid.rows[0]?.value).toBe('12')
+      expect(grid.requestEdit('Basic', 'Qty')).toBe(true)
+      const next = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+      next.value = ''
+      next.dispatchEvent(new Event('input', { bubbles: true }))
+      expect(grid.commitEdit()).toBe(true)
+      expect(grid.rows[0]?.value).toBe('')
+    } finally {
+      grid.dispose()
+    }
   })
 
   it('rejects number prefixes instead of accepting parseFloat-style trailing text', () => {

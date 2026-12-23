@@ -23,7 +23,7 @@ import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
-import { drawPopupPanel } from '../rendering/popup_painter'
+import { drawPopupPanel, drawPopupResizeGrip } from '../rendering/popup_painter'
 import {
   blendColor,
   deriveGridCellStyle,
@@ -419,6 +419,10 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
       this._searchInput.paint(context, layout.searchRect, context.theme)
     }
     if (this._grid) {
+      const innerRadius = layout.popupStyle.borderRadius > 0
+        ? Math.max(2, layout.popupStyle.borderRadius - 2)
+        : 0
+      dl.pushRoundedClip(layout.gridRect.x, layout.gridRect.y, layout.gridRect.w, layout.gridRect.h, innerRadius)
       this._grid.paint(context, this._grid.offset)
       if (this.filteredRoots.length === 0) {
         const bodyY = layout.gridRect.y + layout.headerH
@@ -436,7 +440,10 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
         )
         dl.popClip()
       }
+      dl.popClip()
     }
+    const footerLineY = layout.gridRect.y + layout.gridRect.h + 0.5
+    dl.line(layout.panelX + 1, footerLineY, layout.panelX + layout.panelW - 1, footerLineY, context.theme.borderSubtle, 1)
     this._paintResizeGrip(dl, layout)
   }
 
@@ -548,6 +555,7 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
       sortable: false,
       resizableColumns: false,
       reserveScrollbars: false,
+      appearance: 'flush',
       defaultExpandedKeys: this._defaultExpandedKeys(),
       onSelect: select,
       onActivate: select,
@@ -677,13 +685,14 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
     const colWidths = this._columns.map(column => column.width ?? flexW)
     const minGridH = headerH + itemH
     const naturalGridH = headerH + visibleCount * itemH
-    const minPanelH = searchH + minGridH + popupStyle.padding * 2
-    const requestedPanelH = this.panelHeightOverride ?? (searchH + naturalGridH + popupStyle.padding * 2)
+    const footerH = DropTreeGridPopup.RESIZE_GRIP_SIZE
+    const minPanelH = searchH + minGridH + popupStyle.padding + footerH
+    const requestedPanelH = this.panelHeightOverride ?? (searchH + naturalGridH + popupStyle.padding + footerH)
     const maxPanelH = Math.max(minPanelH, popupContext.viewport.height - 8)
     const panelH = Math.max(minPanelH, Math.min(requestedPanelH, maxPanelH))
-    const gridH = Math.max(minGridH, panelH - searchH - popupStyle.padding * 2)
+    const gridH = Math.max(minGridH, panelH - searchH - popupStyle.padding - footerH)
 
-    let panelY = anchorRect.y + anchorRect.h + 2
+    let panelY = anchorRect.y + anchorRect.h + 4
     if (panelY + panelH > (popupContext.viewport.y ?? 0) + popupContext.viewport.height - 4) panelY = anchorRect.y - panelH - 4
     const panelRect = clampRectToPopupViewport({ x: anchorRect.x, y: panelY, width: panelW, height: panelH }, popupContext, 4)
     const panelX = panelRect.x
@@ -757,15 +766,7 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
       this.panelResizing ? 'pressed' : this.panelResizeGripHovered ? 'hovered' : 'normal',
     )
     const grip = layout.resizeGripRect
-    const baseX = grip.x + grip.w - 2
-    const baseY = grip.y + grip.h - 2
-    const gap = 4
-    const dotRadius = 1.5
-    for (let i = 0; i < 3; i += 1) {
-      for (let j = 0; j < 3 - i; j += 1) {
-        dl.fillCircle(baseX - i * gap, baseY - j * gap, dotRadius, gripColor)
-      }
-    }
+    drawPopupResizeGrip(dl, grip.x, grip.y, grip.w, grip.h, gripColor)
   }
 }
 
@@ -1048,7 +1049,7 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
   focusOut(): void { this._searchSession.focusOut() }
 
   requestFocus(): void {
-    if (this.disabled || this.readonly || typeof window === 'undefined') return
+    if (this.disabled || this.readonly || !FocusManager.available) return
     FocusManager.instance.setFocus(this)
   }
 
@@ -1056,7 +1057,7 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
     this._invalidateTextActivation()
     this._popup.close()
     this._resetQueryPresentation()
-    if (typeof window === 'undefined') {
+    if (!FocusManager.available) {
       this.focusOut()
       return
     }

@@ -1034,6 +1034,8 @@ export class AppOverlayService {
         window.setShowCloseButton(true)
         window.setShowMaximizeButton(false)
         this._showWindow(window, options, true)
+        mounted = true
+        if (window.disposed || record.settled) { settle(false); return }
         this._modalWindowHost?.centerWindowInViewport(window)
         if (window.disposed || record.settled) { settle(false); return }
         record.cleanup = window.manage(() => settle(false))

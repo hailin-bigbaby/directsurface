@@ -30,19 +30,19 @@ const departmentRoots: TreeNode<{ py?: string }>[] = [
     checkable: false,
     data: { py: 'nkxt' },
     children: [
-      { key: 'dept-cardiology', label: 'TeamAlpha', data: { py: 'xnk' } },
-      { key: 'dept-respiratory', label: 'TeamDevice', data: { py: 'hxk' } },
+      { key: 'dept-design', label: 'TeamAlpha', data: { py: 'xnk' } },
+      { key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } },
     ],
   },
   {
-    key: 'dept-surgery',
+    key: 'dept-supply',
     label: 'Team group B',
     selectable: false,
     checkable: false,
     data: { py: 'wkxt' },
     children: [
-      { key: 'dept-general-surgery', label: 'TeamGeneral', data: { py: 'pwk' } },
-      { key: 'dept-neurosurgery', label: 'TeamSpecial', data: { py: 'sjwk' } },
+      { key: 'dept-operations', label: 'TeamGeneral', data: { py: 'pwk' } },
+      { key: 'dept-logistics', label: 'TeamSpecial', data: { py: 'sjwk' } },
     ],
   },
 ]
@@ -127,18 +127,18 @@ describe('RenderDropCheckTreeEdit', () => {
     const blur = vi.fn()
     const field = new RenderDropCheckTreeEdit({
       roots: departmentRoots,
-      checkedKeys: ['dept-cardiology'],
+      checkedKeys: ['dept-design'],
       onChange,
     })
     field.performLayout(constraints, layoutContext)
     field.subscribeValueChange(valueChange)
     field.subscribeBlur(blur)
 
-    const modelValue = ['dept-general-surgery']
+    const modelValue = ['dept-operations']
     field.setValue(modelValue)
-    modelValue.push('dept-neurosurgery')
+    modelValue.push('dept-logistics')
 
-    expect(field.getValue()).toEqual(['dept-general-surgery'])
+    expect(field.getValue()).toEqual(['dept-operations'])
     expect(onChange).not.toHaveBeenCalled()
     expect(valueChange).not.toHaveBeenCalled()
 
@@ -146,11 +146,11 @@ describe('RenderDropCheckTreeEdit', () => {
     field.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))
     const popup = PopupManager.instance.top as any
     const selectedNodes = [departmentRoots[0]!.children![0]!]
-    popup._onCheck(['dept-cardiology'], selectedNodes)
+    popup._onCheck(['dept-design'], selectedNodes)
 
     expect(valueChange).toHaveBeenCalledWith({
-      value: ['dept-cardiology'],
-      previousValue: ['dept-general-surgery'],
+      value: ['dept-design'],
+      previousValue: ['dept-operations'],
       reason: 'selection',
       detail: selectedNodes,
     })
@@ -249,7 +249,7 @@ describe('RenderDropCheckTreeEdit', () => {
 
   it('closes query presentation on Escape Tab disabled and exposes checked debug state', () => {
     setPopupTestContext()
-    const field = createDropCheckTree(['dept-cardiology'])
+    const field = createDropCheckTree(['dept-design'])
     FocusManager.instance.setFocus(field)
 
     inputField(field, 'Special')
@@ -259,11 +259,11 @@ describe('RenderDropCheckTreeEdit', () => {
       queryText: 'Special',
       showQueryInField: true,
       displayText: 'Special',
-      checkedKeys: ['dept-cardiology'],
+      checkedKeys: ['dept-design'],
       checkedLabel: 'TeamAlpha',
       filteredCount: 2,
     })
-    expect(field.debugState().expandedKeys).toContain('dept-surgery')
+    expect(field.debugState().expandedKeys).toContain('dept-supply')
 
     expect(field.onKeyDown(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))).toBe(false)
     expect(field.debugState()).toMatchObject({
@@ -281,7 +281,7 @@ describe('RenderDropCheckTreeEdit', () => {
       queryText: '',
       showQueryInField: false,
       disabled: true,
-      checkedKeys: ['dept-cardiology'],
+      checkedKeys: ['dept-design'],
       checkedLabel: 'TeamAlpha',
     })
   })
@@ -311,10 +311,10 @@ describe('RenderDropCheckTreeEdit', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
     window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }))
 
-    expect(field.checkedKeys).toEqual(['dept-cardiology'])
+    expect(field.checkedKeys).toEqual(['dept-design'])
     expect(onChange).toHaveBeenCalledWith(
-      ['dept-cardiology'],
-      [expect.objectContaining({ key: 'dept-cardiology', label: 'TeamAlpha' })],
+      ['dept-design'],
+      [expect.objectContaining({ key: 'dept-design', label: 'TeamAlpha' })],
     )
     expect(paintField(field)).toContain('TeamAlpha')
   })
@@ -323,11 +323,11 @@ describe('RenderDropCheckTreeEdit', () => {
     setPopupTestContext()
     const field = new RenderDropCheckTreeEdit({
       roots: [{
-        key: 'medical-tech',
+        key: 'engineering',
         label: 'Team group C',
         children: [
           { key: 'lab', label: 'TeamInspection' },
-          { key: 'imaging', label: '影像Team' },
+          { key: 'graphics', label: '设计组' },
         ],
       }],
       searchable: false,
@@ -358,7 +358,7 @@ describe('RenderDropCheckTreeEdit', () => {
     })
 
     const afterLayout = popup._layout(PopupManager.instance.context)
-    expect(field.checkedKeys).toEqual(['lab', 'imaging'])
+    expect(field.checkedKeys).toEqual(['lab', 'graphics'])
     expect(tree.expandedKeys).toEqual([])
     expect(afterLayout.panelH).toBe(beforeLayout.panelH)
     expect(afterLayout.treeRect.h).toBe(beforeLayout.treeRect.h)
@@ -393,7 +393,7 @@ describe('RenderDropCheckTreeEdit', () => {
     const onChange = vi.fn()
     const field = new RenderDropCheckTreeEdit({
       roots: departmentRoots,
-      checkedKeys: ['dept-cardiology', 'dept-respiratory'],
+      checkedKeys: ['dept-design', 'dept-support'],
       clearable: true,
       onChange,
     })
@@ -412,7 +412,7 @@ describe('RenderDropCheckTreeEdit', () => {
 
   it('syncs popup roots after rebinding while preserving checked keys', () => {
     setPopupTestContext()
-    const field = createDropCheckTree(['dept-cardiology'])
+    const field = createDropCheckTree(['dept-design'])
     FocusManager.instance.setFocus(field)
 
     inputField(field, 'Team')
@@ -424,12 +424,12 @@ describe('RenderDropCheckTreeEdit', () => {
         label: 'TeamSupport',
         data: { py: 'zcpt' },
         children: [
-          { key: 'dept-medical-record', label: 'TeamArchive', data: { py: 'bak' } },
+          { key: 'dept-project-record', label: 'TeamArchive', data: { py: 'bak' } },
         ],
       },
     ]
 
-    expect(field.checkedKeys).toEqual(['dept-cardiology'])
+    expect(field.checkedKeys).toEqual(['dept-design'])
     expect(popup._tree.roots.map((node: TreeNode<any>) => node.label)).toEqual(['TeamSupport'])
     expect(field.debugState().filteredCount).toBe(2)
   })
@@ -438,7 +438,7 @@ describe('RenderDropCheckTreeEdit', () => {
     setPopupTestContext()
     const field = new RenderDropCheckTreeEdit({
       roots: departmentRoots,
-      checkedKeys: ['dept-cardiology'],
+      checkedKeys: ['dept-design'],
       readonly: true,
     })
     field.performLayout(constraints, layoutContext)
@@ -471,13 +471,13 @@ describe('RenderDropCheckTreeEdit', () => {
       type: 'down',
     })
     let popup = PopupManager.instance.top as any
-    expect(popup._tree.expandedKeys).toEqual(['dept-internal', 'dept-surgery'])
+    expect(popup._tree.expandedKeys).toEqual(['dept-internal', 'dept-supply'])
     popup.close()
 
     const customField = new RenderDropCheckTreeEdit({
       roots: departmentRoots,
       searchable: false,
-      checkedKeys: ['dept-general-surgery'],
+      checkedKeys: ['dept-operations'],
       expandedKeysOnOpen: ['dept-internal'],
     })
     customField.performLayout(constraints, layoutContext)
@@ -487,14 +487,14 @@ describe('RenderDropCheckTreeEdit', () => {
       type: 'down',
     })
     popup = PopupManager.instance.top as any
-    expect(popup._tree.expandedKeys).toEqual(['dept-internal', 'dept-surgery'])
+    expect(popup._tree.expandedKeys).toEqual(['dept-internal', 'dept-supply'])
   })
 
   it('exposes full checked labels in tooltip when the trigger summary is abbreviated or clipped', () => {
     const measureWidth = vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => String(text).length * 8)
     const field = new RenderDropCheckTreeEdit({
       roots: departmentRoots,
-      checkedKeys: ['dept-cardiology', 'dept-respiratory', 'dept-general-surgery'],
+      checkedKeys: ['dept-design', 'dept-support', 'dept-operations'],
       maxSummaryItems: 2,
     })
     field.performLayout({
@@ -548,18 +548,18 @@ describe('DropCheckTreeEdit inline search', () => {
       return children.length ? [{ ...root, children }] : []
     })
     inputField(field, 'anything')
-    popupOf(field)._tree.setNavigationKey('dept-cardiology')
+    popupOf(field)._tree.setNavigationKey('dept-design')
     keyField(field, 'Enter')
-    expect(field.checkedKeys).toEqual(['dept-cardiology'])
+    expect(field.checkedKeys).toEqual(['dept-design'])
     expect(popupOf(field).navigationKey).toBe(null)
     keyField(field, 'Enter')
-    expect(field.checkedKeys).toEqual(['dept-cardiology'])
+    expect(field.checkedKeys).toEqual(['dept-design'])
     field.dispose()
   })
 
   it('keeps the native search empty instead of copying the summary and preserves hidden selections', () => {
     setPopupTestContext()
-    const field = createDropCheckTree(['dept-cardiology'])
+    const field = createDropCheckTree(['dept-design'])
     const change = vi.fn(), valueChange = vi.fn(), blur = vi.fn()
     field.onChange = change; field.subscribeValueChange(valueChange); field.subscribeBlur(blur)
     expect(paintField(field)).toContain('TeamAlpha')
@@ -571,17 +571,17 @@ describe('DropCheckTreeEdit inline search', () => {
     expect(popupOf(field)._layout(PopupManager.instance.context).searchRect).toBe(null)
     expect(keyField(field, 'Enter')).toBe(true)
     expect(change).not.toHaveBeenCalled()
-    for (const key of ['dept-internal', 'dept-respiratory']) {
+    for (const key of ['dept-internal', 'dept-support']) {
       keyField(field, 'ArrowDown'); expect(popupOf(field).navigationKey).toBe(key)
     }
     keyField(field, 'Enter')
-    expect(field.checkedKeys).toEqual(['dept-cardiology', 'dept-respiratory'])
+    expect(field.checkedKeys).toEqual(['dept-design', 'dept-support'])
     expect(input.value).toBe('Device')
     expect(popupOf(field).visible).toBe(true)
     expect(popupOf(field)._tree.isFocused).toBe(false)
     expect(FocusManager.instance.current).toBe(field)
     expect(paintField(field)).toContain('已选 2 项')
-    expect(valueChange).toHaveBeenCalledWith(expect.objectContaining({ value: ['dept-cardiology', 'dept-respiratory'], detail: departmentRoots[0]!.children }))
+    expect(valueChange).toHaveBeenCalledWith(expect.objectContaining({ value: ['dept-design', 'dept-support'], detail: departmentRoots[0]!.children }))
     expect(blur).not.toHaveBeenCalled()
     keyField(field, 'Escape')
     expect(field.debugState().displayText).toBe('TeamAlpha、TeamDevice')
@@ -592,14 +592,14 @@ describe('DropCheckTreeEdit inline search', () => {
 
   it('selects across queries and deselects only targets in the current result', () => {
     setPopupTestContext()
-    const field = createDropCheckTree(['dept-cardiology'])
-    inputField(field, 'Device'); checkNode(field, 'dept-respiratory')
-    inputField(field, 'Special'); checkNode(field, 'dept-neurosurgery')
-    expect(field.checkedKeys).toEqual(['dept-cardiology', 'dept-respiratory', 'dept-neurosurgery'])
-    inputField(field, 'Device'); checkNode(field, 'dept-respiratory')
-    expect(field.checkedKeys).toEqual(['dept-cardiology', 'dept-neurosurgery'])
+    const field = createDropCheckTree(['dept-design'])
+    inputField(field, 'Device'); checkNode(field, 'dept-support')
+    inputField(field, 'Special'); checkNode(field, 'dept-logistics')
+    expect(field.checkedKeys).toEqual(['dept-design', 'dept-support', 'dept-logistics'])
+    inputField(field, 'Device'); checkNode(field, 'dept-support')
+    expect(field.checkedKeys).toEqual(['dept-design', 'dept-logistics'])
     inputField(field, '')
-    expect(popupOf(field)._tree.checkedKeys).toEqual(['dept-cardiology', 'dept-neurosurgery'])
+    expect(popupOf(field)._tree.checkedKeys).toEqual(['dept-design', 'dept-logistics'])
     field.dispose()
   })
 
@@ -642,12 +642,12 @@ describe('DropCheckTreeEdit inline search', () => {
     expect(processor).toHaveBeenCalledOnce()
     for (let i = 0; i < 3; i++) { paintField(field); popupOf(field).paint(createTextRecordingPaintContext().context); field.debugState() }
     expect(processor).toHaveBeenCalledOnce()
-    field.checkedKeys = ['dept-cardiology']
+    field.checkedKeys = ['dept-design']
     expect(processor).toHaveBeenCalledTimes(2)
-    expect(processor.mock.calls[1]![0].checkedKeys).toEqual(['dept-cardiology'])
-    checkNode(field, 'dept-respiratory')
+    expect(processor.mock.calls[1]![0].checkedKeys).toEqual(['dept-design'])
+    checkNode(field, 'dept-support')
     expect(processor).toHaveBeenCalledTimes(3)
-    expect(processor.mock.calls[2]![0].checkedKeys).toEqual(['dept-cardiology', 'dept-respiratory'])
+    expect(processor.mock.calls[2]![0].checkedKeys).toEqual(['dept-design', 'dept-support'])
     expect(field.debugState().queryText).toBe('Device')
     field.dispose()
   })
@@ -656,9 +656,9 @@ describe('DropCheckTreeEdit inline search', () => {
     setPopupTestContext()
     const field = createDropCheckTree(['missing'])
     inputField(field, 'Team')
-    popupOf(field)._tree.setNavigationKey('dept-respiratory')
+    popupOf(field)._tree.setNavigationKey('dept-support')
     field.roots = [...departmentRoots].reverse()
-    expect(popupOf(field).navigationKey).toBe('dept-respiratory')
+    expect(popupOf(field).navigationKey).toBe('dept-support')
     field.roots = [departmentRoots[1]!]
     expect(popupOf(field).navigationKey).toBe(null)
     keyField(field, 'Enter')
@@ -669,7 +669,7 @@ describe('DropCheckTreeEdit inline search', () => {
 
   it('refreshes in-place data without canceling composition and resolves selected details from current full roots', () => {
     setPopupTestContext()
-    const field = createDropCheckTree(['dept-cardiology'])
+    const field = createDropCheckTree(['dept-design'])
     field.roots = departmentRoots.map(root => ({ ...root, children: root.children?.map(node => ({ ...node })) }))
     const input = inputField(field, 'Device'), change = vi.fn()
     field.onChange = change
@@ -691,14 +691,14 @@ describe('DropCheckTreeEdit inline search', () => {
 
   it('retires IME on external setValue and ignores late events from its old native carrier', () => {
     setPopupTestContext()
-    const field = createDropCheckTree(['dept-cardiology'])
+    const field = createDropCheckTree(['dept-design'])
     const old = inputField(field, 'Special')
     old.dispatchEvent(new CompositionEvent('compositionstart'))
-    field.setValue(['dept-respiratory'])
+    field.setValue(['dept-support'])
     const current = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     expect(current).not.toBe(old)
     expect(current.value).toBe('')
-    expect(field.debugState()).toMatchObject({ checkedKeys: ['dept-respiratory'], queryText: '', showQueryInField: false, popupVisible: false, displayText: 'TeamDevice' })
+    expect(field.debugState()).toMatchObject({ checkedKeys: ['dept-support'], queryText: '', showQueryInField: false, popupVisible: false, displayText: 'TeamDevice' })
     old.value = '旧'; old.dispatchEvent(new CompositionEvent('compositionend', { data: '旧' })); old.dispatchEvent(new Event('input'))
     expect(field.debugState().popupVisible).toBe(false)
     expect(current.value).toBe('')
@@ -713,19 +713,19 @@ describe('DropCheckTreeEdit inline search', () => {
     expect(keyField(field, ' ')).toBe(false)
     keyField(field, 'ArrowDown'); keyField(field, 'ArrowDown')
     expect(keyField(field, ' ')).toBe(true)
-    expect(field.checkedKeys).toEqual(['dept-respiratory'])
+    expect(field.checkedKeys).toEqual(['dept-support'])
     for (const [key, options] of [['Home', {}], ['End', {}], ['ArrowLeft', { shiftKey: true }], ['a', { ctrlKey: true }], ['Backspace', {}], ['x', {}]] as const) {
       keyField(field, 'ArrowDown')
       expect(keyField(field, key, options)).toBe(false)
       expect(popupOf(field).navigationKey).toBe(null)
     }
-    expect(field.checkedKeys).toEqual(['dept-respiratory'])
+    expect(field.checkedKeys).toEqual(['dept-support'])
     field.dispose()
   })
 
   it('keeps count and buttons outside text selection and distinguishes query editing from clearing all values', () => {
     setPopupTestContext()
-    const field = createDropCheckTree(['dept-cardiology']), change = vi.fn()
+    const field = createDropCheckTree(['dept-design']), change = vi.fn()
     field.onChange = change
     const input = inputField(field, 'alpha beta')
     field.onDoubleClick?.({ x: (field as any)._triggerLayout().valueRect.x + 8, y: 10 })
@@ -738,7 +738,7 @@ describe('DropCheckTreeEdit inline search', () => {
     expect(field.tooltip).toBe('TeamAlpha')
     expect(keyField(field, 'Backspace')).toBe(false)
     inputField(field, '')
-    expect(field.checkedKeys).toEqual(['dept-cardiology'])
+    expect(field.checkedKeys).toEqual(['dept-design'])
     const clear = (field as any)._triggerLayout().clearRect, clearPos = { x: clear.x + clear.w / 2, y: 10 }
     field.onPointerMove({ type: 'move', pointerId: 5, position: clearPos })
     expect(field.tooltip).toBe('清空全部选择')
@@ -751,7 +751,7 @@ describe('DropCheckTreeEdit inline search', () => {
 
   it('preserves summaryBuilder output without feeding its text back into the native search', () => {
     setPopupTestContext()
-    const field = createDropCheckTree(['dept-cardiology'])
+    const field = createDropCheckTree(['dept-design'])
     field.summaryBuilder = () => '自定义范围'
     expect(paintField(field)).toContain('自定义范围')
     field.requestFocus()
@@ -766,7 +766,7 @@ describe('DropCheckTreeEdit inline search', () => {
     setPopupTestContext()
     const field = createDropCheckTree()
     const processor = vi.fn(context => {
-      if (action === 'set-value') field.setValue(['dept-cardiology'])
+      if (action === 'set-value') field.setValue(['dept-design'])
       if (action === 'disabled') field.disabled = true
       if (action === 'readonly') field.readonly = true
       if (action === 'dispose') field.dispose()
@@ -793,7 +793,7 @@ describe('DropCheckTreeEdit inline search', () => {
     else keyField(field, 'Enter')
     expect(popupOf(field).visible).toBe(true)
     expect(popupOf(field)._tree).not.toBe(old)
-    expect(field.checkedKeys).toEqual(['dept-respiratory'])
+    expect(field.checkedKeys).toEqual(['dept-support'])
     expect(values).toHaveBeenCalledOnce()
     field.dispose()
   })
@@ -804,7 +804,7 @@ describe('DropCheckTreeEdit inline search', () => {
     inputField(field, 'Device')
     const old = popupOf(field)._tree.onCheck
     keyField(field, 'Escape'); inputField(field, 'Special')
-    old({ checkedKeys: ['dept-respiratory'], checkedNodes: [departmentRoots[0]!.children![1]!] })
+    old({ checkedKeys: ['dept-support'], checkedNodes: [departmentRoots[0]!.children![1]!] })
     expect(field.checkedKeys).toEqual([])
     expect(field.debugState().queryText).toBe('Special')
     field.dispose()
@@ -812,7 +812,7 @@ describe('DropCheckTreeEdit inline search', () => {
 
   it.each(['self', 'ancestor', 'readonly', 'disabled', 'detach', 'dispose'] as const)('ends query and text capture on %s without changing checked values', action => {
     setPopupTestContext()
-    const parent = new RenderStackPanel(), field = createDropCheckTree(['dept-cardiology'])
+    const parent = new RenderStackPanel(), field = createDropCheckTree(['dept-design'])
     parent.addChild(field)
     inputField(field, 'Device')
     const release = vi.fn()
@@ -827,7 +827,7 @@ describe('DropCheckTreeEdit inline search', () => {
     expect(field.isFocused).toBe(false)
     expect(InputComposer.instance.hasSession).toBe(false)
     expect(release).toHaveBeenCalledOnce()
-    expect(field.checkedKeys).toEqual(['dept-cardiology'])
+    expect(field.checkedKeys).toEqual(['dept-design'])
     parent.dispose()
   })
 
@@ -852,9 +852,9 @@ describe('DropCheckTreeEdit inline search', () => {
     const field = createDropCheckTree()
     const scope = new FocusScope(FocusScopeType.Modal); scope.setFocusRoots([field]); scope.add(field)
     FocusManager.instance.pushScope(scope)
-    inputField(field, 'Device'); checkNode(field, 'dept-respiratory')
+    inputField(field, 'Device'); checkNode(field, 'dept-support')
     expect(FocusManager.instance.current).toBe(field)
-    expect(field.checkedKeys).toEqual(['dept-respiratory'])
+    expect(field.checkedKeys).toEqual(['dept-support'])
     expect(popupOf(field)._tree.isFocused).toBe(false)
     field.dispose(); FocusManager.instance.popScope(null, scope)
   })

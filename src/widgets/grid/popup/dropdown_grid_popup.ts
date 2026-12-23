@@ -12,7 +12,7 @@ import {
 } from '../../../core/popup_anchor'
 import type { PaintContext } from '../../../rendering/paint_context'
 import { DrawList } from '../../../rendering/draw_list'
-import { drawPopupPanel } from '../../../rendering/popup_painter'
+import { drawPopupPanel, drawPopupResizeGrip } from '../../../rendering/popup_painter'
 import { PopupRenderSurface } from '../../../core/popup_render_surface'
 import type { PointerEvent as PopupPointerEvent, WheelPointerEvent as PopupWheelPointerEvent } from '../../../gestures/hit_test'
 import { RenderDataGrid } from '../../grid_view'
@@ -79,6 +79,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
   private static readonly MIN_PANEL_WIDTH = 200
   private static readonly MIN_FLEX_COL_WIDTH = 60
   private static readonly RESIZE_GRIP_SIZE = 16
+  private static readonly RESIZE_FOOTER_HEIGHT = 16
 
   private readonly _createEmbeddedGrid: DropdownGridPopupOptions['createEmbeddedGrid']
   private _columns: Array<{ key: string; title: string; width?: number }> = []
@@ -115,6 +116,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
       resizableColumns: false,
       sortable: false,
       reserveScrollbars: false,
+      appearance: 'flush',
     }) as GridEmbeddedPopupGrid)
   }
 
@@ -241,7 +243,16 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
       contentY += layout.searchInputH + layout.popupStyle.padding
     }
 
+    const gridX = px + layout.popupStyle.padding
+    const gridW = Math.max(0, pw - layout.popupStyle.padding * 2)
+    const innerRadius = layout.popupStyle.borderRadius > 0
+      ? Math.max(2, layout.popupStyle.borderRadius - 2)
+      : 0
+    dl.pushRoundedClip(gridX, contentY, gridW, layout.gridH, innerRadius)
     this._gridSurface.paint(context.setTheme(context.theme), PopupManager.instance.context)
+    dl.popClip()
+    const footerLineY = contentY + layout.gridH + 0.5
+    dl.line(px + 1, footerLineY, px + pw - 1, footerLineY, context.theme.borderSubtle, 1)
     this._paintResizeGrip(dl, layout)
   }
 
@@ -477,13 +488,14 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
 
     const minGridH = headerH + itemH
     const naturalGridH = headerH + naturalVisibleCount * itemH
-    const minPanelH = searchH + minGridH + popupStyle.padding * 2
-    const requestedPanelH = this.panelHeightOverride ?? (searchH + naturalGridH + popupStyle.padding * 2)
+    const footerH = DropdownGridPopup.RESIZE_FOOTER_HEIGHT
+    const minPanelH = searchH + minGridH + popupStyle.padding + footerH
+    const requestedPanelH = this.panelHeightOverride ?? (searchH + naturalGridH + popupStyle.padding + footerH)
     const maxPanelH = Math.max(minPanelH, popupContext.viewport.height - 8)
     const panelH = Math.max(minPanelH, Math.min(requestedPanelH, maxPanelH))
-    const gridH = Math.max(minGridH, panelH - searchH - popupStyle.padding * 2)
+    const gridH = Math.max(minGridH, panelH - searchH - popupStyle.padding - footerH)
 
-    let panelY = anchorRect.y + anchorRect.h + 2
+    let panelY = anchorRect.y + anchorRect.h + 4
     if (panelY + panelH > (popupContext.viewport.y ?? 0) + popupContext.viewport.height - 4) panelY = anchorRect.y - panelH - 4
     const panelRect = clampRectToPopupViewport({ x: anchorRect.x, y: panelY, width: panelW, height: panelH }, popupContext, 4)
     const panelX = panelRect.x
@@ -656,14 +668,6 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
       this.panelResizing ? 'pressed' : this.panelResizeGripHovered ? 'hovered' : 'normal',
     )
     const grip = layout.resizeGripRect
-    const baseX = grip.x + grip.w - 2
-    const baseY = grip.y + grip.h - 2
-    const gap = 4
-    const dotRadius = 1.5
-    for (let i = 0; i < 3; i++) {
-      for (let j = 0; j < 3 - i; j++) {
-        dl.fillCircle(baseX - i * gap, baseY - j * gap, dotRadius, gripColor)
-      }
-    }
+    drawPopupResizeGrip(dl, grip.x, grip.y, grip.w, grip.h, gripColor)
   }
 }

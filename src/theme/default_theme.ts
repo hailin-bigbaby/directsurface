@@ -149,7 +149,7 @@ export const SlateLightTheme: ResolvedTheme = freezeTheme({
   surfaceWindowTitle: rgba(243, 246, 251),
   surfaceWindowTitleActive: rgba(227, 236, 249),
   surfacePanel: rgba(255, 255, 255),
-  surfacePopup: rgba(255, 255, 255, 0.98),
+  surfacePopup: rgba(255, 255, 255),
   surfaceControl: rgba(255, 255, 255),
   surfaceControlHover: rgba(248, 250, 253),
   surfaceControlActive: rgba(239, 244, 250),

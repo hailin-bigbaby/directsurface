@@ -129,15 +129,10 @@ export function paintFocusRing(
   borderRadius: number,
 ): void {
   if (!FocusManager.keyboardFocusVisible || width <= 2 || height <= 2) return
-  const ringColor: Color = { ...color, a: Math.min(0.84, Math.max(0.4, color.a * 0.76)) }
-  dl.strokeRectDashed(
-    x + 1.5,
-    y + 1.5,
-    width - 3,
-    height - 3,
-    ringColor,
-    1,
-    Math.max(0, borderRadius - 1),
-    [4, 3],
-  )
+  dl.focusHalo(x, y, width, height, color, borderRadius, {
+    ringWidth: 1.5,
+    haloWidth: 3.5,
+    haloAlpha: Math.min(0.24, Math.max(0.14, color.a * 0.2)),
+    inset: 0.5,
+  })
 }

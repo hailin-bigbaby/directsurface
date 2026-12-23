@@ -1066,16 +1066,16 @@ describe('RenderCodeEditor', () => {
 
   it('opens completions from the language adapter and accepts the selected item', async () => {
     const editor = new RenderCodeEditor({
-      value: '患',
+      value: '客',
       languageAdapter: {
         getCompletions: () => [
           {
-            label: '患者',
+            label: '客户',
             kind: 'variable',
             range: { start: { line: 0, column: 0 }, end: { line: 0, column: 1 } },
           },
           {
-            label: '医嘱',
+            label: '订单',
             kind: 'variable',
             sortText: 'z',
           },
@@ -1085,18 +1085,18 @@ describe('RenderCodeEditor', () => {
 
     const items = await editor.triggerCompletion({ line: 0, column: 1 })
 
-    expect(items.map(item => item.label)).toEqual(['患者', '医嘱'])
+    expect(items.map(item => item.label)).toEqual(['客户', '订单'])
     expect(editor.debugState()).toMatchObject({
       completionVisible: true,
       completionCount: 2,
-      selectedCompletionLabel: '患者',
+      selectedCompletionLabel: '客户',
     })
 
     expect(editor.acceptSelectedCompletion()).toBe(true)
-    expect(editor.value).toBe('患者')
+    expect(editor.value).toBe('客户')
     expect(editor.debugState().completionVisible).toBe(false)
     expect(editor.controller.undo()).toBe(true)
-    expect(editor.value).toBe('患')
+    expect(editor.value).toBe('客')
 
     editor.dispose()
   })
@@ -1692,20 +1692,20 @@ describe('RenderCodeEditor', () => {
       lineWidth: 1,
     } as unknown as CanvasRenderingContext2D
     const editor = new RenderCodeEditor({
-      value: '医嘱.药品 属于 ',
+      value: '订单.商品 属于 ',
       lineHeight: 16,
       fontSize: 12,
       languageAdapter: {
         getCompletions: () => [{
-          label: '内酰胺常用抗菌药集合',
+          label: '办公区常用耗材类集合',
           kind: 'dataset',
-          detail: '药品集合 | PHARM:PHARM_BETALACTAM_COMMON | 内酰胺常用抗菌药 | 药品 128 个',
+          detail: '商品集合 | ITEMS:ITEMS_STATIONERY_COMMON | 办公区常用耗材类 | 商品 128 个',
         }],
       },
     })
     editor.layout({ minWidth: 0, maxWidth: 520, minHeight: 0, maxHeight: 240 }, false, { theme: ImGuiDarkTheme })
 
-    await editor.triggerCompletion({ line: 0, column: '医嘱.药品 属于 '.length })
+    await editor.triggerCompletion({ line: 0, column: '订单.商品 属于 '.length })
     ;(editor as any)._paintCompletionPopup(new PaintContext(ctx, ImGuiDarkTheme), { x: 0, y: 0 })
 
     const textCalls = fillText.mock.calls.map(call => ({
@@ -1713,12 +1713,12 @@ describe('RenderCodeEditor', () => {
       y: Number(call[2]),
       align: String(ctx.textAlign),
     }))
-    const labelCall = textCalls.find(call => call.text.includes('内酰胺常用抗菌药集合'))
-    const detailCall = textCalls.find(call => call.text.includes('药品集合'))
+    const labelCall = textCalls.find(call => call.text.includes('办公区常用耗材类集合'))
+    const detailCall = textCalls.find(call => call.text.includes('商品集合'))
     expect(labelCall).toBeTruthy()
     expect(detailCall).toBeTruthy()
     expect(detailCall!.y).toBeGreaterThan(labelCall!.y)
-    expect(detailCall!.text.length).toBeLessThan('药品集合 | PHARM:PHARM_BETALACTAM_COMMON | 内酰胺常用抗菌药 | 药品 128 个'.length)
+    expect(detailCall!.text.length).toBeLessThan('商品集合 | ITEMS:ITEMS_STATIONERY_COMMON | 办公区常用耗材类 | 商品 128 个'.length)
 
     editor.dispose()
   })
@@ -1859,11 +1859,11 @@ describe('RenderCodeEditor', () => {
 
   it('applies completion commit characters in the same edit', async () => {
     const editor = new RenderCodeEditor({
-      value: '患者',
+      value: '客户',
       languageAdapter: {
         getCompletions: () => [
           {
-            label: '患者',
+            label: '客户',
             commitCharacters: ['.'],
             range: { start: { line: 0, column: 0 }, end: { line: 0, column: 2 } },
           },
@@ -1877,7 +1877,7 @@ describe('RenderCodeEditor', () => {
       key: '.',
       preventDefault: vi.fn(),
     } as unknown as KeyboardEvent, {})).toBe(true)
-    expect(editor.value).toBe('患者.')
+    expect(editor.value).toBe('客户.')
 
     editor.dispose()
   })
@@ -1885,15 +1885,15 @@ describe('RenderCodeEditor', () => {
   it('triggers member completions after accepting an item ending with a trigger character', async () => {
     let requestCount = 0
     const editor = new RenderCodeEditor({
-      value: '患',
+      value: '客',
       languageAdapter: {
         getCompletions: source => {
           requestCount += 1
-          return source.endsWith('患者.')
+          return source.endsWith('客户.')
             ? [{ label: '年龄', kind: 'field' }]
             : [{
-                label: '患者',
-                insertText: '患者.',
+                label: '客户',
+                insertText: '客户.',
                 kind: 'variable',
                 range: { start: { line: 0, column: 0 }, end: { line: 0, column: 1 } },
               }]
@@ -1906,7 +1906,7 @@ describe('RenderCodeEditor', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(editor.value).toBe('患者.')
+    expect(editor.value).toBe('客户.')
     expect(requestCount).toBeGreaterThanOrEqual(2)
     expect(editor.debugState()).toMatchObject({
       completionVisible: true,
@@ -1918,7 +1918,7 @@ describe('RenderCodeEditor', () => {
 
   it('syncs the input composer after accepting a completion from key handling', async () => {
     const editor = new RenderCodeEditor({
-      value: '患者.',
+      value: '客户.',
       languageAdapter: {
         getCompletions: () => [{
           label: '年龄',
@@ -1933,7 +1933,7 @@ describe('RenderCodeEditor', () => {
     await editor.triggerCompletion({ line: 0, column: 3 })
     ;(editor as any)._handleKeyDown({ key: 'Enter', preventDefault: vi.fn() } as unknown as KeyboardEvent, { refresh })
 
-    expect(editor.value).toBe('患者.年龄')
+    expect(editor.value).toBe('客户.年龄')
     expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ syncComposer: true }))
 
     editor.dispose()
@@ -1970,7 +1970,7 @@ describe('RenderCodeEditor', () => {
   it('closes completion and preserves typed text when whitespace is entered', async () => {
     let requestCount = 0
     const editor = new RenderCodeEditor({
-      value: '患者.年龄',
+      value: '客户.年龄',
       languageAdapter: {
         getCompletions: () => {
           requestCount += 1
@@ -1995,7 +1995,7 @@ describe('RenderCodeEditor', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(editor.value).toBe('患者.年龄 ')
+    expect(editor.value).toBe('客户.年龄 ')
     expect(editor.debugState().completionVisible).toBe(false)
     expect(requestCount).toBe(1)
 
@@ -2032,7 +2032,7 @@ describe('RenderCodeEditor', () => {
   it('does not reopen completions after a pending request is closed', async () => {
     let resolveItems: ((value: CodeEditorCompletionItem[]) => void) | undefined
     const editor = new RenderCodeEditor({
-      value: '患者.',
+      value: '客户.',
       languageAdapter: {
         getCompletions: () => new Promise(resolve => {
           resolveItems = resolve
@@ -2042,7 +2042,7 @@ describe('RenderCodeEditor', () => {
 
     const promise = editor.triggerCompletion({ line: 0, column: 3 })
     editor.closeCompletion()
-    resolveItems?.([{ label: '患者.年龄' }])
+    resolveItems?.([{ label: '客户.年龄' }])
     await promise
 
     expect(editor.completionVisible).toBe(false)
@@ -2054,14 +2054,14 @@ describe('RenderCodeEditor', () => {
   it('loads hover information from the language adapter', async () => {
     const onHoverChange = vi.fn()
     const editor = new RenderCodeEditor({
-      value: '患者.年龄',
+      value: '客户.年龄',
       onHoverChange,
       languageAdapter: {
         getHover: () => ({
           label: '年龄',
           type: 'number',
-          detail: '患者字段',
-          documentation: '当前患者年龄',
+          detail: '客户字段',
+          documentation: '当前客户年龄',
           range: { start: { line: 0, column: 3 }, end: { line: 0, column: 5 } },
         }),
       },
@@ -2742,7 +2742,7 @@ describe('RenderCodeEditor', () => {
   it('does not reopen hover after a pending request is closed', async () => {
     let resolveHover: ((value: CodeEditorHover | null) => void) | undefined
     const editor = new RenderCodeEditor({
-      value: '患者.年龄',
+      value: '客户.年龄',
       languageAdapter: {
         getHover: () => new Promise(resolve => {
           resolveHover = resolve
@@ -2753,7 +2753,7 @@ describe('RenderCodeEditor', () => {
     const promise = editor.triggerHover({ line: 0, column: 4 })
     editor.closeHover()
     resolveHover?.({
-      label: '患者.年龄',
+      label: '客户.年龄',
       range: { start: { line: 0, column: 0 }, end: { line: 0, column: 5 } },
     })
     await promise
@@ -2765,17 +2765,17 @@ describe('RenderCodeEditor', () => {
 
   it('closes hover when the document changes', async () => {
     const editor = new RenderCodeEditor({
-      value: '患者',
+      value: '客户',
       languageAdapter: {
         getHover: () => ({
-          label: '患者',
+          label: '客户',
           range: { start: { line: 0, column: 0 }, end: { line: 0, column: 2 } },
         }),
       },
     })
 
     await editor.triggerHover({ line: 0, column: 1 })
-    editor.value = '医嘱'
+    editor.value = '订单'
 
     expect(editor.hoverInfo).toBeNull()
 
@@ -2784,11 +2784,11 @@ describe('RenderCodeEditor', () => {
 
   it('clears transient completion and hover state when switching language adapters', async () => {
     const editor = new RenderCodeEditor({
-      value: '患者.年龄',
+      value: '客户.年龄',
       languageAdapter: {
-        getCompletions: () => [{ label: '患者.年龄' }],
+        getCompletions: () => [{ label: '客户.年龄' }],
         getHover: () => ({
-          label: '患者.年龄',
+          label: '客户.年龄',
           range: { start: { line: 0, column: 0 }, end: { line: 0, column: 5 } },
         }),
       },
@@ -2891,10 +2891,10 @@ describe('RenderCodeEditor', () => {
 
   it('returns references without mutating the editor selection', async () => {
     const editor = new RenderCodeEditor({
-      value: '数据集 高危药\n如果 医嘱.药品 属于 高危药',
+      value: '数据集 热销品\n如果 订单.商品 属于 热销品',
       languageAdapter: {
         getReferences: () => [{
-          name: '高危药',
+          name: '热销品',
           kind: 'dataset',
           range: { start: { line: 1, column: 13 }, end: { line: 1, column: 16 } },
         }],
@@ -2904,7 +2904,7 @@ describe('RenderCodeEditor', () => {
     const references = await editor.findReferences({ line: 0, column: 5 })
 
     expect(references).toEqual([{
-      name: '高危药',
+      name: '热销品',
       kind: 'dataset',
       range: { start: { line: 1, column: 13 }, end: { line: 1, column: 16 } },
     }])
@@ -2943,7 +2943,7 @@ describe('RenderCodeEditor', () => {
 
   it('expands selection to the next language-provided range', async () => {
     const editor = new RenderCodeEditor({
-      value: '如果 患者.年龄 小于 18',
+      value: '如果 客户.年龄 小于 18',
       languageAdapter: {
         getSelectionRanges: () => [
           {
@@ -2954,7 +2954,7 @@ describe('RenderCodeEditor', () => {
           {
             kind: 'member',
             range: { start: { line: 0, column: 3 }, end: { line: 0, column: 8 } },
-            text: '患者.年龄',
+            text: '客户.年龄',
           },
         ],
       },
@@ -2975,7 +2975,7 @@ describe('RenderCodeEditor', () => {
   it('selects the smallest language-provided range on double click', async () => {
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
     const editor = new RenderCodeEditor({
-      value: '如果 患者.年龄 小于 18',
+      value: '如果 客户.年龄 小于 18',
       lineHeight: 16,
       fontSize: 12,
       languageAdapter: {
@@ -3146,7 +3146,7 @@ describe('RenderCodeEditor', () => {
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
     let request: CodeEditorContextMenuRequest | undefined
     const editor = new RenderCodeEditor({
-      value: '如果 患者.年龄 小于 18',
+      value: '如果 客户.年龄 小于 18',
       lineHeight: 16,
       fontSize: 12,
       onContextMenuRequest: next => {
@@ -3177,7 +3177,7 @@ describe('RenderCodeEditor', () => {
   it('moves the cursor when opening context menu outside the current selection', async () => {
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
     const editor = new RenderCodeEditor({
-      value: '如果 患者.年龄 小于 18',
+      value: '如果 客户.年龄 小于 18',
       lineHeight: 16,
       fontSize: 12,
       onContextMenuRequest: () => {},
@@ -3338,7 +3338,7 @@ describe('CodeEditor live inlay hints', () => {
   it('displays multiple annotations while source, selection and history stay independent', async () => {
     const editor = new RenderCodeEditor({ value: '#a + #b\n#c', folding: false,
       languageAdapter: { getInlayHints: () => [
-        { position: {line:0,column:2}, label:'患者姓名' },
+        { position: {line:0,column:2}, label:'客户姓名' },
         { position: {line:0,column:7}, label:'年龄' },
         { position: {line:1,column:2}, label:'性别' },
       ] },
@@ -3356,24 +3356,24 @@ describe('CodeEditor live inlay hints', () => {
     expect(caret.x).toBeCloseTo(editor.positionToGlobalRect(editor.controller.cursor)!.x)
     const draw=vi.spyOn(DrawList.prototype,'fillText')
     editor.paint(ctx,{x:0,y:0})
-    expect(draw).toHaveBeenCalledWith(' 〈患者姓名〉 ',expect.any(Number),expect.any(Number),ImGuiDarkTheme.textPlaceholder,expect.any(Number),expect.any(String),'left','middle')
+    expect(draw).toHaveBeenCalledWith(' 〈客户姓名〉 ',expect.any(Number),expect.any(Number),ImGuiDarkTheme.textPlaceholder,expect.any(Number),expect.any(String),'left','middle')
     editor.controller.selectAll();expect(editor.getCopyText()).toBe(text)
     expect(editor.value).toBe(text);expect(editor.controller.canUndo).toBe(false)
     editor.dispose()
   })
 
   it('refreshes immediately on text, Undo, Redo and context changes without a preview command', async () => {
-    const editor = new RenderCodeEditor<{name:string}>({ value:'#a', languageContext:{name:'患者姓名'},
+    const editor = new RenderCodeEditor<{name:string}>({ value:'#a', languageContext:{name:'客户姓名'},
       languageAdapter:{ getInlayHints:(source,context)=>source==='#a'?[{position:{line:0,column:2},label:context!.name}]:[] },
     })
-    await vi.waitFor(()=>expect(editor.inlayHints[0]?.label).toBe('患者姓名'))
+    await vi.waitFor(()=>expect(editor.inlayHints[0]?.label).toBe('客户姓名'))
     editor.controller.setCursor({line:0,column:2});editor.controller.insertText('x')
     expect(editor.inlayHints).toEqual([])
     await Promise.resolve();expect(editor.inlayHints).toEqual([])
     editor.controller.undo();await vi.waitFor(()=>expect(editor.inlayHints).toHaveLength(1))
     editor.controller.redo();await vi.waitFor(()=>expect(editor.inlayHints).toEqual([]))
-    editor.controller.undo();editor.setLanguageContext({name:'病人姓名'})
-    await vi.waitFor(()=>expect(editor.inlayHints[0]?.label).toBe('病人姓名'))
+    editor.controller.undo();editor.setLanguageContext({name:'用户姓名'})
+    await vi.waitFor(()=>expect(editor.inlayHints[0]?.label).toBe('用户姓名'))
     editor.dispose()
   })
 
@@ -3394,7 +3394,7 @@ describe('CodeEditor live inlay hints', () => {
 
   it('coexists with completion without accepting or copying annotation text', async () => {
     const editor=new RenderCodeEditor({value:'SU + #a',inlineSuggestions:true,languageAdapter:{
-      getInlayHints:source=>[{position:{line:0,column:source.length},label:'患者姓名'}],
+      getInlayHints:source=>[{position:{line:0,column:source.length},label:'客户姓名'}],
       getCompletions:()=>[{label:'SUM',range:{start:{line:0,column:0},end:{line:0,column:2}}}],
     }})
     editor.layout(constraints,false,{theme:ImGuiDarkTheme});editor.focusIn();editor.controller.setCursor({line:0,column:2})

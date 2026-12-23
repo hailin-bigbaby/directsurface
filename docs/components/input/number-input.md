@@ -356,7 +356,7 @@ quantity.wheelMode = 'none'
 ## 表单组合建议
 
 - 年龄、数量、页码：`decimals: 0`。
-- 体温、比例：设置合适 `step` 和 `decimals`。
+- 水温、比例：设置合适 `step` 和 `decimals`。
 - 单位用 `suffixText`，不要拼到 `label` 里。
 - 货币符号可用 `prefixText`。
 - 字段标题建议由表单布局或 [EntryGrid](../data/entry-grid.md) 提供；`label` 更适合紧跟输入框右侧的小提示。

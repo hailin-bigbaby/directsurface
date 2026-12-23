@@ -16,7 +16,7 @@ import {
   resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
-import { lerpColor } from '../theme/theme'
+import { resolveThemeMotion } from '../theme/theme'
 import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } from './focusable_control'
 import { type IconName, paintIconGlyph } from './icon'
 import { paintControlSurface, surfacePaintBounds } from './surface_appearance'
@@ -98,6 +98,9 @@ export class RenderIconButton extends FocusableControl implements InteractiveRen
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    const motion = resolveThemeMotion(context.theme)
+    this._hoverAnim.duration = motion.fastDuration
+    this._pressAnim.duration = motion.fastDuration
     const style = deriveButtonStyle(context.theme, this._variant)
     const dl = new DrawList(context)
     const { x, y } = offset

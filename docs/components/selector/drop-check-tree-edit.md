@@ -75,8 +75,8 @@ const departmentCheckRoots: TreeNode[] = [
     key: 'internal',
     label: 'Team group A',
     children: [
-      { key: 'cardiology', label: 'TeamAlpha' },
-      { key: 'respiratory', label: 'TeamDevice' },
+      { key: 'design', label: 'TeamAlpha' },
+      { key: 'support', label: 'TeamDevice' },
     ],
   },
 ]
@@ -211,7 +211,7 @@ const roots: TreeNode[] = [
     checkable: false,
     children: [
       { key: 'lab', label: 'TeamInspection' },
-      { key: 'imaging', label: '影像Team' },
+      { key: 'graphics', label: '设计组' },
     ],
   },
 ]
@@ -238,7 +238,7 @@ const roots: TreeNode[] = [
 
 ```text
 普通状态：[ TeamAlpha、TeamDevice +1                 ▾ ]
-搜索状态：[ 检验│                 已选 3 项   ▾ ]
+搜索状态：[ 质检│                 已选 3 项   ▾ ]
 ```
 
 Escape、Tab、下拉箭Alpha关闭或失焦会取消查询并恢复摘要。字段仍聚焦时，下一次输入会重新进入搜索；删除或粘贴只编辑 query，不取消已选项。清空所有选择应使用清除按钮或显式赋值。

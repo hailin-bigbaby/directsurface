@@ -31,18 +31,18 @@ const departmentRoots: TreeNode<{ py?: string }>[] = [
     selectable: false,
     data: { py: 'nkxt' },
     children: [
-      { key: 'dept-cardiology', label: 'TeamAlpha', data: { py: 'xnk' } },
-      { key: 'dept-respiratory', label: 'TeamDevice', data: { py: 'hxk' } },
+      { key: 'dept-design', label: 'TeamAlpha', data: { py: 'xnk' } },
+      { key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } },
     ],
   },
   {
-    key: 'dept-surgery',
+    key: 'dept-supply',
     label: 'Team group B',
     selectable: false,
     data: { py: 'wkxt' },
     children: [
-      { key: 'dept-general-surgery', label: 'TeamGeneral', data: { py: 'pwk' } },
-      { key: 'dept-neurosurgery', label: 'TeamSpecial', data: { py: 'sjwk' } },
+      { key: 'dept-operations', label: 'TeamGeneral', data: { py: 'pwk' } },
+      { key: 'dept-logistics', label: 'TeamSpecial', data: { py: 'sjwk' } },
     ],
   },
 ]
@@ -127,16 +127,16 @@ describe('RenderDropTreeEdit', () => {
     const blur = vi.fn()
     const field = new RenderDropTreeEdit({
       roots: departmentRoots,
-      value: 'dept-cardiology',
+      value: 'dept-design',
       onChange,
     })
     field.performLayout(constraints, layoutContext)
     field.subscribeValueChange(valueChange)
     field.subscribeBlur(blur)
 
-    field.setValue('dept-general-surgery')
+    field.setValue('dept-operations')
 
-    expect(field.getValue()).toBe('dept-general-surgery')
+    expect(field.getValue()).toBe('dept-operations')
     expect(onChange).not.toHaveBeenCalled()
     expect(valueChange).not.toHaveBeenCalled()
 
@@ -146,8 +146,8 @@ describe('RenderDropTreeEdit', () => {
     popup._select(departmentRoots[0]!.children![1]!)
 
     expect(valueChange).toHaveBeenCalledWith({
-      value: 'dept-respiratory',
-      previousValue: 'dept-general-surgery',
+      value: 'dept-support',
+      previousValue: 'dept-operations',
       reason: 'selection',
       detail: departmentRoots[0]!.children![1]!,
     })
@@ -167,7 +167,7 @@ describe('RenderDropTreeEdit', () => {
     const valueChange = vi.fn()
     const field = new RenderDropTreeEdit({
       roots: departmentRoots,
-      value: 'dept-cardiology',
+      value: 'dept-design',
       onChange,
     })
     field.performLayout(constraints, layoutContext)
@@ -180,7 +180,7 @@ describe('RenderDropTreeEdit', () => {
 
     expect(onChange).toHaveBeenCalledOnce()
     expect(valueChange).not.toHaveBeenCalled()
-    expect(field.getValue()).toBe('dept-cardiology')
+    expect(field.getValue()).toBe('dept-design')
     expect(field.debugState().popupVisible).toBe(false)
     expect(field.isFocused).toBe(true)
 
@@ -190,8 +190,8 @@ describe('RenderDropTreeEdit', () => {
     expect(onChange).toHaveBeenCalledTimes(2)
     expect(valueChange).toHaveBeenCalledOnce()
     expect(valueChange).toHaveBeenCalledWith({
-      value: 'dept-respiratory',
-      previousValue: 'dept-cardiology',
+      value: 'dept-support',
+      previousValue: 'dept-design',
       reason: 'selection',
       detail: departmentRoots[0]!.children![1]!,
     })
@@ -261,7 +261,7 @@ describe('RenderDropTreeEdit', () => {
 
   it('closes query presentation on Escape Tab disabled and exposes expanded debug state', () => {
     setPopupTestContext()
-    const field = createDropTree('dept-cardiology')
+    const field = createDropTree('dept-design')
     FocusManager.instance.setFocus(field)
 
     inputField(field, 'Special')
@@ -271,10 +271,10 @@ describe('RenderDropTreeEdit', () => {
       queryText: 'Special',
       showQueryInField: true,
       displayText: 'Special',
-      value: 'dept-cardiology',
+      value: 'dept-design',
       filteredCount: 2,
     })
-    expect(field.debugState().expandedKeys).toContain('dept-surgery')
+    expect(field.debugState().expandedKeys).toContain('dept-supply')
 
     expect(field.onKeyDown(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))).toBe(false)
     expect(field.debugState()).toMatchObject({
@@ -292,7 +292,7 @@ describe('RenderDropTreeEdit', () => {
       queryText: '',
       showQueryInField: false,
       disabled: true,
-      value: 'dept-cardiology',
+      value: 'dept-design',
     })
   })
 
@@ -349,12 +349,12 @@ describe('RenderDropTreeEdit', () => {
 
     inputField(field, 'Device')
     const popup = PopupManager.instance.top as any
-    popup._select({ key: 'dept-respiratory', label: 'TeamDevice', data: { py: 'hxk' } })
+    popup._select({ key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } })
 
-    expect(field.value).toBe('dept-respiratory')
+    expect(field.value).toBe('dept-support')
     expect(onChange).toHaveBeenCalledWith(
-      'dept-respiratory',
-      expect.objectContaining({ key: 'dept-respiratory', label: 'TeamDevice' }),
+      'dept-support',
+      expect.objectContaining({ key: 'dept-support', label: 'TeamDevice' }),
     )
     expect(paintField(field)).toContain('TeamDevice')
   })
@@ -417,7 +417,7 @@ describe('RenderDropTreeEdit', () => {
         label: 'TeamSupport',
         data: { py: 'zcpt' },
         children: [
-          { key: 'dept-medical-record', label: 'TeamArchive', data: { py: 'bak' } },
+          { key: 'dept-project-record', label: 'TeamArchive', data: { py: 'bak' } },
         ],
       },
     ]
@@ -429,7 +429,7 @@ describe('RenderDropTreeEdit', () => {
 
   it('syncs popup tree selection when the external value changes while open', () => {
     setPopupTestContext()
-    const field = createDropTree('dept-cardiology')
+    const field = createDropTree('dept-design')
     field.onPointerDown({
       pointerId: 0,
       position: { x: 8, y: 8 },
@@ -437,13 +437,13 @@ describe('RenderDropTreeEdit', () => {
     })
 
     const popup = PopupManager.instance.top as any
-    expect(popup.selectedValue).toBe('dept-cardiology')
-    expect(popup._tree.selectedKey).toBe('dept-cardiology')
+    expect(popup.selectedValue).toBe('dept-design')
+    expect(popup._tree.selectedKey).toBe('dept-design')
 
-    field.value = 'dept-neurosurgery'
+    field.value = 'dept-logistics'
 
-    expect(popup.selectedValue).toBe('dept-neurosurgery')
-    expect(popup._tree.selectedKey).toBe('dept-neurosurgery')
+    expect(popup.selectedValue).toBe('dept-logistics')
+    expect(popup._tree.selectedKey).toBe('dept-logistics')
   })
 
   it('reveals the current selection inside the popup viewport when opened', () => {
@@ -473,7 +473,7 @@ describe('RenderDropTreeEdit', () => {
 
   it('restores the selected label after closing an uncommitted query', () => {
     setPopupTestContext()
-    const field = createDropTree('dept-cardiology')
+    const field = createDropTree('dept-design')
     FocusManager.instance.setFocus(field)
 
     inputField(field, 'Special')
@@ -503,7 +503,7 @@ describe('RenderDropTreeEdit', () => {
     inputField(field, 'Team')
 
     popup = PopupManager.instance.top as any
-    expect(popup._tree.expandedKeys).toEqual(['dept-internal', 'dept-surgery'])
+    expect(popup._tree.expandedKeys).toEqual(['dept-internal', 'dept-supply'])
     popup.close()
 
     field.onPointerDown({
@@ -520,7 +520,7 @@ describe('RenderDropTreeEdit', () => {
     setPopupTestContext()
     const field = new RenderDropTreeEdit({
       roots: departmentRoots,
-      expandedKeysOnOpen: ['dept-surgery'],
+      expandedKeysOnOpen: ['dept-supply'],
     })
     field.performLayout(constraints, layoutContext)
 
@@ -531,7 +531,7 @@ describe('RenderDropTreeEdit', () => {
     })
 
     const popup = PopupManager.instance.top as any
-    expect(popup._tree.expandedKeys).toEqual(['dept-surgery'])
+    expect(popup._tree.expandedKeys).toEqual(['dept-supply'])
   })
 
   it('can expand all branches on open when configured', () => {
@@ -549,7 +549,7 @@ describe('RenderDropTreeEdit', () => {
     })
 
     const popup = PopupManager.instance.top as any
-    expect(popup._tree.expandedKeys).toEqual(['dept-internal', 'dept-surgery'])
+    expect(popup._tree.expandedKeys).toEqual(['dept-internal', 'dept-supply'])
   })
 
   it('does not commit category nodes and only leaf nodes become selected values', () => {
@@ -573,10 +573,10 @@ describe('RenderDropTreeEdit', () => {
     expect(field.value).toBe('')
     expect(onChange).not.toHaveBeenCalled()
 
-    popup._select({ key: 'dept-cardiology', label: 'TeamAlpha' })
+    popup._select({ key: 'dept-design', label: 'TeamAlpha' })
 
-    expect(field.value).toBe('dept-cardiology')
-    expect(onChange).toHaveBeenCalledWith('dept-cardiology', expect.objectContaining({ key: 'dept-cardiology' }))
+    expect(field.value).toBe('dept-design')
+    expect(onChange).toHaveBeenCalledWith('dept-design', expect.objectContaining({ key: 'dept-design' }))
   })
 
   it('ellipsizes selected trigger text when width is constrained', () => {
@@ -608,7 +608,7 @@ describe('RenderDropTreeEdit', () => {
     setPopupTestContext()
     const field = new RenderDropTreeEdit({
       roots: departmentRoots,
-      value: 'dept-cardiology',
+      value: 'dept-design',
       readonly: true,
       clearable: true,
     })
@@ -632,7 +632,7 @@ describe('RenderDropTreeEdit', () => {
     }))
     expect(consumed).toBe(false)
     expect(PopupManager.instance.top).toBe(null)
-    expect(field.value).toBe('dept-cardiology')
+    expect(field.value).toBe('dept-design')
     expect(FocusManager.instance.scopeStack[0]?.focusables.includes(field)).toBe(false)
   })
 })
@@ -662,9 +662,9 @@ describe('DropTreeEdit field input and owned navigation', () => {
     treeKey(field, 'Enter')
     expect(change).not.toHaveBeenCalled()
     treeKey(field, 'ArrowDown')
-    expect(treePopup(field).navigationKey).toBe('dept-cardiology')
+    expect(treePopup(field).navigationKey).toBe('dept-design')
     treeKey(field, 'Enter')
-    expect(field.value).toBe('dept-cardiology')
+    expect(field.value).toBe('dept-design')
     expect(textarea.value).toBe('TeamAlpha')
     expect(change).toHaveBeenCalledOnce()
     expect(blur).not.toHaveBeenCalled()
@@ -678,7 +678,7 @@ describe('DropTreeEdit field input and owned navigation', () => {
     expect(treeKey(field, 'ArrowLeft')).toBe(false)
     treeKey(field, 'ArrowDown')
     treeKey(field, 'ArrowRight')
-    expect(treePopup(field).navigationKey).toBe('dept-cardiology')
+    expect(treePopup(field).navigationKey).toBe('dept-design')
     treeKey(field, 'ArrowLeft')
     expect(treePopup(field).navigationKey).toBe('dept-internal')
     for (const [key, options] of [['Home', {}], ['End', {}], ['ArrowLeft', { ctrlKey: true }], ['ArrowRight', { shiftKey: true }], [' ', {}], ['Delete', {}]] as const) {
@@ -720,7 +720,7 @@ describe('DropTreeEdit field input and owned navigation', () => {
     treeKey(field, 'ArrowRight')
     expect(field.debugState().expandedKeys).toEqual(['dept-internal'])
     inputField(field, 'Team')
-    expect(field.debugState().expandedKeys).toEqual(['dept-internal', 'dept-surgery'])
+    expect(field.debugState().expandedKeys).toEqual(['dept-internal', 'dept-supply'])
     treeKey(field, 'ArrowDown')
     treeKey(field, 'ArrowLeft')
     expect(field.debugState().expandedKeys).not.toContain('dept-internal')
@@ -734,15 +734,15 @@ describe('DropTreeEdit field input and owned navigation', () => {
 
   it('honors explicit open expansion over remembered state and prunes invalid keys', () => {
     setPopupTestContext()
-    const field = createDropTree('dept-cardiology')
-    field.expandedKeysOnOpen = ['missing', 'dept-surgery']
+    const field = createDropTree('dept-design')
+    field.expandedKeysOnOpen = ['missing', 'dept-supply']
     field.requestFocus()
     treeKey(field, 'Enter')
-    expect(field.debugState().expandedKeys).toEqual(['dept-surgery', 'dept-internal'])
+    expect(field.debugState().expandedKeys).toEqual(['dept-supply', 'dept-internal'])
     treePopup(field)._tree.expandedKeys = ['dept-internal']
     treeKey(field, 'Escape')
     treeKey(field, 'Enter')
-    expect(field.debugState().expandedKeys).toEqual(['dept-surgery', 'dept-internal'])
+    expect(field.debugState().expandedKeys).toEqual(['dept-supply', 'dept-internal'])
     field.dispose()
   })
 
@@ -771,9 +771,9 @@ describe('DropTreeEdit field input and owned navigation', () => {
     const textarea = inputField(field, 'Team')
     treeKey(field, 'ArrowDown')
     treeKey(field, 'ArrowDown')
-    expect(treePopup(field).navigationKey).toBe('dept-cardiology')
+    expect(treePopup(field).navigationKey).toBe('dept-design')
     field.roots = [...departmentRoots].reverse()
-    expect(treePopup(field).navigationKey).toBe('dept-cardiology')
+    expect(treePopup(field).navigationKey).toBe('dept-design')
     expect(textarea.value).toBe('Team')
     field.roots = [departmentRoots[1]!]
     expect(treePopup(field).navigationKey).toBe(null)
@@ -785,16 +785,16 @@ describe('DropTreeEdit field input and owned navigation', () => {
 
   it('keeps query and IME base during roots updates, then filters the committed composition', () => {
     setPopupTestContext()
-    const field = createDropTree('dept-cardiology')
+    const field = createDropTree('dept-design')
     const textarea = inputField(field, 'hxk')
     textarea.dispatchEvent(new CompositionEvent('compositionstart'))
     textarea.dispatchEvent(new CompositionEvent('compositionupdate', { data: '心' }))
-    field.roots = departmentRoots.map(root => ({ ...root, children: root.children?.map(node => ({ ...node, label: node.key === 'dept-cardiology' ? '新TeamAlpha' : node.label })) }))
+    field.roots = departmentRoots.map(root => ({ ...root, children: root.children?.map(node => ({ ...node, label: node.key === 'dept-design' ? '新TeamAlpha' : node.label })) }))
     expect(document.getElementById('__ds_ui_input__')).toBe(textarea)
     expect(textarea.value).toBe('hxk')
     expect(InputComposer.instance.composing).toBe(true)
     expect(field.debugState().queryText).toBe('hxk')
-    expect(treePopup(field).filteredRoots[0].children.map((node: TreeNode) => node.key)).toEqual(['dept-respiratory'])
+    expect(treePopup(field).filteredRoots[0].children.map((node: TreeNode) => node.key)).toEqual(['dept-support'])
     expect(treeKey(field, 'Enter')).toBe(false)
     textarea.value = 'xnk'
     textarea.setSelectionRange(3, 3)
@@ -807,12 +807,12 @@ describe('DropTreeEdit field input and owned navigation', () => {
 
   it.each([false, true])('isolates delayed IME after setValue with popup open=%s', open => {
     setPopupTestContext()
-    const field = createDropTree('dept-cardiology')
+    const field = createDropTree('dept-design')
     field.requestFocus()
     const old = open ? inputField(field, 'Team') : document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     old.dispatchEvent(new CompositionEvent('compositionstart'))
     old.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'Device' }))
-    field.setValue('dept-neurosurgery')
+    field.setValue('dept-logistics')
     const current = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     expect(current).not.toBe(old)
     expect(current.value).toBe('TeamSpecial')
@@ -820,19 +820,19 @@ describe('DropTreeEdit field input and owned navigation', () => {
     old.dispatchEvent(new CompositionEvent('compositionend', { data: 'Device' }))
     old.dispatchEvent(new Event('input'))
     expect(current.value).toBe('TeamSpecial')
-    expect(field.debugState()).toMatchObject({ value: 'dept-neurosurgery', popupVisible: false, showQueryInField: false })
+    expect(field.debugState()).toMatchObject({ value: 'dept-logistics', popupVisible: false, showQueryInField: false })
     field.dispose()
   })
 
   it('syncs a rebound selected label without input and keeps an unresolved value', () => {
-    const field = createDropTree('dept-cardiology')
+    const field = createDropTree('dept-design')
     field.requestFocus()
     const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
-    field.roots = [{ key: 'dept-cardiology', label: '新Team' }]
+    field.roots = [{ key: 'dept-design', label: '新Team' }]
     expect(textarea.value).toBe('新Team')
     field.roots = []
     expect(textarea.value).toBe('')
-    expect(field.value).toBe('dept-cardiology')
+    expect(field.value).toBe('dept-design')
     field.dispose()
   })
 
@@ -879,7 +879,7 @@ describe('DropTreeEdit field input and owned navigation', () => {
     }
     if (throws) expect(() => treeKey(field, 'Enter')).toThrow('callback failed')
     else treeKey(field, 'Enter')
-    expect(field.value).toBe('dept-cardiology')
+    expect(field.value).toBe('dept-design')
     expect(field.debugState().popupVisible).toBe(true)
     field.dispose()
   })
@@ -928,11 +928,11 @@ describe('DropTreeEdit field input and owned navigation', () => {
     treeKey(field, 'ArrowRight')
     expect(tree.expandedKeys).toContain('dept-internal')
     popup.paint(createTextRecordingPaintContext().context)
-    const leaf = tree.nodeRect('dept-cardiology')
+    const leaf = tree.nodeRect('dept-design')
     const leafPoint = { x: leaf.x + 100, y: leaf.y + leaf.height / 2 }
     PopupManager.instance.handlePointerDown({ pointerId: 3, type: 'down', position: leafPoint })
     PopupManager.instance.handlePointerUp({ pointerId: 3, type: 'up', position: leafPoint })
-    expect(field.value).toBe('dept-cardiology')
+    expect(field.value).toBe('dept-design')
     expect(FocusManager.instance.current).toBe(field)
     field.dispose()
     FocusManager.instance.popScope(null, scope)
@@ -956,7 +956,7 @@ it('routes owned tree navigation through the field window and honors capture can
   setPopupTestContext()
   const main = new RenderWindow({ title: 'Main', width: 500, height: 300 })
   const child = new RenderWindow({ title: 'A', width: 400, height: 200 })
-  const field = createDropTree('dept-cardiology')
+  const field = createDropTree('dept-design')
   main.addChild(child)
   child.addChild(field)
   const outer = vi.fn()
@@ -967,7 +967,7 @@ it('routes owned tree navigation through the field window and honors capture can
   expect(treePopup(field).navigationKey).toBe(null)
   off()
   FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }))
-  expect(treePopup(field).navigationKey).toBe('dept-cardiology')
+  expect(treePopup(field).navigationKey).toBe('dept-design')
   expect(outer).not.toHaveBeenCalled()
   main.dispose()
 })
@@ -1002,7 +1002,7 @@ it('ignores an activation retained from an older candidate tree after reopen', (
   const old = treePopup(field)._tree.onActivate
   treeKey(field, 'Escape')
   inputField(field, 'hxk')
-  old({ key: 'dept-cardiology', label: 'TeamAlpha' })
+  old({ key: 'dept-design', label: 'TeamAlpha' })
   expect(field.value).toBe('')
   expect(field.debugState()).toMatchObject({ popupVisible: true, queryText: 'hxk' })
   field.dispose()
@@ -1031,9 +1031,9 @@ it('does not retain a failed opening query for later closed-state data refreshes
 describe('DropTreeEdit opening navigation and query cancellation', () => {
   it.each([
     ['ArrowDown', '', 'dept-internal'],
-    ['ArrowUp', '', 'dept-surgery'],
-    ['ArrowDown', 'dept-cardiology', 'dept-cardiology'],
-    ['ArrowUp', 'dept-cardiology', 'dept-cardiology'],
+    ['ArrowUp', '', 'dept-supply'],
+    ['ArrowDown', 'dept-design', 'dept-design'],
+    ['ArrowUp', 'dept-design', 'dept-design'],
   ] as const)('opens and establishes navigation on the first %s with value %s', (key, value, expected) => {
     setPopupTestContext()
     const field = createDropTree(value)
@@ -1073,7 +1073,7 @@ describe('DropTreeEdit opening navigation and query cancellation', () => {
     field.subscribeValueChange(formalChange)
     const base = defaultDropTreeEditQueryProcessor<any>(node => [node.key, node.label, node.data?.py ?? ''])
     const query = vi.fn(context => {
-      if (action === 'set-value') field.setValue('dept-neurosurgery')
+      if (action === 'set-value') field.setValue('dept-logistics')
       else {
         field.searchable = false
         if (action === 'mode-roundtrip') field.searchable = true
@@ -1087,7 +1087,7 @@ describe('DropTreeEdit opening navigation and query cancellation', () => {
     expect(change).not.toHaveBeenCalled()
     expect(formalChange).not.toHaveBeenCalled()
     if (action === 'set-value') {
-      expect(field.value).toBe('dept-neurosurgery')
+      expect(field.value).toBe('dept-logistics')
       expect((document.getElementById('__ds_ui_input__') as HTMLTextAreaElement).value).toBe('TeamSpecial')
     }
     field.queryProcessor = base
@@ -1104,7 +1104,7 @@ describe('DropTreeEdit opening navigation and query cancellation', () => {
     treeKey(field, 'ArrowDown')
     treeKey(field, 'ArrowDown')
     treeKey(field, 'Enter')
-    expect(field.value).toBe('dept-respiratory')
+    expect(field.value).toBe('dept-support')
     expect(change).toHaveBeenCalledOnce()
     expect(formalChange).toHaveBeenCalledOnce()
     field.dispose()
@@ -1112,21 +1112,21 @@ describe('DropTreeEdit opening navigation and query cancellation', () => {
 
   it('cancels a visible query refresh on setValue without invalidating later roots-only refreshes', () => {
     setPopupTestContext()
-    const field = createDropTree('dept-cardiology')
+    const field = createDropTree('dept-design')
     inputField(field, 'Team')
     field.queryProcessor = context => {
-      field.setValue('dept-neurosurgery')
+      field.setValue('dept-logistics')
       return [...context.roots]
     }
     field.refreshTree()
-    expect(field.debugState()).toMatchObject({ popupVisible: false, queryText: '', value: 'dept-neurosurgery' })
+    expect(field.debugState()).toMatchObject({ popupVisible: false, queryText: '', value: 'dept-logistics' })
     field.queryProcessor = defaultDropTreeEditQueryProcessor(node => [node.key, node.label])
     const textarea = inputField(field, 'Team')
     field.roots = [...departmentRoots].reverse()
     expect(field.debugState()).toMatchObject({ popupVisible: true, queryText: 'Team' })
     expect(textarea.value).toBe('Team')
     treeKey(field, 'ArrowDown')
-    expect(treePopup(field).navigationKey).toBe('dept-neurosurgery')
+    expect(treePopup(field).navigationKey).toBe('dept-logistics')
     field.dispose()
   })
 })

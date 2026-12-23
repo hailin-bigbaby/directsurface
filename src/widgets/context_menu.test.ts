@@ -396,7 +396,7 @@ describe('ContextMenuManager lifecycle', () => {
   it('sizes each submenu for its longest checked label and opens to the left near the right edge', () => {
     setPopupTestContext(ImGuiDarkTheme, { width: 650, height: 400, dpr: 1 })
     const menu = new ContextMenuManager()
-    const label = '检验报告单领取凭证(上一版)'
+    const label = '质检报告单领取凭证(上一版)'
     const s = deriveContextMenuStyle(ImGuiDarkTheme)
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation((text, size) => text.length * size)
     menu.show([{ key: 'labels', label: '标签与凭证', items: [
@@ -418,13 +418,13 @@ describe('ContextMenuManager lifecycle', () => {
   it('uses ellipsis only while the window is too narrow, without changing the selected key', () => {
     const menu = new ContextMenuManager()
     const select = vi.fn()
-    const label = '检验报告 · 末行与复核同页'
+    const label = '质检报告 · 末行与复核同页'
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 16)
     setPopupTestContext(ImGuiDarkTheme, { width: 144, height: 140, dpr: 1 })
     menu.show([{ key: 'review', label, checked: false }], { x: 10, y: 15 }, select)
     expect(menu.menuWidth).toBe(136)
     const root = menu['_rootPopup']!
-    expect(vi.mocked(paintPopup(root).fillText).mock.calls[0]![0]).toMatch(/^检.*\.\.\.$/)
+    expect(vi.mocked(paintPopup(root).fillText).mock.calls[0]![0]).toMatch(/^质.*\.\.\.$/)
     setPopupTestContext()
     expect(vi.mocked(paintPopup(root).fillText).mock.calls[0]![0]).toBe(label)
     root.onKeyDown({ key: 'Enter', preventDefault() {} } as KeyboardEvent)

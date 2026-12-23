@@ -210,7 +210,7 @@ describe('RenderTreeView virtualization and scrolling', () => {
         key: 'root',
         label: 'Root',
         selectable: false,
-        children: [{ key: 'patient.name', label: 'name' }],
+        children: [{ key: 'project.name', label: 'name' }],
       }],
       defaultExpandedKeys: ['root'],
     })
@@ -219,10 +219,10 @@ describe('RenderTreeView virtualization and scrolling', () => {
     const rowHeight = tree.debugState().rowHeight
 
     expect(tree.nodeAtPosition({ x: 20, y: 20 + rowHeight / 2 })?.key).toBe('root')
-    expect(tree.nodeAtPosition({ x: 20, y: 20 + rowHeight * 1.5 })?.key).toBe('patient.name')
+    expect(tree.nodeAtPosition({ x: 20, y: 20 + rowHeight * 1.5 })?.key).toBe('project.name')
     expect(tree.isExpandToggleAtPosition({ x: tree.globalOffset.x + tree.indentWidth, y: 20 + rowHeight / 2 })).toBe(true)
     expect(tree.isExpandToggleAtPosition({ x: tree.globalOffset.x + tree.indentWidth * 2, y: 20 + rowHeight * 1.5 })).toBe(false)
-    expect(tree.nodeRect('patient.name')).toEqual({
+    expect(tree.nodeRect('project.name')).toEqual({
       x: 12,
       y: 20 + rowHeight,
       width: 180,
@@ -532,6 +532,21 @@ describe('RenderTreeView context menus and painted targets', () => {
     expect(tree.selectedKey).toBe('')
     expect(tree.isFocused).toBe(false)
 
+    tree.dispose()
+  })
+
+  it('can open a context menu without changing the current selection', () => {
+    const menu = vi.fn(() => true)
+    const tree = new RenderTreeView({
+      roots: [{ key: 'first', label: 'First' }, { key: 'second', label: 'Second' }],
+      selectOnContextMenu: false,
+      onContextMenuRequest: menu,
+    })
+    tree.selectedKey = 'second'
+    layout(tree, 160, 80)
+    expect(tree.onContextMenu({ x: 8, y: 10 })).toBe(true)
+    expect(menu).toHaveBeenCalledWith(expect.objectContaining({ node: expect.objectContaining({ key: 'first' }) }))
+    expect(tree.selectedKey).toBe('second')
     tree.dispose()
   })
 

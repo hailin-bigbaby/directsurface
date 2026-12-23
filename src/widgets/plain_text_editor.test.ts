@@ -675,7 +675,7 @@ describe('RenderPlainTextEditor', () => {
   it('selects a whole json property or string value on double click', () => {
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
     const editor = new RenderPlainTextEditor({
-      value: '{\n    "patientName": "张三",\n    "age": 42\n}',
+      value: '{\n    "projectName": "张三",\n    "age": 42\n}',
       language: 'json',
       lineHeight: 16,
       fontSize: 12,
@@ -1372,7 +1372,7 @@ describe('RenderPlainTextEditor', () => {
     editor.dispose()
   })
 
-  it('paints fold markers at their indentation level instead of the line-number gutter', () => {
+  it('aligns nested fold markers in a fixed lane beyond the line numbers', () => {
     class MockPath2D {
       constructor(readonly data: string) {}
     }
@@ -1395,12 +1395,12 @@ describe('RenderPlainTextEditor', () => {
     const rootMarkerX = markers[0]!
     const nestedMarkerX = markers[1]!
     expect(rootMarkerX).toBeGreaterThan(gutterWidth)
-    expect(nestedMarkerX).toBeGreaterThan(rootMarkerX)
+    expect(nestedMarkerX).toBe(rootMarkerX)
 
     editor.dispose()
   })
 
-  it('toggles folding only from the fold marker at the current indent level', () => {
+  it('toggles folding only from the fixed fold lane', () => {
     const editor = new RenderPlainTextEditor({
       value: '{\n    "a": {\n        "b": 1\n    }\n}',
       language: 'json',

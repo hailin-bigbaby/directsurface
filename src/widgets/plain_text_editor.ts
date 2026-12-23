@@ -857,7 +857,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
       dl.fillRect(x + gutterWidth, y, this._viewW - gutterWidth, lineHeight, theme.stateHoverOverlay, 0)
     }
     if (this.showIndentGuides) this._paintIndentGuides(dl, context, logicalLine, textX, y, lineHeight)
-    if (this.folding) this._paintFoldMarker(dl, context, logicalLine, textX, y, lineHeight)
+    dl.pushClip(x + gutterWidth + this._foldLaneWidth(), y, Math.max(0, this._viewW - gutterWidth - this._foldLaneWidth()), lineHeight)
     const paintText = (originX: number) => {
       this._paintDecorationsForLine(dl, context, logicalLine, lineText, originX, y, lineHeight, true)
       this._paintSelectionForLine(dl, context, selectionRange, originX, y, lineHeight, lineText)
@@ -885,6 +885,8 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
       paintText(textX + shift)
       dl.popClip()
     }
+    dl.popClip()
+    if (this.folding) this._paintFoldMarker(dl, context, logicalLine, x + gutterWidth, y, lineHeight)
   }
 
   private _paintIndentGuides(
@@ -1186,7 +1188,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   ): void {
     const hasFold = this.controller.folding.isCollapsedStart(line) || this._lineCanFold(line)
     if (!hasFold) return
-    const rect = this._foldMarkerRectAt(line, textX, y, lineHeight, context)
+    const rect = this._foldMarkerRectAt(textX, y, lineHeight)
     paintIconGlyph(context, {
       name: this.controller.folding.isCollapsedStart(line) ? 'chevron-right' : 'chevron-down',
       x: rect.x,
@@ -2028,21 +2030,17 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     if (visibleLine === null) return null
     const g = this.globalOffset
     const lineHeight = this._lineHeight(context)
-    const textX = g.x + this._gutterWidth(context) + this._foldLaneWidth() - this._scrollX
+    const textX = g.x + this._gutterWidth(context)
     const y = g.y + visibleLine * lineHeight - this._scrollY
-    return this._foldMarkerRectAt(line, textX, y, lineHeight, context)
+    return this._foldMarkerRectAt(textX, y, lineHeight)
   }
 
   private _foldMarkerRectAt(
-    line: number,
-    textX: number,
+    laneX: number,
     y: number,
     lineHeight: number,
-    context?: PaintContext,
   ): FoldMarkerRect {
-    const level = this._indentLevel(this.controller.document.getLine(line))
-    const indentX = textX + level * this._indentStep(context)
-    const centerX = indentX - FOLD_MARKER_SIZE / 2
+    const centerX = laneX + this._foldLaneWidth() / 2
     return {
       x: centerX - FOLD_MARKER_SIZE / 2,
       y: y + (lineHeight - FOLD_MARKER_SIZE) / 2,

@@ -1354,22 +1354,20 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     const boxX = x + filterStyle.padding
     const boxY = y + (filterStyle.rowHeight - filterStyle.checkboxSize) / 2
     const checked = state !== 'unchecked'
-    dl.fillRect(
+    const boxBg = resolveBgColor(checked ? checkbox.checkedBoxBg : checkbox.boxBg, { hovered, focused, pressed })
+    const boxBorder = !checked || context.theme.contrastMode === 'high'
+      ? resolveBgColor(checkbox.boxBorder, { hovered, focused, pressed })
+      : undefined
+    dl.fillAndStrokeRect(
       boxX,
       boxY,
       filterStyle.checkboxSize,
       filterStyle.checkboxSize,
-      resolveBgColor(checked ? checkbox.checkedBoxBg : checkbox.boxBg, { hovered, focused, pressed }),
-      checkbox.borderRadius,
-    )
-    dl.strokeRect(
-      boxX,
-      boxY,
-      filterStyle.checkboxSize,
-      filterStyle.checkboxSize,
-      resolveBgColor(checkbox.boxBorder, { hovered, focused, pressed }),
+      boxBg,
+      boxBorder,
       filterStyle.borderWidth,
       checkbox.borderRadius,
+      { hairline: true },
     )
     if (state === 'indeterminate') {
       const pad = filterStyle.checkboxSize * 0.25
@@ -1459,9 +1457,20 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
         : hovered
           ? button.hoveredBg
           : button.normalBg
-    const border = focused && !disabled ? button.focusedBorder : button.borderColor
-    dl.fillRect(rect.x, rect.y, rect.w, rect.h, bg, button.borderRadius)
-    dl.strokeRect(rect.x, rect.y, rect.w, rect.h, border, button.borderWidth, button.borderRadius)
+    const border = focused && !disabled
+      ? button.focusedBorder
+      : (!primary || context.theme.contrastMode === 'high' ? button.borderColor : undefined)
+    dl.fillAndStrokeRect(
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      bg,
+      border,
+      button.borderWidth,
+      button.borderRadius,
+      { hairline: true },
+    )
     dl.fillText(
       label,
       rect.x + rect.w / 2,
@@ -1883,18 +1892,21 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
       const focused = index === this._keyboardIndex
       const pressed = index === this._pressedIndex
       const state = { selected: isSelected, hovered, focused, pressed }
-      const checkmarkSize = row.h * 0.6
+      const checkmarkSize = Math.max(10, Math.min(14, Math.round(row.h * 0.45)))
       const checkmarkX = row.x + row.w - row.h * 0.65
       const textX = row.x + dropdown.padding
       const textRight = checkmarkX - dropdown.padding
-      dl.fillRect(
-        row.x,
-        row.y,
-        row.w,
-        row.h,
-        resolveBgColor(dropdown.itemBg, state),
-        popup.borderRadius,
-      )
+      const itemBg = resolveBgColor(dropdown.itemBg, state)
+      if (itemBg.a > 0 && row.w > 0 && row.h > 2) {
+        dl.fillRect(
+          row.x,
+          row.y + 1,
+          row.w,
+          row.h - 2,
+          itemBg,
+          dropdown.itemRadius,
+        )
+      }
       dl.pushClip(textX, row.y, Math.max(0, textRight - textX), row.h)
       dl.fillText(
         operatorLabel(operator),
@@ -1905,15 +1917,16 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
         dropdown.fontFamily,
         'left',
         'middle',
+        isSelected ? 500 : undefined,
       )
       dl.popClip()
-      if (isSelected) {
+      if (isSelected && row.w >= checkmarkSize + 12) {
         dl.drawCheckmark(
           checkmarkX,
-          row.y + row.h * 0.2,
+          row.y + (row.h - checkmarkSize) / 2,
           checkmarkSize,
-          resolveTextColor(dropdown.itemText, state),
-          filterStyle.checkmarkStrokeWidth,
+          dropdown.checkColor,
+          1.75,
         )
       }
     }

@@ -216,20 +216,29 @@ export class RenderCard extends RenderBox {
         style.shadowOffsetY,
       )
     }
-    dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, style.backgroundColor, style.borderRadius)
-    if (style.highlightWidth > 0 && style.highlightColor.a > 0) {
+    const hasExplicitHighlight = style.highlightWidth > 0 && style.highlightColor.a > 0
+    const surfaceOptions = resolveControlSurfaceOptions(style.backgroundColor, style.borderColor, { interactive: false })
+    dl.fillAndStrokeRect(
+      offset.x,
+      offset.y,
+      this.size.width,
+      this.size.height,
+      style.backgroundColor,
+      style.borderWidth > 0 ? style.borderColor : undefined,
+      style.borderWidth,
+      style.borderRadius,
+      hasExplicitHighlight ? { hairline: true } : surfaceOptions,
+    )
+    if (hasExplicitHighlight && this.size.width > 2 && this.size.height > 2) {
       dl.strokeRect(
-        offset.x,
-        offset.y,
-        this.size.width,
-        this.size.height,
+        offset.x + 1,
+        offset.y + 1,
+        this.size.width - 2,
+        this.size.height - 2,
         style.highlightColor,
         style.highlightWidth,
-        style.borderRadius,
+        Math.max(0, style.borderRadius - 1),
       )
-    }
-    if (style.borderWidth > 0) {
-      dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, style.borderColor, style.borderWidth, style.borderRadius)
     }
     const textClipWidth = Math.max(0, Math.min(this.size.width - style.padding * 2, this._headerTextClipWidth))
     dl.pushClip(offset.x + style.padding, offset.y + style.padding, textClipWidth, this._headerHeight)

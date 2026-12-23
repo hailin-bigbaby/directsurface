@@ -28,7 +28,7 @@ afterEach(() => {
 describe('RenderObjectInspector', () => {
   it('enumerates nested object properties lazily', () => {
     const value = {
-      patient: {
+      project: {
         name: '张三',
         visit: { id: 'V001' },
       },
@@ -38,15 +38,15 @@ describe('RenderObjectInspector', () => {
     const root = inspector.debugState().roots[0]!
     expect(root.label).toContain('state: Object')
     expect(root.loaded).toBe(true)
-    const patient = root.children?.find(node => node.path === 'state.patient')
-    expect(patient?.loaded).toBe(false)
+    const project = root.children?.find(node => node.path === 'state.project')
+    expect(project?.loaded).toBe(false)
 
-    expect(inspector.expandNode('state.patient')).toBe(true)
+    expect(inspector.expandNode('state.project')).toBe(true)
 
-    const expandedPatient = inspector.debugState().roots[0]!.children?.find(node => node.path === 'state.patient')
-    expect(expandedPatient?.loaded).toBe(true)
-    expect(expandedPatient?.children?.map(node => node.path)).toContain('state.patient.name')
-    expect(expandedPatient?.children?.map(node => node.path)).toContain('state.patient.visit')
+    const expandedProject = inspector.debugState().roots[0]!.children?.find(node => node.path === 'state.project')
+    expect(expandedProject?.loaded).toBe(true)
+    expect(expandedProject?.children?.map(node => node.path)).toContain('state.project.name')
+    expect(expandedProject?.children?.map(node => node.path)).toContain('state.project.visit')
   })
 
   it('preserves expanded paths and selection while refreshing displayed values', () => {
@@ -151,7 +151,7 @@ describe('RenderObjectInspector', () => {
 
   it('exposes structured detail rows for the selected node', () => {
     const inspector = new RenderObjectInspector({
-      value: { patient: '张三' },
+      value: { project: '张三' },
       label: 'state',
     })
 
@@ -169,18 +169,18 @@ describe('RenderObjectInspector', () => {
     const copied: string[] = []
     ClipboardController.instance.setWriter(text => { copied.push(text) })
     const inspector = new RenderObjectInspector({
-      value: { patient: '张三' },
+      value: { project: '张三' },
       label: 'state',
     })
     inspector.expandNode('state')
     const tree = (inspector as any)._tree
-    tree.selectedKey = findNodeByPath(inspector.debugState().roots, 'state.patient')!.key
+    tree.selectedKey = findNodeByPath(inspector.debugState().roots, 'state.project')!.key
     FocusManager.instance.register(tree)
     FocusManager.instance.setFocus(tree)
 
     expect(FocusManager.instance.handleKeyDownEvent(keyEvent('c', { ctrlKey: true }))).toBe(true)
 
-    expect(copied).toEqual(["state.patient: '张三'"])
+    expect(copied).toEqual(["state.project: '张三'"])
 
     inspector.dispose()
   })
@@ -190,23 +190,23 @@ describe('RenderObjectInspector', () => {
     ClipboardController.instance.setWriter(text => { copied.push(text) })
     const inspector = new RenderObjectInspector({
       value: {
-        patient: {
-          tags: ['住院', '过敏史已核对'],
+        project: {
+          tags: ['交付', '交付单已核对'],
         },
       },
       label: 'demoState',
     })
-    inspector.expandNode('demoState.patient')
+    inspector.expandNode('demoState.project')
     const tree = (inspector as any)._tree
-    tree.selectedKey = findNodeByPath(inspector.debugState().roots, 'demoState.patient.tags')!.key
+    tree.selectedKey = findNodeByPath(inspector.debugState().roots, 'demoState.project.tags')!.key
     FocusManager.instance.setFocus(tree)
 
     expect(FocusManager.instance.handleKeyDownEvent(keyEvent('c', { ctrlKey: true }))).toBe(true)
 
     expect(copied[0]).toBe([
-      'demoState.patient.tags: [',
-      '  "住院",',
-      '  "过敏史已核对"',
+      'demoState.project.tags: [',
+      '  "交付",',
+      '  "交付单已核对"',
       ']',
     ].join('\n'))
 
@@ -215,7 +215,7 @@ describe('RenderObjectInspector', () => {
 
   it('formats array item paths with bracket notation', () => {
     const inspector = new RenderObjectInspector({
-      value: { tags: ['住院'] },
+      value: { tags: ['交付'] },
       label: 'demoState',
     })
     inspector.expandNode('demoState.tags')

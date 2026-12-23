@@ -46,38 +46,38 @@ function createRoots(): TreeGridNode<DemoRow>[] {
   return [
     {
       key: 'root-a',
-      row: { name: '检验', code: 'LAB', category: '目录', count: 6, active: true },
+      row: { name: '质检', code: 'BOX', category: '目录', count: 6, active: true },
       children: [
         {
-          key: 'a-chem',
-          row: { name: '生化', code: 'LAB-BIO', category: '分类', count: 4, active: true },
+          key: 'a-parts',
+          row: { name: '配件', code: 'BOX-SET', category: '分类', count: 4, active: true },
           checkable: false,
           selectable: false,
           children: [
-            { key: 'a-alt', row: { name: 'ALT', code: 'LAB001', category: '项目', count: 2, active: true } },
-            { key: 'a-ast', row: { name: 'AST', code: 'LAB002', category: '项目', count: 1, active: false } },
+            { key: 'a-usb', row: { name: 'USB', code: 'BOX001', category: '项目', count: 2, active: true } },
+            { key: 'a-hub', row: { name: 'HUB', code: 'BOX002', category: '项目', count: 1, active: false } },
           ],
         },
         {
-          key: 'a-blood',
-          row: { name: 'Standard item', code: 'LAB-CBC', category: '分类', count: 2, active: true },
+          key: 'a-accessories',
+          row: { name: 'Standard item', code: 'BOX-ACC', category: '分类', count: 2, active: true },
           selectable: false,
           children: [
-            { key: 'a-wbc', row: { name: '白细胞', code: 'LAB101', category: '项目', count: 1, active: true } },
+            { key: 'a-cable', row: { name: '数据线', code: 'BOX101', category: '项目', count: 1, active: true } },
           ],
         },
       ],
     },
     {
       key: 'root-b',
-      row: { name: '影像', code: 'SKU', category: '目录', count: 5, active: true },
+      row: { name: '设备', code: 'SKU', category: '目录', count: 5, active: true },
       children: [
         {
-          key: 'b-ct',
-          row: { name: 'CT', code: 'SKU-CT', category: '分类', count: 3, active: true },
+          key: 'b-pc',
+          row: { name: 'PC', code: 'SKU-PC', category: '分类', count: 3, active: true },
           children: [
-            { key: 'b-head', row: { name: 'Alpha product', code: 'SKU301', category: '项目', count: 3, active: true } },
-            { key: 'b-chest', row: { name: 'Beta product', code: 'SKU302', category: '项目', count: 2, active: true } },
+            { key: 'b-desktop', row: { name: 'Alpha product', code: 'SKU301', category: '项目', count: 3, active: true } },
+            { key: 'b-laptop', row: { name: 'Beta product', code: 'SKU302', category: '项目', count: 2, active: true } },
           ],
         },
       ],
@@ -357,8 +357,8 @@ describe('RenderTreeGrid', () => {
 
     expect(grid.debugState().visibleKeys).toEqual([
       'root-a',
-      'a-chem',
-      'a-blood',
+      'a-parts',
+      'a-accessories',
       'root-b',
     ])
 
@@ -366,15 +366,15 @@ describe('RenderTreeGrid', () => {
 
     expect(grid.debugState().visibleKeys).toEqual([
       'root-a',
-      'a-chem',
-      'a-alt',
-      'a-ast',
-      'a-blood',
-      'a-wbc',
+      'a-parts',
+      'a-usb',
+      'a-hub',
+      'a-accessories',
+      'a-cable',
       'root-b',
-      'b-ct',
-      'b-head',
-      'b-chest',
+      'b-pc',
+      'b-desktop',
+      'b-laptop',
     ])
   })
 
@@ -400,8 +400,8 @@ describe('RenderTreeGrid', () => {
 
     expect(grid.debugState().visibleKeys).toEqual([
       'root-a',
-      'a-chem',
-      'a-blood',
+      'a-parts',
+      'a-accessories',
       'root-b',
     ])
 
@@ -409,10 +409,10 @@ describe('RenderTreeGrid', () => {
 
     expect(grid.debugState().visibleKeys).toEqual([
       'root-a',
-      'a-chem',
-      'a-alt',
-      'a-ast',
-      'a-blood',
+      'a-parts',
+      'a-usb',
+      'a-hub',
+      'a-accessories',
       'root-b',
     ])
   })
@@ -476,7 +476,7 @@ describe('RenderTreeGrid', () => {
 
     grid.setFilterValue('name', 'Alpha')
 
-    expect(grid.debugState().visibleKeys).toEqual(['root-b', 'b-ct', 'b-head'])
+    expect(grid.debugState().visibleKeys).toEqual(['root-b', 'b-pc', 'b-desktop'])
   })
 
   it('sorts siblings by the selected column without flattening the hierarchy', () => {
@@ -484,7 +484,7 @@ describe('RenderTreeGrid', () => {
       columns,
       roots: createRoots(),
       treeColumnKey: 'name',
-      defaultExpandedKeys: ['root-a', 'root-b', 'b-ct'],
+      defaultExpandedKeys: ['root-a', 'root-b', 'b-pc'],
     })
     layout(grid, 720, 180)
 
@@ -493,12 +493,12 @@ describe('RenderTreeGrid', () => {
     expect(grid.sortState).toEqual({ key: 'count', order: 'asc' })
     expect(grid.debugState().visibleKeys).toEqual([
       'root-b',
-      'b-ct',
-      'b-chest',
-      'b-head',
+      'b-pc',
+      'b-laptop',
+      'b-desktop',
       'root-a',
-      'a-blood',
-      'a-chem',
+      'a-accessories',
+      'a-parts',
     ])
   })
 
@@ -566,7 +566,7 @@ describe('RenderTreeGrid', () => {
       roots: createRoots(),
       treeColumnKey: 'name',
       selectionMode: 'check',
-      defaultExpandedKeys: ['root-a', 'a-chem'],
+      defaultExpandedKeys: ['root-a', 'a-parts'],
       onCheck,
     })
     layout(grid)
@@ -590,11 +590,11 @@ describe('RenderTreeGrid', () => {
       position: { x: leafCheckboxRect.x + 2, y: leafCheckboxRect.y + 2 },
     })
 
-    expect(grid.checkedKeys).toEqual(['a-alt'])
+    expect(grid.checkedKeys).toEqual(['a-usb'])
     expect(grid.halfCheckedKeys).toContain('root-a')
     expect(onCheck).toHaveBeenCalledWith(expect.objectContaining({
-      checkedKeys: ['a-alt'],
-      toggledNode: expect.objectContaining({ key: 'a-alt' }),
+      checkedKeys: ['a-usb'],
+      toggledNode: expect.objectContaining({ key: 'a-usb' }),
     }))
   })
 
@@ -606,9 +606,9 @@ describe('RenderTreeGrid', () => {
     })
     layout(grid, 340, 90)
 
-    grid.revealNode('b-head')
+    grid.revealNode('b-desktop')
 
-    expect(grid.debugState().visibleKeys).toContain('b-head')
+    expect(grid.debugState().visibleKeys).toContain('b-desktop')
     expect(grid.debugState().scrollY).toBeGreaterThan(0)
   })
 
@@ -617,7 +617,7 @@ describe('RenderTreeGrid', () => {
       columns,
       roots: createRoots(),
       treeColumnKey: 'name',
-      defaultExpandedKeys: ['root-a', 'a-chem', 'a-blood', 'root-b', 'b-ct'],
+      defaultExpandedKeys: ['root-a', 'a-parts', 'a-accessories', 'root-b', 'b-pc'],
     })
     layout(grid, 340, 90)
     const setPointerCapture = vi.fn()
@@ -830,7 +830,7 @@ describe('RenderTreeGrid', () => {
       columns,
       roots: createRoots(),
       treeColumnKey: 'name',
-      defaultExpandedKeys: ['root-a', 'a-chem', 'a-blood', 'root-b', 'b-ct'],
+      defaultExpandedKeys: ['root-a', 'a-parts', 'a-accessories', 'root-b', 'b-pc'],
     })
     layout(grid, 340, 90)
 
@@ -999,15 +999,15 @@ describe('RenderTreeGrid', () => {
       roots: createRoots(),
       treeColumnKey: 'name',
       selectionMode: 'check',
-      defaultExpandedKeys: ['root-a', 'a-chem', 'root-b'],
-      defaultCheckedKeys: ['a-ast'],
+      defaultExpandedKeys: ['root-a', 'a-parts', 'root-b'],
+      defaultCheckedKeys: ['a-hub'],
     })
     grid.selectedKey = 'root-b'
     layout(grid)
 
     grid.focusIn()
 
-    expect(grid.debugState().focusedItemIndex).toBe(grid.debugState().visibleKeys.indexOf('a-ast'))
+    expect(grid.debugState().focusedItemIndex).toBe(grid.debugState().visibleKeys.indexOf('a-hub'))
   })
 
   it('clears sortState when columns change and the sorted column is no longer available', () => {
@@ -1015,7 +1015,7 @@ describe('RenderTreeGrid', () => {
       columns,
       roots: createRoots(),
       treeColumnKey: 'name',
-      defaultExpandedKeys: ['root-a', 'root-b', 'b-ct'],
+      defaultExpandedKeys: ['root-a', 'root-b', 'b-pc'],
     })
     layout(grid, 720, 180)
     grid.sortState = { key: 'count', order: 'asc' }
@@ -1025,12 +1025,12 @@ describe('RenderTreeGrid', () => {
     expect(grid.sortState).toEqual({ key: '', order: null })
     expect(grid.debugState().visibleKeys).toEqual([
       'root-a',
-      'a-chem',
-      'a-blood',
+      'a-parts',
+      'a-accessories',
       'root-b',
-      'b-ct',
-      'b-head',
-      'b-chest',
+      'b-pc',
+      'b-desktop',
+      'b-laptop',
     ])
   })
 
@@ -1085,22 +1085,22 @@ describe('RenderTreeGrid', () => {
       columns,
       roots,
       treeColumnKey: 'name',
-      defaultExpandedKeys: ['root-a', 'a-chem', 'a-blood', 'root-b', 'b-ct'],
+      defaultExpandedKeys: ['root-a', 'a-parts', 'a-accessories', 'root-b', 'b-pc'],
     })
     layout(grid, 360, 80)
 
-    expect(grid.focusRow('b-chest')).toBe(true)
+    expect(grid.focusRow('b-laptop')).toBe(true)
     expect(grid.getSelectionState()).toMatchObject({
-      selectedKey: 'b-chest',
+      selectedKey: 'b-laptop',
       selectedNode: roots[1]!.children![0]!.children![1],
       focusedNode: roots[1]!.children![0]!.children![1],
     })
     expect(grid.debugState().scrollY).toBeGreaterThan(0)
 
     const previousScrollY = grid.debugState().scrollY
-    expect(grid.focusRow('a-alt', { select: false, scroll: false })).toBe(true)
+    expect(grid.focusRow('a-usb', { select: false, scroll: false })).toBe(true)
     expect(grid.getSelectionState()).toMatchObject({
-      selectedKey: 'b-chest',
+      selectedKey: 'b-laptop',
       focusedNode: roots[0]!.children![0]!.children![0],
     })
     expect(grid.debugState().scrollY).toBe(previousScrollY)
@@ -1144,7 +1144,7 @@ describe('RenderTreeGrid', () => {
     expect(grid.setCellValue(targetNode, 'name', 'Renamed')).toBe(true)
 
     expect(targetNode.row.name).toBe('Renamed')
-    expect(grid.debugState().visibleKeys).toEqual(['root-a', 'a-chem', 'a-alt'])
+    expect(grid.debugState().visibleKeys).toEqual(['root-a', 'a-parts', 'a-usb'])
     expect(onCellChange).toHaveBeenCalledWith(targetNode, 'name', 'Renamed')
   })
 
@@ -1170,7 +1170,7 @@ describe('RenderTreeGrid', () => {
 
     expect(grid.setCellValue(targetNode, 'code', 'LOCKED')).toBe(false)
 
-    expect(targetNode.row.code).toBe('LAB001')
+    expect(targetNode.row.code).toBe('BOX001')
     expect(onCellChange).not.toHaveBeenCalled()
   })
 
@@ -1190,7 +1190,7 @@ describe('RenderTreeGrid', () => {
     targetNode.row.name = 'Renamed'
     expect(grid.refreshNode(targetNode.row)).toBe(true)
 
-    expect(grid.debugState().visibleKeys).toEqual(['root-a', 'a-chem', 'a-alt'])
+    expect(grid.debugState().visibleKeys).toEqual(['root-a', 'a-parts', 'a-usb'])
   })
 
   it('refreshes in-place tree structure changes through refreshData', () => {
@@ -1257,15 +1257,15 @@ describe('RenderTreeGrid', () => {
     expect(grid.beginEdit(0, 1)).toBe(true)
 
     const ta = inputElement()
-    ta.value = 'LAB-EDIT'
+    ta.value = 'BOX-EDIT'
     ta.dispatchEvent(new Event('input'))
     grid.commitEdit()
 
-    expect(roots[0]!.row.code).toBe('LAB-EDIT')
+    expect(roots[0]!.row.code).toBe('BOX-EDIT')
     expect(onCellChange).toHaveBeenCalledWith(
       expect.objectContaining({ key: 'root-a' }),
       'code',
-      'LAB-EDIT',
+      'BOX-EDIT',
     )
   })
 
@@ -1385,18 +1385,18 @@ describe('RenderTreeGrid', () => {
     grid.focusCell(visibleNodeAt(grid, 0), 'code', { select: true, scroll: false })
 
     expect(grid.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(true)
-    expect(grid.editingCell).toMatchObject({ node: roots[0], row: roots[0]!.row, key: 'code', text: 'LAB' })
+    expect(grid.editingCell).toMatchObject({ node: roots[0], row: roots[0]!.row, key: 'code', text: 'BOX' })
 
     const ta = inputElement()
-    ta.value = 'LAB-EDIT'
+    ta.value = 'BOX-EDIT'
     ta.dispatchEvent(new Event('input'))
     ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
 
-    expect(roots[0]!.row.code).toBe('LAB-EDIT')
+    expect(roots[0]!.row.code).toBe('BOX-EDIT')
     expect(onCellChange).toHaveBeenCalledWith(
       expect.objectContaining({ key: 'root-a' }),
       'code',
-      'LAB-EDIT',
+      'BOX-EDIT',
     )
     expect(grid.debugState()).toMatchObject({
       focusedItemIndex: 0,
@@ -1902,11 +1902,11 @@ describe('RenderTreeGrid owner navigation', () => {
     expect(grid.isFocused).toBe(false)
     expect(grid.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(false)
     expect(activate).not.toHaveBeenCalled()
-    grid.selectedKey = 'a-alt'
+    grid.selectedKey = 'a-usb'
     expect(grid.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }))).toBe(true)
-    expect(grid.navigationKey).toBe('a-alt')
+    expect(grid.navigationKey).toBe('a-usb')
     grid.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))
-    expect(activate).toHaveBeenCalledWith(expect.objectContaining({ key: 'a-alt' }))
+    expect(activate).toHaveBeenCalledWith(expect.objectContaining({ key: 'a-usb' }))
     expect(FocusManager.instance.current).toBe(input)
     expect(inputElement().value).toBe('query')
     grid.dispose(); input.dispose()
@@ -1925,7 +1925,7 @@ describe('RenderTreeGrid owner navigation', () => {
     grid.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
     expect(grid.expandedKeys).toContain('root-a')
     grid.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
-    expect(grid.navigationKey).toBe('a-chem')
+    expect(grid.navigationKey).toBe('a-parts')
     grid.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
     expect(grid.navigationKey).toBe('root-a')
     for (const key of [' ', 'F2', 'Tab', 'Home', 'End']) expect(grid.handleOwnedKeyDown(new KeyboardEvent('keydown', { key }))).toBe(false)
@@ -1938,14 +1938,14 @@ describe('RenderTreeGrid owner navigation', () => {
   it('preserves stable row targets across reorder and drops hidden or removed targets', () => {
     const grid = new RenderTreeGrid({ columns, roots: createRoots(), treeColumnKey: 'name', focusMode: 'owner', defaultExpandAll: true })
     layout(grid)
-    expect(grid.setNavigationKey('a-alt')).toBe(true)
+    expect(grid.setNavigationKey('a-usb')).toBe(true)
     grid.roots = [...grid.roots].reverse()
-    expect(grid.navigationKey).toBe('a-alt')
+    expect(grid.navigationKey).toBe('a-usb')
     grid.expandedKeys = []
     layout(grid)
     expect(grid.expandedKeys).toEqual([])
     expect(grid.navigationKey).toBe(null)
-    expect(grid.setNavigationKey('a-alt')).toBe(false)
+    expect(grid.setNavigationKey('a-usb')).toBe(false)
     grid.setNavigationKey('root-a')
     grid.roots = []
     expect(grid.navigationKey).toBe(null)

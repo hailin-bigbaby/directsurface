@@ -4,7 +4,7 @@
 
 > **通用布局能力**：`RenderLookupEdit` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；查询 popup 的 viewport 尺寸不属于组件外部盒模型。详见[组件通用布局属性](../common-layout-properties.md)。
 
-DirectSurface UI 的查询选择组件公共类名是 `RenderLookupEdit`。它用于从多列候选数据中检索并选择一个值，常见于Catalog、Product、检查项目、人员、Team、物资等复杂字典。
+DirectSurface UI 的查询选择组件公共类名是 `RenderLookupEdit`。它用于从多列候选数据中检索并选择一个值，常见于Catalog、Product、采购项目、人员、Team、物资等复杂字典。
 
 `LookupEdit` 在字段内直接输入关键字，下方 popup 只展示多列候选网格，不再显示第二个搜索框。字段支持光标定位、文本选区、复制粘贴、横向滚动和中文输入；popup 支持键盘导航、鼠标选择、滚动和右下角拖拽调整尺寸。
 
@@ -65,19 +65,19 @@ import { RenderLookupEdit, type LookupEditColumn } from 'directsurface'
 interface CatalogLookupRow {
   code: string
   name: string
-  icd: string
+  sku: string
   py: string
 }
 
 const catalogColumns: LookupEditColumn[] = [
   { key: 'code', title: '编码', width: 92 },
   { key: 'name', title: 'Item name' },
-  { key: 'icd', title: 'CODE', width: 104 },
+  { key: 'sku', title: 'CODE', width: 104 },
 ]
 
 const catalogRows: CatalogLookupRow[] = [
-  { code: 'SKU001', name: 'DeviceAlpha', icd: 'CODE06', py: 'shhxdgr' },
-  { code: 'SKU002', name: 'PriorityBeta', icd: 'CODE10', py: 'gxy' },
+  { code: 'SKU001', name: 'DeviceAlpha', sku: 'CODE06', py: 'shhxdgr' },
+  { code: 'SKU002', name: 'PriorityBeta', sku: 'CODE10', py: 'gxy' },
 ]
 
 const catalogState = {
@@ -90,8 +90,8 @@ const catalogLookup = new RenderLookupEdit({
   rows: catalogRows,
   valueKey: 'code',
   labelKey: 'name',
-  metaKey: 'icd',
-  queryKeys: ['code', 'name', 'icd', 'py'],
+  metaKey: 'sku',
+  queryKeys: ['code', 'name', 'sku', 'py'],
   searchable: true,
   clearable: true,
   placeholder: '输入关键字检索Catalog',
@@ -119,21 +119,21 @@ const catalogLookup = new RenderLookupEdit({
 `RenderLookupEdit<T>` 的 `T` 必须是普通对象。`valueKey` 和 `labelKey` 指向行对象中的字段：
 
 ```ts
-interface DrugRow {
+interface ProductRow {
   code: string
   name: string
   spec: string
   py: string
 }
 
-const drugRows: DrugRow[] = [
-  { code: 'MED001', name: '阿莫西林胶囊', spec: '0.25g*24 粒', py: 'amxl' },
-  { code: 'MED002', name: '布洛芬缓释胶囊', spec: '0.3g*20 粒', py: 'blf' },
+const productRows: ProductRow[] = [
+  { code: 'SKU101', name: '无线鼠标', spec: '蓝牙双模', py: 'wxsb' },
+  { code: 'SKU102', name: '机械键盘', spec: '87 键', py: 'jxjp' },
 ]
 
-const drugColumns: LookupEditColumn[] = [
-  { key: 'code', title: 'Product编码', width: 104 },
-  { key: 'name', title: 'Product名称' },
+const productColumns: LookupEditColumn[] = [
+  { key: 'code', title: '商品编码', width: 104 },
+  { key: 'name', title: '商品名称' },
   { key: 'spec', title: '规格', width: 132 },
 ]
 ```
@@ -169,41 +169,41 @@ const drugColumns: LookupEditColumn[] = [
 | `prefixText` | `string` | `''` | 输入区域左侧固定文本。 |
 | `suffixText` | `string` | `''` | 输入区域右侧固定文本。 |
 | `clearable` | `boolean` | `false` | 有值、非禁用、非只读时显示清除按钮；不可搜索模式下也允许 Backspace/Delete 清除。可搜索模式下删除键只编辑查询词。 |
-| `metaKey` | `string` | `undefined` | 已选行附加显示字段，例如 ICD、规格、Team。 |
+| `metaKey` | `string` | `undefined` | 已选行附加显示字段，例如 SKU、规格、Team。 |
 | `metaFormatter` | `(row: T) => string` | `undefined` | 自定义附加显示文本。优先级Priority于 `metaKey`。 |
 | `queryKeys` | `string[]` | 自动推导 | 默认查询字段。未传时使用 `valueKey`、`labelKey`、`metaKey`、所有列 key 去重后的列表。 |
 | `queryProcessor` | `LookupEditQueryProcessor<T>` | `defaultLookupQueryProcessor` | 自定义查询函数。可用于远程结果、拼音搜索、业务排序等。 |
 
 ```ts
-interface DrugLookupRow {
+interface ProductLookupRow {
   code: string
   name: string
   spec: string
   py: string
 }
 
-const drugLookupRows: DrugLookupRow[] = [
-  { code: 'MED001', name: '阿莫西林胶囊', spec: '0.25g*24 粒', py: 'amxl' },
-  { code: 'MED002', name: '布洛芬缓释胶囊', spec: '0.3g*20 粒', py: 'blf' },
+const productLookupRows: ProductLookupRow[] = [
+  { code: 'SKU101', name: '无线鼠标', spec: '蓝牙双模', py: 'wxsb' },
+  { code: 'SKU102', name: '机械键盘', spec: '87 键', py: 'jxjp' },
 ]
-const drugLookupColumns: LookupEditColumn[] = [
-  { key: 'code', title: 'Product编码', width: 104 },
-  { key: 'name', title: 'Product名称' },
+const productLookupColumns: LookupEditColumn[] = [
+  { key: 'code', title: '商品编码', width: 104 },
+  { key: 'name', title: '商品名称' },
   { key: 'spec', title: '规格', width: 132 },
 ]
 
-const drugLookup = new RenderLookupEdit<DrugLookupRow>({
-  columns: drugLookupColumns,
-  rows: drugLookupRows,
+const productLookup = new RenderLookupEdit<ProductLookupRow>({
+  columns: productLookupColumns,
+  rows: productLookupRows,
   valueKey: 'code',
   labelKey: 'name',
   metaKey: 'spec',
   queryKeys: ['code', 'name', 'spec', 'py'],
   clearable: true,
-  prefixText: 'Product',
+  prefixText: '商品',
   onChange: (value, row) => {
-    state.drugCode = value
-    state.drugSpec = row?.spec ?? ''
+    state.productCode = value
+    state.productSpec = row?.spec ?? ''
   },
 })
 ```
@@ -303,7 +303,7 @@ if (stateSnapshot.popupVisible) {
 const localResult = defaultLookupQueryProcessor({
   query: 'dx',
   rows: [
-    { code: 'SKU001', name: 'DeviceAlpha', icd: 'CODE06' },
+    { code: 'SKU001', name: 'DeviceAlpha', sku: 'CODE06' },
   ],
   columns: [
     { key: 'code', title: '编码' },
@@ -393,9 +393,9 @@ const employeeLookup = new RenderLookupEdit<EmployeeRow>({
 | 点击不可搜索字段主体 | 展开或收起候选。 |
 | 点击清除按钮 | 清空 `value`，触发 `onChange('', null)`，字段保持焦点。 |
 | 点击 popup 行 | 提交该行，`value = row[valueKey]`，关闭 popup 后触发 `onChange(value, row)`。 |
-| 点击外部并失焦 | 关闭候选，放弃本次查询并恢复已选 label，不自动提交Priority亮行。 |
+| 点击外部并失焦 | 关闭候选，放弃本次查询并恢复已选 label，不自动提交高亮行。 |
 | 滚动 popup 表格 | 只滚动候选表格，字段保留输入焦点。 |
-| 拖动右下角 resize grip | 调整 popup 面板宽度和Priority度。 |
+| 拖动右下角 resize grip | 调整 popup 面板宽度和高度。 |
 
 popup 中的表格是只读候选表格，不支持在 lookup popup 内编辑单元格。候选为空时保持查询文本并显示网格空状态。候选跟随字段所属窗口与焦点作用域；模态表单内的字段也可以直接点击自己的候选，其他模态作用域之外的浮层仍被阻挡。
 
@@ -439,8 +439,8 @@ lookup.removeTextPointerEventListener('dblclick', doubleClick)
 | Enter / ArrowDown（候选关闭时） | 打开候选。 |
 | 字段内输入 / 粘贴 | `searchable: true` 时更新 query 并展开候选；沿用 `queryProcessor` 过滤、排序。 |
 | Space | 可搜索时输入空格，不可搜索时打开候选。 |
-| ArrowDown / ArrowUp（候选打开时） | 移动候选Priority亮并滚动到可见位置，输入焦点保留在字段。 |
-| Enter（候选打开时） | 提交当前有效候选；输入过滤后默认Priority亮首个匹配项（已选行仍匹配时优先保留）；没有有效候选时不提交。 |
+| ArrowDown / ArrowUp（候选打开时） | 移动候选高亮并滚动到可见位置，输入焦点保留在字段。 |
+| Enter（候选打开时） | 提交当前有效候选；输入过滤后默认高亮首个匹配项（已选行仍匹配时优先保留）；没有有效候选时不提交。 |
 | Escape | 关闭候选，恢复已选 label，不更改 `value`。 |
 | Tab / Shift+Tab | 关闭候选、不提交，并正常移动焦点。 |
 | Left / Right、Home / End、选择及剪贴板快捷键 | 保留单行文本编辑行为。 |
@@ -502,21 +502,21 @@ const clearableLookup = new RenderLookupEdit({
 `metaKey` 或 `metaFormatter` 用于在触发字段右侧显示附加信息：
 
 ```ts
-const examLookup = new RenderLookupEdit({
+const taskLookup = new RenderLookupEdit({
   columns: [
     { key: 'code', title: '项目编码', width: 104 },
-    { key: 'name', title: '检查项目' },
-    { key: 'dept', title: '执行Team', width: 120 },
+    { key: 'name', title: '采购项目' },
+    { key: 'dept', title: '执行团队', width: 120 },
   ],
   rows: [
-    { code: 'LAB001', name: 'Standard item', dept: 'TeamInspection' },
-    { code: 'SKU301', name: 'Alpha product', dept: 'TeamImaging' },
+    { code: 'SKU300', name: 'Standard item', dept: '质检组' },
+    { code: 'SKU301', name: 'Alpha product', dept: '设计组' },
   ],
   valueKey: 'code',
   labelKey: 'name',
   metaFormatter: row => `执行: ${row.dept}`,
   onChange: value => {
-    state.examCode = value
+    state.taskCode = value
   },
 })
 ```
@@ -529,7 +529,7 @@ const examLookup = new RenderLookupEdit({
 
 ## Popup 布局和尺寸
 
-Lookup popup 的宽度和Priority度由内部表格浮层计算：
+Lookup popup 的宽度和高度由内部表格浮层计算：
 
 - 最小宽度不小于触发字段宽度。
 - 最小宽度不小于 200。
@@ -537,9 +537,9 @@ Lookup popup 的宽度和Priority度由内部表格浮层计算：
 - 未设置 `width` 的列按剩余宽度弹性分配，最小 60。
 - 如果候选行超过可见行数，会保留垂直滚动条宽度。
 - 下方空间不足时会尝试显示到触发字段上方。
-- 右下角 resize grip 可调整 popup 宽Priority。
+- 右下角 resize grip 可调整 popup 宽高。
 
-`maxVisibleItems` 控制自然Priority度，但用户调整过 popup 尺寸后，浮层会使用当前 override 尺寸。
+`maxVisibleItems` 控制自然高度，但用户调整过 popup 尺寸后，浮层会使用当前 override 尺寸。
 
 ## rows / columns 动态更新
 

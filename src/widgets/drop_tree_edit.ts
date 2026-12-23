@@ -480,6 +480,10 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
     const tree = new RenderTreeView<T>({
       roots: this.filteredRoots,
       focusMode: this.inputOwnsFocus ? 'owner' : 'self',
+      appearance: 'flush',
+      transparentBackground: true,
+      lineStyle: 'guide',
+      roundedRows: true,
       defaultExpandedKeys: this._defaultExpandedKeys(),
       onSelect: select,
       onActivate: select,
@@ -889,7 +893,7 @@ export class RenderDropTreeEdit<T = any>
   focusOut(): void { this._searchSession.focusOut() }
 
   requestFocus(): void {
-    if (this.disabled || this.readonly || typeof window === 'undefined') return
+    if (this.disabled || this.readonly || !FocusManager.available) return
     FocusManager.instance.setFocus(this)
   }
 
@@ -897,7 +901,7 @@ export class RenderDropTreeEdit<T = any>
     this._invalidateTextActivation()
     this._popup.close()
     this._resetQueryPresentation()
-    if (typeof window === 'undefined') {
+    if (!FocusManager.available) {
       this.focusOut()
       return
     }

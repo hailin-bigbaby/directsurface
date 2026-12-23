@@ -59,7 +59,7 @@ import { RenderMultiSelectDropdown, type DropdownOption } from 'directsurface'
 
 const tagOptions: DropdownOption[] = [
   { value: 'critical', label: '危急' },
-  { value: 'follow-up', label: '随访' },
+  { value: 'follow-up', label: '回访' },
   { value: 'archive', label: '归档' },
 ]
 
@@ -190,9 +190,9 @@ const roleDropdown = new RenderMultiSelectDropdown({
 const manyTagsDropdown = new RenderMultiSelectDropdown({
   options: [
     { value: 'a', label: '异常' },
-    { value: 'b', label: '过敏' },
+    { value: 'b', label: '紧急' },
     { value: 'c', label: '长期任务' },
-    { value: 'd', label: '随访' },
+    { value: 'd', label: '回访' },
   ],
   values: ['a', 'b', 'c', 'd'],
   clearable: true,
@@ -447,7 +447,7 @@ popup.open({
 const requiredTagsDropdown = new RenderMultiSelectDropdown({
   options: [
     { value: 'special', label: '特殊任务' },
-    { value: 'allergy', label: '过敏史' },
+    { value: 'priority', label: '待复核' },
   ],
   values: state.riskTags,
   prefixText: '标签',

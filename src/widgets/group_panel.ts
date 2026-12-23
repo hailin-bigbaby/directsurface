@@ -254,12 +254,11 @@ export class RenderGroupBox extends RenderBox {
     const dl = new DrawList(context)
     dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, style.backgroundColor, style.borderRadius)
     dl.pushRoundedClip(offset.x, offset.y, this.size.width, this.size.height, style.borderRadius)
-    dl.fillRectGradient(
+    dl.fillRect(
       offset.x,
       offset.y,
       this.size.width,
       Math.min(this._headerHeight, this.size.height),
-      style.headerBgTop,
       style.headerBgBottom,
       0,
     )

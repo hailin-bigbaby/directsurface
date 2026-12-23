@@ -299,16 +299,16 @@ describe('AppOverlayService app context', () => {
 
   it('flattens source render-scope context before applying overlay values', () => {
     const workspaceKey = createAppContextKey<string>('workspace')
-    const patientKey = createAppContextKey<string>('patient')
+    const projectKey = createAppContextKey<string>('project')
     const userKey = createAppContextKey<string>('user')
     const overlayKey = createAppContextKey<string>('overlay')
-    const rootContext = new AppContextRegistry(undefined, [[userKey, 'doctor-1']])
+    const rootContext = new AppContextRegistry(undefined, [[userKey, 'member-1']])
     const owner = new PipelineOwner({ appContext: rootContext })
-    const workspaceScope = new ContextOverlayBox(new AppContextRegistry(undefined, [[workspaceKey, 'ward-a']]))
-    const patientScope = new ContextOverlayBox(new AppContextRegistry(undefined, [[patientKey, 'patient-1']]))
+    const workspaceScope = new ContextOverlayBox(new AppContextRegistry(undefined, [[workspaceKey, 'team-a']]))
+    const projectScope = new ContextOverlayBox(new AppContextRegistry(undefined, [[projectKey, 'project-1']]))
     const source = new TestOverlayBox()
-    patientScope.parent = workspaceScope
-    source.parent = patientScope
+    projectScope.parent = workspaceScope
+    source.parent = projectScope
     source.attach(owner)
     const host = new RenderWindow({ title: 'Host' })
     const service = new AppOverlayService()
@@ -322,9 +322,9 @@ describe('AppOverlayService app context', () => {
       contextValues: [[overlayKey, 'open-once']],
     })
 
-    expect(child.getAppContext(workspaceKey)).toBe('ward-a')
-    expect(child.getAppContext(patientKey)).toBe('patient-1')
-    expect(child.getAppContext(userKey)).toBe('doctor-1')
+    expect(child.getAppContext(workspaceKey)).toBe('team-a')
+    expect(child.getAppContext(projectKey)).toBe('project-1')
+    expect(child.getAppContext(userKey)).toBe('member-1')
     expect(child.getAppContext(overlayKey)).toBe('open-once')
 
     popupWindow.dispose()
@@ -414,6 +414,25 @@ describe('AppOverlayService app context', () => {
 })
 
 describe('AppOverlayService.showModalWindow', () => {
+  it('releases a newly mounted dialog when centering fails', async () => {
+    const service = new AppOverlayService()
+    const root = new RenderWindow({ title: 'Root' })
+    const dialog = new RenderWindow({ title: 'Dialog' })
+    service.bindWindowHost(root)
+    const { host } = createModalWindowHost()
+    host.centerWindowInViewport.mockImplementationOnce(() => { throw new Error('centering failed') })
+    service.bindModalWindowHost(host)
+    try {
+      await expect(service.showModalWindow(dialog)).rejects.toThrow('centering failed')
+      expect(dialog.disposed).toBe(true)
+      expect(service.floatingWindows).not.toContain(dialog)
+      expect(service.activeModalWindow).toBeFalsy()
+    } finally {
+      service.dispose()
+      root.dispose()
+    }
+  })
+
   it('keeps the originating document as the base of a nested modal stack', async () => {
     const service = new AppOverlayService()
     const host = createModalWindowHost()

@@ -24,15 +24,15 @@ describe('ValueEditorEventEmitter', () => {
     events.subscribeValueChange(second)
 
     events.emitValueChange({
-      previousValue: '阿莫西林',
-      value: '阿莫西林胶囊',
+      previousValue: '无线鼠标',
+      value: '无线鼠标套装',
       reason: 'selection',
       detail: { source: 'popup' },
     })
 
     const expected: ValueEditorValueChange<string, Reason, Detail> = {
-      previousValue: '阿莫西林',
-      value: '阿莫西林胶囊',
+      previousValue: '无线鼠标',
+      value: '无线鼠标套装',
       reason: 'selection',
       detail: { source: 'popup' },
     }

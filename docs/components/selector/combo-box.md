@@ -85,9 +85,9 @@ const statusDropdown = new RenderComboBox({
 
 ```ts
 const departmentOptions: DropdownOption[] = [
-  { value: 'internal', label: '内Team' },
-  { value: 'surgery', label: '外Team' },
-  { value: 'archive', label: '已停用Team', disabled: true },
+  { value: 'internal', label: '研发组' },
+  { value: 'supply', label: '供应组' },
+  { value: 'archive', label: '已停用团队', disabled: true },
 ]
 ```
 
@@ -121,8 +121,8 @@ const departmentOptions: DropdownOption[] = [
 
 ```ts
 const selectableDepartments: DropdownOption[] = [
-  { value: 'internal', label: '内Team' },
-  { value: 'surgery', label: '外Team' },
+  { value: 'internal', label: '研发组' },
+  { value: 'supply', label: '供应组' },
 ]
 const departmentDropdown = new RenderComboBox({
   options: selectableDepartments,
@@ -305,8 +305,8 @@ const catalogDropdown = new RenderComboBox({
 ```ts
 const longTextOptions: DropdownOption[] = [
   {
-    value: 'normal-skin',
-    label: '皮肤粘膜未见异常，无肝掌，全身浅表淋巴结无肿大。未见皮下出血点，未见皮疹',
+    value: 'inventory-summary',
+    label: '仓库盘点已经完成，所有物品的库存数量均与账面一致。未发现破损或缺失的包装',
   },
 ]
 ```
@@ -328,8 +328,8 @@ const popupAnchor: PopupAnchorTarget = {
   }),
 }
 const popupOptions: DropdownOption[] = [
-  { value: 'internal', label: '内Team' },
-  { value: 'surgery', label: '外Team' },
+  { value: 'internal', label: '研发组' },
+  { value: 'supply', label: '供应组' },
 ]
 
 popup.open({
@@ -454,10 +454,10 @@ ComboBox 的视觉来自主题派生 token：
 
 ```ts
 const resetOptions: DropdownOption[] = [
-  { value: 'surgery', label: '外Team' },
+  { value: 'supply', label: '供应组' },
 ]
 const resetDropdown = new RenderComboBox({
-  options: [{ value: 'internal', label: '内Team' }],
+  options: [{ value: 'internal', label: '研发组' }],
   value: 'internal',
 })
 

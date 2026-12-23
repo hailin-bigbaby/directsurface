@@ -4,6 +4,10 @@
 
 ## 0.6.0
 
+- Restore dialog cleanup on failed mounting, keep text sessions bound to their original input port, and play popup entrance animations in the browser.
+- Honor numeric step bases and optional clearing in PropertyGrid. Keep fold markers in a dedicated lane and align the caret after indentation.
+- Add tree connector and row styles, optional selection on context menu, and theme-aware focus and switch feedback. Reserve a separate resize area below popup grids.
+
 - **Breaking** – Input controls use layout height and delegate hints and validation messages to RenderFormField. See the [migration guide](docs/migration-0.6.md).
 - Generate light and dark themes from OKLCH seeds, switch density independently, and customize typography and corner radii.
 - Keep keyboard focus and commands scoped to the active window, cancel pending gestures during loading, and position menus within the allocated window bounds.

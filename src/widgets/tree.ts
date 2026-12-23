@@ -63,6 +63,7 @@ export interface TreeNode<T = any> {
 }
 
 export type TreeSelectionMode = 'single' | 'check'
+export type TreeLineStyle = 'branch' | 'guide' | 'none'
 
 export interface TreeCheckChange<T = any> {
   checkedKeys: string[]
@@ -130,6 +131,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
 
   private _roots: TreeNode<T>[]
   private _selectedKey = ''
+  private readonly _selectOnContextMenu: boolean
   private _selectionMode: TreeSelectionMode
   private _checkedLeafKeys = new Set<string>()
   private _fullyCheckedKeys = new Set<string>()
@@ -155,6 +157,9 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   private readonly _focusRegistration = new FocusRegistration(this, () => !this._disposed && !this.disabled && this.visible && this._focusMode !== 'owner')
   private _disabled: boolean
   private _appearance: SurfaceAppearance
+  private _transparentBackground: boolean
+  private _lineStyle: TreeLineStyle
+  private _roundedRows: boolean
   private _rowHeight: number
   private readonly _hScrollbarController = new ScrollbarAxisController('horizontal')
   private readonly _hScrollbar = this._hScrollbarController.state
@@ -195,6 +200,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     roots: TreeNode<T>[]
     /** Owner mode keeps native and framework focus on an external input. */
     focusMode?: 'self' | 'owner'
+    selectOnContextMenu?: boolean
     selectionMode?: TreeSelectionMode
     checkedKeys?: readonly string[]
     defaultCheckedKeys?: readonly string[]
@@ -202,6 +208,12 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     disabled?: boolean
     /** Controls whether the tree owns its outer frame. @default 'flush' */
     appearance?: SurfaceAppearance
+    /** Omit panel background fill so a parent surface (such as a popup) shows through. */
+    transparentBackground?: boolean
+    /** Connector line style. @default 'branch' */
+    lineStyle?: TreeLineStyle
+    /** Use inset rounded row highlights (ideal for embedded dropdown trees). */
+    roundedRows?: boolean
     onSelect?: (node: TreeNode<T>) => void
     onExpand?: (node: TreeNode<T>, expanded: boolean) => void
     onActivate?: (node: TreeNode<T>) => void
@@ -213,6 +225,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     super(opts)
     this._roots = opts.roots
     this._focusMode = opts.focusMode ?? 'self'
+    this._selectOnContextMenu = opts.selectOnContextMenu ?? true
     this._selectionMode = opts.selectionMode ?? 'single'
     this.onSelect = opts.onSelect
     this.onExpand = opts.onExpand
@@ -225,6 +238,9 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this._framePadding = _defaultTreeStyle.paddingH
     this._disabled = opts.disabled ?? false
     this._appearance = opts.appearance ?? 'flush'
+    this._transparentBackground = opts.transparentBackground ?? false
+    this._lineStyle = opts.lineStyle ?? 'branch'
+    this._roundedRows = opts.roundedRows ?? false
     this._copyable = opts.copyable ?? true
     this._copyText = opts.copyText
 
@@ -383,7 +399,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     }
     this._focusedIndex = this._flatNodes.indexOf(flat)
 
-    if (flat.node.selectable !== false && this._selectedKey !== flat.node.key) {
+    if (this._selectOnContextMenu && flat.node.selectable !== false && this._selectedKey !== flat.node.key) {
       this._selectedKey = flat.node.key
       this._revealSelectedOnNextLayout = false
       this.onSelect?.(flat.node)
@@ -578,7 +594,9 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     const paintedVisibleNodes: TreeVisibleNodeDebugTarget[] = []
     const contentRect: Rect = { x, y, width: contentW, height: this._viewH }
 
-    paintSurfaceBackground(dl, frame, this._appearance, frameStyle)
+    if (!this._transparentBackground) {
+      paintSurfaceBackground(dl, frame, this._appearance, frameStyle)
+    }
     pushSurfaceContentClip(dl, frame, this._appearance, frameStyle.borderRadius)
     dl.pushClip(x, y, contentW, this._viewH)
 
@@ -612,14 +630,23 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
           hovered: isHovered,
           focused: isFocused,
         }
-        if (rowState.disabled || rowState.selected || rowState.hovered) {
+        const rowInsetX = this._roundedRows ? 2 : 0
+        const rowInsetY = this._roundedRows ? 1 : 0
+        const rowRadius = this._roundedRows && s.borderRadius > 0 ? Math.min(s.borderRadius, 4) : 0
+        const rowDrawW = Math.max(0, contentW - rowInsetX * 2)
+        const rowDrawH = Math.max(0, this._rowHeight - rowInsetY * 2)
+        if ((rowState.disabled || rowState.selected || rowState.hovered) && rowDrawW > 0 && rowDrawH > 0) {
           const rowBg = !isSelectable && rowState.hovered
             ? blendColor(s.panelBg, resolveBgColor(s.rowBg, rowState), 0.28)
             : resolveBgColor(s.rowBg, rowState)
-          dl.fillRect(x, rowY, contentW, this._rowHeight, rowBg, 0)
+          dl.fillRect(x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, rowBg, rowRadius)
         }
-        if (isFocused) {
-          dl.strokeRect(x + 1, rowY + 1, Math.max(0, contentW - 2), this._rowHeight - 2, resolveBgColor(s.rowBorder, 'focused'), 1, 0)
+        if (isFocused && rowDrawW > 2 && rowDrawH > 2) {
+          if (this._roundedRows) {
+            dl.strokeRect(x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, resolveBgColor(s.rowBorder, 'focused'), 1.5, rowRadius)
+          } else {
+            dl.strokeRect(x + 1, rowY + 1, Math.max(0, contentW - 2), this._rowHeight - 2, resolveBgColor(s.rowBorder, 'focused'), 1, 0)
+          }
         }
 
         // 展开/折叠箭头
@@ -635,23 +662,20 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
           const checkboxStyle = this._checkboxTokens(context.theme)
           const fullyChecked = this._fullyCheckedKeys.has(flat.node.key)
           const halfChecked = this._halfCheckedKeys.has(flat.node.key) && !fullyChecked
-          const bg = fullyChecked || halfChecked
+          const isChecked = fullyChecked || halfChecked
+          const bg = isChecked
             ? resolveBgColor(checkboxStyle.checkedBoxBg, checkboxState)
             : resolveBgColor(checkboxStyle.boxBg, checkboxState)
-          dl.fillRect(
+          const border = !isChecked || context.theme.contrastMode === 'high'
+            ? resolveBgColor(checkboxStyle.boxBorder, checkboxState)
+            : undefined
+          dl.fillAndStrokeRect(
             rowLayout.checkboxRect.x,
             rowLayout.checkboxRect.y,
             rowLayout.checkboxRect.w,
             rowLayout.checkboxRect.h,
             bg,
-            checkboxStyle.borderRadius,
-          )
-          dl.strokeRect(
-            rowLayout.checkboxRect.x,
-            rowLayout.checkboxRect.y,
-            rowLayout.checkboxRect.w,
-            rowLayout.checkboxRect.h,
-            resolveBgColor(checkboxStyle.boxBorder, checkboxState),
+            border,
             1,
             checkboxStyle.borderRadius,
           )
@@ -787,11 +811,21 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     nodeAxisX: number,
     style: TreeStyleTokens,
   ): void {
+    if (this._lineStyle === 'none') return
+    const branchX = (level: number): number =>
+      rowX + this._framePadding + level * this.indentWidth + this.indentWidth / 2
+    if (this._lineStyle === 'guide') {
+      if (flat.depth <= 0) return
+      const guideColor = { ...style.levelLine, a: style.levelLine.a * 0.45 }
+      for (let level = 0; level < flat.depth; level += 1) {
+        const gx = branchX(level)
+        dl.line(gx, rowY, gx, rowY + this._rowHeight, guideColor, 1)
+      }
+      return
+    }
     if (flat.depth <= 0 && (!flat.hasChildren || !flat.expanded)) return
     const color = style.levelLine
     const lineWidth = 1
-    const branchX = (level: number): number =>
-      rowX + this._framePadding + level * this.indentWidth + this.indentWidth / 2
 
     for (let level = 0; level < flat.depth - 1; level += 1) {
       const x = branchX(level)
@@ -1287,6 +1321,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     let cursorX = indentX + iconOffset
     let checkboxRect: { x: number; y: number; w: number; h: number } | null = null
     if (this._selectionMode === 'check' && this._isCheckableNode(flat.node)) {
+      if (this._lineStyle === 'guide') cursorX += 2
       const checkboxSize = Math.min(checkboxStyle.boxSize, this._rowHeight - 6)
       checkboxRect = {
         x: cursorX,
@@ -1539,7 +1574,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
 
   private _clearInteractionState(): void {
     this._ownerNavigationActive = false
-    if (typeof window !== 'undefined' && FocusManager.instance.current === this) {
+    if (FocusManager.available && FocusManager.instance.current === this) {
       FocusManager.instance.clearFocusOf(this)
     } else if (this._focused) {
       this.focusOut()

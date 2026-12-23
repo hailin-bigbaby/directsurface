@@ -187,7 +187,7 @@ export class PropertyGridInlineEditingController {
     state.row = currentRow
     let nextValue: unknown = state.draftText
     let displayValue: unknown = state.draftText
-    if (state.editor === 'number') {
+    if (state.editor === 'number' && !(currentRow.clearable && state.draftText.trim() === '')) {
       const normalized = normalizePropertyGridNumberDraft(state.draftText, currentRow)
       if (!normalized) {
         this._reject('请输入有效数字')
@@ -195,9 +195,12 @@ export class PropertyGridInlineEditingController {
       }
       nextValue = normalized.value
       displayValue = normalized.text
+    } else if (state.editor === 'number') {
+      nextValue = ''
+      displayValue = ''
     }
     if (!this._commitValue(currentRow, nextValue, displayValue)) {
-      state.errorText = currentRow.errorText?.trim() || '值未通过校验'
+      state.errorText = this._getRowByKey(state.rowKey)?.errorText?.trim() || '值未通过校验'
       this._markNeedsPaint()
       if (!state.suspended) this.session.focusComposer()
       return false
@@ -409,7 +412,7 @@ export class PropertyGridInlineEditingController {
     if (!state || state.editor !== 'number') return false
     const current = parseStrictNumber(state.draftText)
     const original = parseStrictNumber(stripPropertyGridUnit(state.originalValue, state.row.unit))
-    const base = current ?? original ?? 0
+    const base = current ?? original ?? state.row.numberStepBase ?? 0
     const step = Number.isFinite(state.row.step) && state.row.step! > 0 ? state.row.step! : 1
     const decimals = resolvePropertyGridNumberDecimals(state.row, state.draftText)
     const next = clampNumber(roundNumber(base + direction * step, decimals), state.row.min, state.row.max)

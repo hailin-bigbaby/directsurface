@@ -118,7 +118,7 @@ describe('RenderFormField', () => {
       child: new RenderTextBox({ value: '' }),
     })
     const long = new RenderFormField({
-      label: '非常非常长的检查项目名称',
+      label: '非常非常长的采购项目名称',
       labelWidth: 40,
       child: new RenderTextBox({ value: '' }),
     })
@@ -133,7 +133,7 @@ describe('RenderFormField', () => {
   it('can clip the label lane to keep the editor offset fixed', () => {
     const style = deriveLabeledFieldStyle(ImGuiDarkTheme)
     const field = new RenderFormField({
-      label: '非常非常长的检查项目名称',
+      label: '非常非常长的采购项目名称',
       labelWidth: 40,
       labelOverflow: 'clip',
       child: new RenderTextBox({ value: '' }),
@@ -219,7 +219,7 @@ describe('RenderFormField', () => {
 
   it('keeps the required mark inside a clipped label lane', () => {
     const field = new RenderFormField({
-      label: '非常非常长的检查项目名称',
+      label: '非常非常长的采购项目名称',
       labelWidth: 40,
       labelOverflow: 'clip',
       required: true,
@@ -321,7 +321,7 @@ describe('RenderFormField', () => {
 
   it('reserves a separate unit lane after the editor without shrinking the label lane', () => {
     const field = new RenderFormField({
-      label: '体温',
+      label: '水温',
       labelWidth: 72,
       unit: '℃',
       child: new RenderTextBox({ value: '36.8' }),
@@ -336,8 +336,8 @@ describe('RenderFormField', () => {
 
   it('supports a lightweight meta text lane after the unit column', () => {
     const field = new RenderFormField({
-      label: '脉搏',
-      unit: '次/分',
+      label: '转速',
+      unit: '转/分',
       metaText: '正常',
       metaTone: 'success',
       child: new RenderTextBox({ value: '80' }),

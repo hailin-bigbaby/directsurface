@@ -222,11 +222,14 @@ test('native pointer and keyboard routing controls focus rings while retaining i
     const canvas = document.createElement('canvas')
     document.body.append(canvas)
     const host = new RuntimeHost({ canvas, dpr: 2, getViewportSize: () => ({ width: 400, height: 360 }) })
-    const originalRing = DrawList.prototype.strokeRectDashed
+    const originalRing = DrawList.prototype.focusHalo
     const originalBorder = DrawList.prototype.fillAndStrokeRect
     let rings = 0
     let editingBorders = 0
-    DrawList.prototype.strokeRectDashed = function(...args) { rings++; originalRing.apply(this, args) }
+    DrawList.prototype.focusHalo = function(...args) {
+      if (args[6]?.ringWidth !== 0) rings++
+      originalRing.apply(this, args)
+    }
     DrawList.prototype.fillAndStrokeRect = function(...args) {
       if (args[6] === 1.5) editingBorders++
       originalBorder.apply(this, args)
@@ -288,7 +291,7 @@ test('native pointer and keyboard routing controls focus rings while retaining i
       return { pointerButton, keyboardRadio, arrowRadio, afterMove, pointerRadio, modifierOnly,
         pointerNavigation, keyboardNavigation, pointerInput, composition, pointerArea }
     } finally {
-      DrawList.prototype.strokeRectDashed = originalRing
+      DrawList.prototype.focusHalo = originalRing
       DrawList.prototype.fillAndStrokeRect = originalBorder
       host.dispose()
       canvas.remove()

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { InputComposer } from './input_composer'
 import { TextInputController } from './text_input_controller'
+import { RenderAppContextScope } from '../layout/render_app_context_scope'
+import { textInputPortContextKey } from './text_input_port_binding'
 import { FakeTextInputPort } from './testing/fake_text_input_port'
 
 function inputElement(): HTMLTextAreaElement {
@@ -16,6 +18,36 @@ afterEach(() => {
 })
 
 describe('TextInputController', () => {
+  it('keeps the opening port until the next session after a context change', () => {
+    const first = new FakeTextInputPort()
+    const second = new FakeTextInputPort()
+    const scope = new RenderAppContextScope({ values: [[textInputPortContextKey, first]] })
+    const controller = new TextInputController({ source: scope })
+    try {
+      controller.beginSession({}, 'one')
+      scope.appContext.set(textInputPortContextKey, second)
+      controller.setComposerValue('edited')
+      controller.endSession()
+      expect(first.activeSessionCount).toBe(0)
+      controller.beginSession({}, 'two')
+      expect(second.activeSessionCount).toBe(1)
+    } finally {
+      controller.dispose()
+      scope.dispose()
+    }
+    expect(second.activeSessionCount).toBe(0)
+  })
+
+  it('does not start blinking if the port fails to open', () => {
+    vi.useFakeTimers()
+    const port = new FakeTextInputPort()
+    vi.spyOn(port, 'beginSession').mockImplementation(() => { throw new Error('unavailable') })
+    const controller = new TextInputController({ port })
+    expect(() => controller.beginSession({})).toThrow('unavailable')
+    expect(vi.getTimerCount()).toBe(0)
+    controller.dispose()
+  })
+
 
   for (const cancelable of [true, false]) {
     it(`preserves the Web paste event, DataTransfer and cancellation, cancelable=${cancelable}`, () => {

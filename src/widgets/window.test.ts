@@ -46,6 +46,7 @@ function createPaintContext(): PaintContext {
 }
 
 function paintWindow(win: RenderWindow): {
+  paintOrder: string[]
   fillStyles: string[]
   strokeStyles: string[]
   shadowFills: Array<{
@@ -56,6 +57,7 @@ function paintWindow(win: RenderWindow): {
     shadowOffsetY: number
   }>
 } {
+  const paintOrder: string[] = []
   const fillStyles: string[] = []
   const strokeStyles: string[] = []
   const shadowFills: Array<{
@@ -81,18 +83,30 @@ function paintWindow(win: RenderWindow): {
     beginPath: vi.fn(),
     roundRect: vi.fn(),
     fill: vi.fn(() => {
-      if (typeof fillStyle === 'string' && fillStyle) fillStyles.push(fillStyle)
+      if (typeof fillStyle === 'string' && fillStyle) {
+        fillStyles.push(fillStyle)
+        paintOrder.push(fillStyle)
+      }
       recordShadowFill()
     }),
     stroke: vi.fn(() => {
-      if (typeof strokeStyle === 'string' && strokeStyle) strokeStyles.push(strokeStyle)
+      if (typeof strokeStyle === 'string' && strokeStyle) {
+        strokeStyles.push(strokeStyle)
+        paintOrder.push(strokeStyle)
+      }
     }),
     fillRect: vi.fn(() => {
-      if (typeof fillStyle === 'string' && fillStyle) fillStyles.push(fillStyle)
+      if (typeof fillStyle === 'string' && fillStyle) {
+        fillStyles.push(fillStyle)
+        paintOrder.push(fillStyle)
+      }
       recordShadowFill()
     }),
     strokeRect: vi.fn(() => {
-      if (typeof strokeStyle === 'string' && strokeStyle) strokeStyles.push(strokeStyle)
+      if (typeof strokeStyle === 'string' && strokeStyle) {
+        strokeStyles.push(strokeStyle)
+        paintOrder.push(strokeStyle)
+      }
     }),
     fillText: vi.fn(),
     measureText: vi.fn(() => ({ width: 10 })),
@@ -119,7 +133,7 @@ function paintWindow(win: RenderWindow): {
     get shadowOffsetY() { return shadowOffsetY },
   } as unknown as CanvasRenderingContext2D
   win.paint(new PaintContext(ctx), { x: 0, y: 0 })
-  return { fillStyles, strokeStyles, shadowFills }
+  return { fillStyles, strokeStyles, shadowFills, paintOrder }
 }
 
 class FillBox extends RenderBox {
@@ -771,7 +785,7 @@ describe('RenderWindow pointer capture', () => {
 
     expect(win.TITLE_HEIGHT).toBe(style.titleHeight)
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.titleBg, 'focused')))
-    expect(painted.fillStyles).toContain(colorToCSS(resolveTextColor(style.gripText, 'pressed')))
+    expect(painted.strokeStyles).toContain(colorToCSS(resolveTextColor(style.gripText, 'pressed')))
     expect(painted.strokeStyles).toContain(colorToCSS(resolveTextColor(style.controlText, 'focused')))
 
     win.dispose()
@@ -825,6 +839,17 @@ describe('RenderWindow pointer capture', () => {
     win.dispose()
   })
 
+  it('clears the close button highlight on pointer leave', () => {
+    const win = new RenderWindow({ title: 'Window', x: 0, y: 0, width: 300, height: 200 })
+    win.layout(constraints)
+    const hover = colorToCSS(ImGuiDarkTheme.accentDangerHover)
+    win.onPointerMove({ pointerId: 1, position: { x: 285, y: 12 }, type: 'move' })
+    expect(paintWindow(win).fillStyles).toContain(hover)
+    win.onPointerLeave()
+    expect(paintWindow(win).fillStyles).not.toContain(hover)
+    win.dispose()
+  })
+
   it('paints the resize grip above content children', () => {
     const win = new RenderWindow({
       title: 'Window',
@@ -844,7 +869,8 @@ describe('RenderWindow pointer capture', () => {
 
     const painted = paintWindow(win)
 
-    expect(painted.fillStyles[painted.fillStyles.length - 1]).toBe(
+    expect(painted.paintOrder).toContain('rgba(1,2,3,1)')
+    expect(painted.paintOrder.at(-1)).toBe(
       colorToCSS(resolveTextColor(style.gripText, 'pressed')),
     )
     win.dispose()

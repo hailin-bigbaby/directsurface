@@ -189,34 +189,18 @@ export class RenderStatusBar extends RenderBox {
       style.backgroundBottom,
       0,
     )
-    dl.fillRectGradient(
-      offset.x,
-      offset.y,
-      this.size.width,
-      this.size.height,
-      style.backgroundTop,
-      style.backgroundBottom,
-      0,
-    )
     if (style.borderWidth > 0) {
       dl.line(offset.x, offset.y + 0.5, offset.x + this.size.width, offset.y + 0.5, style.topBorder, style.borderWidth)
-      dl.line(
-        offset.x,
-        offset.y + this.size.height - 0.5,
-        offset.x + this.size.width,
-        offset.y + this.size.height - 0.5,
-        style.bottomBorder,
-        style.borderWidth,
-      )
-      dl.strokeRect(
-        offset.x,
-        offset.y,
-        this.size.width,
-        this.size.height,
-        style.topBorder,
-        1,
-        0,
-      )
+      if (style.bottomBorder.a > 0) {
+        dl.line(
+          offset.x,
+          offset.y + this.size.height - 0.5,
+          offset.x + this.size.width,
+          offset.y + this.size.height - 0.5,
+          style.bottomBorder,
+          style.borderWidth,
+        )
+      }
     }
 
     for (const layout of this._itemLayouts) {

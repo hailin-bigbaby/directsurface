@@ -303,9 +303,9 @@ describe('RenderNumberInput input lifecycle', () => {
     vi.useFakeTimers()
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
     const input = new RenderNumberInput({ value: 3 })
-    const form = new FormSession({ dose: 3 })
-    const disposeBinding = bindFormField(form, 'dose', input)
-    const submit = vi.fn((draft: Readonly<{ dose: number }>) => draft.dose)
+    const form = new FormSession({ quantity: 3 })
+    const disposeBinding = bindFormField(form, 'quantity', input)
+    const submit = vi.fn((draft: Readonly<{ quantity: number }>) => draft.quantity)
 
     input.requestFocus()
     const ta = inputElement()
@@ -315,8 +315,8 @@ describe('RenderNumberInput input lifecycle', () => {
     expect(await form.runSubmit(submit)).toEqual({ status: 'invalid' })
     expect(await form.runSubmit(submit)).toEqual({ status: 'invalid' })
     expect(submit).not.toHaveBeenCalled()
-    expect(form.getValue('dose')).toBe(3)
-    expect(form.errors.getFieldIssues('dose')).toEqual([
+    expect(form.getValue('quantity')).toBe(3)
+    expect(form.errors.getFieldIssues('quantity')).toEqual([
       expect.objectContaining({ code: 'pending-editor-value' }),
     ])
     expect(input.isFocused).toBe(true)
@@ -329,10 +329,10 @@ describe('RenderNumberInput input lifecycle', () => {
       value: 4,
     })
     expect(submit).toHaveBeenCalledWith(
-      expect.objectContaining({ dose: 4 }),
+      expect.objectContaining({ quantity: 4 }),
       expect.any(AbortSignal),
     )
-    expect(form.getValue('dose')).toBe(4)
+    expect(form.getValue('quantity')).toBe(4)
 
     disposeBinding()
     form.dispose()

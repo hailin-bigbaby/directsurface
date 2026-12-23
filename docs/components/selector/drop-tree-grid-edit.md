@@ -74,31 +74,31 @@ interface InventoryDirectoryRow {
   py?: string
 }
 
-const examColumns: GridColumnDef<InventoryDirectoryRow>[] = [
+const inventoryColumns: GridColumnDef<InventoryDirectoryRow>[] = [
   { type: 'text', key: 'name', title: '项目名称', width: 220, fixed: true },
   { type: 'text', key: 'code', title: '项目编码', width: 96 },
   { type: 'text', key: 'category', title: '目录分类', width: 96 },
 ]
 
-const examRoots: TreeGridNode<InventoryDirectoryRow>[] = [
+const inventoryRoots: TreeGridNode<InventoryDirectoryRow>[] = [
   {
-    key: 'exam-root',
+    key: 'inventory-root',
     row: { name: 'Inventory', code: 'EX', category: '目录', py: 'jcml' },
     selectable: false,
     children: [
-      { key: 'exam-ct', row: { name: 'Alpha product', code: 'SKU301', category: '影像', py: 'tlct' } },
+      { key: 'inventory-device', row: { name: 'Alpha product', code: 'SKU301', category: '设备', py: 'device' } },
     ],
   },
 ]
 
-const examTreeGridState = {
-  examCode: '',
-  examName: '',
+const inventoryTreeGridState = {
+  inventoryCode: '',
+  inventoryName: '',
 }
 
-const examTreeGrid = new RenderDropTreeGridEdit<InventoryDirectoryRow>({
-  columns: examColumns,
-  roots: examRoots,
+const inventoryTreeGrid = new RenderDropTreeGridEdit<InventoryDirectoryRow>({
+  columns: inventoryColumns,
+  roots: inventoryRoots,
   treeColumnKey: 'name',
   labelKey: 'name',
   metaKey: 'code',
@@ -106,8 +106,8 @@ const examTreeGrid = new RenderDropTreeGridEdit<InventoryDirectoryRow>({
   clearable: true,
   queryTextBuilder: node => [node.key, node.row.name, node.row.code, node.row.py ?? ''],
   onChange: (value, node) => {
-    examTreeGridState.examCode = value
-    examTreeGridState.examName = node?.row.name ?? ''
+    inventoryTreeGridState.inventoryCode = value
+    inventoryTreeGridState.inventoryName = node?.row.name ?? ''
   },
 })
 ```
@@ -140,11 +140,11 @@ interface CatalogDirectoryRow {
 
 const catalogRoots: TreeGridNode<CatalogDirectoryRow>[] = [
   {
-    key: 'diag-root',
-    row: { name: 'Catalog', code: 'DX', category: '目录', py: 'zdml' },
+    key: 'catalog-root',
+    row: { name: 'Catalog', code: 'PC', category: '目录', py: 'zdml' },
     selectable: false,
     children: [
-      { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06', category: 'Catalog', py: 'shhxdgr' } },
+      { key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06', category: 'Catalog', py: 'shhxdgr' } },
     ],
   },
 ]
@@ -223,9 +223,9 @@ const catalogTreeGridColumns: GridColumnDef<CatalogTreeGridRow>[] = [
 ]
 const catalogTreeGridRoots: TreeGridNode<CatalogTreeGridRow>[] = [
   {
-    key: 'diag-root',
-    row: { name: 'Catalog', code: 'DX', category: '目录' },
-    children: [{ key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06', category: 'Catalog' } }],
+    key: 'catalog-root',
+    row: { name: 'Catalog', code: 'PC', category: '目录' },
+    children: [{ key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06', category: 'Catalog' } }],
   },
 ]
 const catalogTreeGrid = new RenderDropTreeGridEdit<CatalogTreeGridRow>({
@@ -238,7 +238,7 @@ const catalogTreeGrid = new RenderDropTreeGridEdit<CatalogTreeGridRow>({
   searchable: true,
   maxVisibleItems: 8,
   clearable: true,
-  expandedKeysOnOpen: ['diag-root'],
+  expandedKeysOnOpen: ['catalog-root'],
   onChange: (value, node) => {
     state.catalogKey = value
     state.catalogName = node?.row.name ?? ''
@@ -318,7 +318,7 @@ const debugTreeGrid = new RenderDropTreeGridEdit<DebugTreeGridRow>({
     { type: 'text', key: 'code', title: '编码', width: 96 },
   ],
   roots: [
-    { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
+    { key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06' } },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
@@ -352,11 +352,11 @@ const defaultQueryColumns: GridColumnDef<DefaultQueryTreeGridRow>[] = [
   { type: 'text', key: 'code', title: '编码', width: 96 },
 ]
 const defaultQueryRoots: TreeGridNode<DefaultQueryTreeGridRow>[] = [
-  { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
+  { key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06' } },
 ]
 const defaultTreeGridProcessor = defaultDropTreeGridEditQueryProcessor<DefaultQueryTreeGridRow>()
 const filteredTreeGridRoots = defaultTreeGridProcessor({
-  query: 'J06',
+  query: 'CODE06',
   roots: defaultQueryRoots,
   columns: defaultQueryColumns,
   treeColumnKey: 'name',
@@ -394,9 +394,9 @@ const customCatalogColumns: GridColumnDef<CustomCatalogTreeGridRow>[] = [
 ]
 const customCatalogRoots: TreeGridNode<CustomCatalogTreeGridRow>[] = [
   {
-    key: 'diag-root',
-    row: { name: 'Catalog', code: 'DX' },
-    children: [{ key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06', py: 'shhxdgr' } }],
+    key: 'catalog-root',
+    row: { name: 'Catalog', code: 'PC' },
+    children: [{ key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06', py: 'shhxdgr' } }],
   },
 ]
 const customCatalogTree = new RenderDropTreeGridEdit<CustomCatalogTreeGridRow>({
@@ -444,16 +444,16 @@ const resolverTreeGrid = new RenderDropTreeGridEdit<ResolverTreeGridRow>({
   ],
   roots: [
     {
-      key: 'diag-root',
-      row: { name: 'Catalog', code: 'DX' },
-      children: [{ key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } }],
+      key: 'catalog-root',
+      row: { name: 'Catalog', code: 'PC' },
+      children: [{ key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06' } }],
     },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
-  value: 'diag-cold',
+  value: 'item-alpha',
   expandedKeysOnOpen: context => {
-    return context.selectedValue ? ['diag-root'] : []
+    return context.selectedValue ? ['catalog-root'] : []
   },
 })
 ```
@@ -498,9 +498,9 @@ const resolverTreeGrid = new RenderDropTreeGridEdit<ResolverTreeGridRow>({
 `roots`、`columns`、`treeColumnKey` 的赋值以及 `refreshTreeGrid()` 都会刷新缓存候选，保留 query 和正在进行的输入法组合。列更换会重新使用当前列参与默认查询；原地修改列后调用 `refreshTreeGrid()` 也会先校正树列。树列无效时，字段的 `treeColumnKey`、查询上下文与候选树表统一回退到第一列。当前导航 key 仍可见时继续导航，否则清除目标，Enter 不会误提交其他行。
 
 ```ts
-examTreeGrid.roots = latestExamRoots
+inventoryTreeGrid.roots = latestExamRoots
 // 原地修改行数据或查询配置后：
-examTreeGrid.refreshTreeGrid()
+inventoryTreeGrid.refreshTreeGrid()
 ```
 
 `setValue()` 在正式值改变时静默取消 query、关闭 popup 并同步 label/meta；与原行为一致，传入相同值不执行操作。值改变时组合输入会结束并隔离旧输入载体的延迟事件。单独赋值 `value` 保留未提交 query；需要取消当前草稿但不改变正式值时，可通过 Escape 或 `blur()` 结束编辑。
@@ -535,11 +535,11 @@ const clearableTreeGrid = new RenderDropTreeGridEdit<ClearableTreeGridRow>({
     { type: 'text', key: 'code', title: '编码', width: 96 },
   ],
   roots: [
-    { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
+    { key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06' } },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
-  value: 'diag-cold',
+  value: 'item-alpha',
   clearable: true,
   onChange: (value, node) => {
     state.catalogKey = value
@@ -573,7 +573,7 @@ const metaTreeGrid = new RenderDropTreeGridEdit<MetaTreeGridRow>({
     { type: 'text', key: 'code', title: '编码', width: 96 },
   ],
   roots: [
-    { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
+    { key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06' } },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
@@ -611,11 +611,11 @@ const dynamicTreeGrid = new RenderDropTreeGridEdit<DynamicTreeGridRow>({
     { type: 'text', key: 'code', title: '编码', width: 96 },
   ],
   roots: [
-    { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06' } },
+    { key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06' } },
   ],
   treeColumnKey: 'name',
   labelKey: 'name',
-  value: 'diag-cold',
+  value: 'item-alpha',
 })
 
 dynamicTreeGrid.columns = [
@@ -663,9 +663,9 @@ const requiredExamColumns: GridColumnDef<RequiredExamTreeGridRow>[] = [
 ]
 const requiredExamRoots: TreeGridNode<RequiredExamTreeGridRow>[] = [
   {
-    key: 'exam-root',
+    key: 'inventory-root',
     row: { name: 'Inventory', code: 'EX', py: 'jcml' },
-    children: [{ key: 'exam-ct', row: { name: 'Alpha product', code: 'SKU301', py: 'tlct' } }],
+    children: [{ key: 'inventory-device', row: { name: 'Alpha product', code: 'SKU301', py: 'device' } }],
   },
 ]
 const requiredExamTreeGrid = new RenderDropTreeGridEdit<RequiredExamTreeGridRow>({
@@ -674,12 +674,12 @@ const requiredExamTreeGrid = new RenderDropTreeGridEdit<RequiredExamTreeGridRow>
   treeColumnKey: 'name',
   labelKey: 'name',
   value: state.examKey,
-  placeholder: '选择检查项目',
+  placeholder: '选择采购项目',
   prefixText: '检查',
   metaKey: 'code',
   clearable: true,
   status: state.examKey ? 'default' : 'error',
-  expandedKeysOnOpen: ['exam-root'],
+  expandedKeysOnOpen: ['inventory-root'],
   queryTextBuilder: node => [node.key, node.row.name, node.row.code, node.row.py ?? ''],
   onChange: value => {
     state.examKey = value

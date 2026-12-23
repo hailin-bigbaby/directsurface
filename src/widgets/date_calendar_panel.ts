@@ -440,7 +440,7 @@ export class DateCalendarPanel {
       const gap = 4
       const titleWidth = drawList.measureText(title, style.fontSize, style.fontFamily).width
       const startX = rect.x + (rect.width - titleWidth - gap - iconSize) / 2
-      drawList.fillText(title, startX, headerMidY, titleColor, style.fontSize, style.fontFamily, 'left', 'middle')
+      drawList.fillText(title, startX, headerMidY, titleColor, style.fontSize, style.fontFamily, 'left', 'middle', 600)
       paintIconGlyph(context, {
         name: 'chevron-down',
         x: startX + titleWidth + gap,
@@ -449,7 +449,7 @@ export class DateCalendarPanel {
         color: titleColor,
       })
     } else {
-      drawList.fillText(title, rect.x + rect.width / 2, headerMidY, titleColor, style.fontSize, style.fontFamily, 'center', 'middle')
+      drawList.fillText(title, rect.x + rect.width / 2, headerMidY, titleColor, style.fontSize, style.fontFamily, 'center', 'middle', 600)
     }
     drawList.line(
       rect.x + style.padding,
@@ -672,6 +672,7 @@ export class DateCalendarPanel {
         style.fontFamily,
         'center',
         'middle',
+        500,
       )
     }
 
@@ -702,9 +703,10 @@ export class DateCalendarPanel {
             cellY + Math.max(2, style.padding / 2),
             cellSize,
             cellSize - Math.max(4, style.padding),
-            resolveBgColor(style.navBg, 'hovered'),
+            context.theme.selectionMuted,
           )
         }
+        const cellRadius = popupStyle.borderRadius > 0 ? Math.min(popupStyle.borderRadius, 5) : 0
         const background = resolveBgColor(style.cellBg, {
           selected,
           hovered: !selected && currentMonth && hovered,
@@ -712,18 +714,18 @@ export class DateCalendarPanel {
         })
         if (background.a > 0) {
           drawList.fillRect(
-            cellX + 1,
-            cellY + 1,
-            cellSize - 2,
-            cellSize - 2,
+            cellX + 2,
+            cellY + 2,
+            Math.max(0, cellSize - 4),
+            Math.max(0, cellSize - 4),
             background,
-            popupStyle.borderRadius,
+            cellRadius,
           )
         }
         if (focused && !selected) {
           drawList.strokeRect(
-            cellX + 2, cellY + 2, cellSize - 4, cellSize - 4,
-            context.theme.focusBorder, 2, popupStyle.borderRadius,
+            cellX + 2, cellY + 2, Math.max(0, cellSize - 4), Math.max(0, cellSize - 4),
+            context.theme.focusBorder, 1.5, cellRadius,
           )
         }
         const isToday = sameCalendarDate(date, today)

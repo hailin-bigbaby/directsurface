@@ -139,7 +139,7 @@ function _paintFormFieldShell(
     fieldHeight,
     fieldFill,
     borderColor,
-    state === 'focused' ? 1.5 : Math.max(1, s.borderWidth),
+    borderWidth,
     s.borderRadius,
     {
       hairline: state !== 'focused',
@@ -148,6 +148,14 @@ function _paintFormFieldShell(
         : undefined,
     },
   )
+  if (state === 'focused' && !opts.disabled) {
+    dl.focusHalo(offset.x, offset.y, width, fieldHeight, borderColor, s.borderRadius, {
+      ringWidth: 0,
+      haloWidth: 3,
+      haloAlpha: 0.16,
+      inset: 0.5,
+    })
+  }
 
   return {
     fieldHeight,

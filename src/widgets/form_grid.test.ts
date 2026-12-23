@@ -85,7 +85,7 @@ describe('RenderFormPanel', () => {
     const first = field('客户')
     const second = field('部门')
     const third = field('员工')
-    const summary = field('主诉')
+    const summary = field('摘要')
     grid.addField(first)
     grid.addField(second)
     grid.addField(third)
@@ -181,7 +181,7 @@ describe('RenderFormPanel', () => {
       rowGap: 8,
     })
     const short = field('姓名')
-    const long = field('非常非常长的检查项目名称')
+    const long = field('非常非常长的采购项目名称')
     grid.addField(short)
     grid.addField(long)
 
@@ -314,7 +314,7 @@ describe('RenderFormPanel', () => {
     })
     const first = field('客户')
     const second = field('部门')
-    const summary = field('主诉')
+    const summary = field('摘要')
     grid.addField(first)
     grid.addField(second)
     grid.addField(summary, { columnSpan: 'full' })
@@ -331,7 +331,7 @@ describe('RenderFormPanel', () => {
       placements: [
         { childIndex: 0, label: '客户', labelPlacement: 'inline', row: 0, column: 0, columnSpan: 1 },
         { childIndex: 1, label: '部门', labelPlacement: 'inline', row: 0, column: 1, columnSpan: 1 },
-        { childIndex: 2, label: '主诉', labelPlacement: 'inline', row: 1, column: 0, columnSpan: 3 },
+        { childIndex: 2, label: '摘要', labelPlacement: 'inline', row: 1, column: 0, columnSpan: 3 },
       ],
     })
 

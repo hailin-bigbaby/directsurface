@@ -751,7 +751,7 @@ describe('RuntimeHost', () => {
     const canvas = document.createElement('canvas')
     ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
     const appContext = new AppContextRegistry(undefined, {
-      patientId: 'P001',
+      projectId: 'P001',
       complex: { nested: { value: 3 } },
     })
     const host = new RuntimeHost({
@@ -810,7 +810,7 @@ describe('RuntimeHost', () => {
     expect(snapshot.roots[0]?.children).toHaveLength(80)
     expect(snapshot.roots[0]?.truncated).toBe(6)
     expect(snapshot.appContext).toEqual(expect.arrayContaining([
-      { key: 'patientId', source: 'root', value: 'P001' },
+      { key: 'projectId', source: 'root', value: 'P001' },
       { key: 'complex', source: 'root', value: { nested: { value: 3 } } },
     ]))
 
@@ -1244,12 +1244,15 @@ describe('RuntimeHost', () => {
       paint: vi.fn(() => paintOrder.push('tooltip')),
     }
 
+    const paintLayer = vi.spyOn(PopupManager.instance, 'paintLayer')
     PopupManager.instance.open(lowerOverlay)
     PopupManager.instance.open(upperOverlay)
     PopupManager.instance.open(tooltipOverlay, { interactive: false })
 
     host.paintLayers()
 
+    expect(paintLayer).toHaveBeenCalledWith(expect.anything(), 'overlay')
+    expect(paintLayer).toHaveBeenCalledWith(expect.anything(), 'tooltip')
     expect(paintOrder).toEqual(['lower', 'upper', 'tooltip'])
     expect(lowerOverlay.paint).toHaveBeenCalledTimes(1)
     expect(upperOverlay.paint).toHaveBeenCalledTimes(1)

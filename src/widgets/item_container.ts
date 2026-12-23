@@ -204,49 +204,48 @@ export class RenderItemContainer<T> extends RenderBox {
     const style = this._resolveStyle(context)
     const state = this._interactionState()
     const dl = new DrawList(context)
-    dl.fillRect(
-      offset.x,
-      offset.y,
-      this.size.width,
-      this.size.height,
-      resolveBgColor(style.background, state),
-      style.borderRadius,
-    )
+    const bgColor = resolveBgColor(style.background, state)
+    const borderColor = style.borderWidth > 0 ? resolveBgColor(style.border, state) : undefined
+    if (style.borderPlacement === 'bottom') {
+      dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, bgColor, style.borderRadius)
+    } else {
+      dl.fillAndStrokeRect(
+        offset.x,
+        offset.y,
+        this.size.width,
+        this.size.height,
+        bgColor,
+        borderColor,
+        style.borderWidth,
+        style.borderRadius,
+      )
+    }
     if (this._selected && this._showAccent) {
       dl.pushRoundedClip(offset.x, offset.y, this.size.width, this.size.height, style.borderRadius)
+      const insetY = this._appearance === 'navigation'
+        ? Math.max(5, Math.round(this.size.height * 0.22))
+        : Math.max(style.borderWidth + 2, 3)
+      const pillH = Math.max(4, this.size.height - insetY * 2)
       dl.fillRect(
-        offset.x,
-        offset.y + style.borderWidth,
+        offset.x + (this._appearance === 'navigation' ? 1 : 0),
+        offset.y + insetY,
         style.accentWidth,
-        Math.max(0, this.size.height - style.borderWidth * 2),
+        pillH,
         style.accentColor,
-        0,
+        style.accentWidth / 2,
       )
       dl.popClip()
     }
-    if (style.borderWidth > 0) {
-      const borderColor = resolveBgColor(style.border, state)
-      if (style.borderPlacement === 'bottom') {
-        const ctx = context.ctx
-        const bounds = snapRectToPixels(ctx, offset.x, offset.y, this.size.width, this.size.height)
-        const borderHeight = Math.min(style.borderWidth, bounds.h)
-        // Align the outer edge to the viewport, but preserve fractional line width.
-        // DrawList.fillRect would independently round both edges of this thin strip.
-        ctx.save()
-        ctx.fillStyle = colorToCSS(borderColor)
-        ctx.fillRect(bounds.x, bounds.y + bounds.h - borderHeight, bounds.w, borderHeight)
-        ctx.restore()
-      } else {
-        dl.strokeRect(
-          offset.x,
-          offset.y,
-          this.size.width,
-          this.size.height,
-          borderColor,
-          style.borderWidth,
-          style.borderRadius,
-        )
-      }
+    if (style.borderWidth > 0 && style.borderPlacement === 'bottom' && borderColor && borderColor.a > 0) {
+      const ctx = context.ctx
+      const bounds = snapRectToPixels(ctx, offset.x, offset.y, this.size.width, this.size.height)
+      const borderHeight = Math.min(style.borderWidth, bounds.h)
+      // Align the outer edge to the viewport, but preserve fractional line width.
+      // DrawList.fillRect would independently round both edges of this thin strip.
+      ctx.save()
+      ctx.fillStyle = colorToCSS(borderColor)
+      ctx.fillRect(bounds.x, bounds.y + bounds.h - borderHeight, bounds.w, borderHeight)
+      ctx.restore()
     }
     super.performPaint(context, offset)
     if (this._focused && !this._disabled) {

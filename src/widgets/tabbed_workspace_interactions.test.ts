@@ -481,7 +481,7 @@ describe('RenderTabbedWorkspace', () => {
     })
     manager.openDocument({
       tabId: 'lab',
-      title: '检验结果',
+      title: '质检结果',
       icon: 'search',
       content: second,
     })
@@ -491,7 +491,7 @@ describe('RenderTabbedWorkspace', () => {
 
     expect(workspace.tabs.tabs).toEqual([
       { key: 'overview', label: '项目概览', closable: true, dirty: true, tooltip: undefined, icon: undefined },
-      { key: 'lab', label: '检验结果', closable: true, dirty: false, tooltip: undefined, icon: 'search' },
+      { key: 'lab', label: '质检结果', closable: true, dirty: false, tooltip: undefined, icon: 'search' },
     ])
     expect(workspace.tabs.activeKey).toBe('lab')
     expect(contentChildren).toEqual([workspace.tabs, manager.getDocument('lab')?.contentHost])

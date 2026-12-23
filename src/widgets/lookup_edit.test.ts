@@ -62,9 +62,9 @@ function setPopupTestContext(): void {
 }
 
 const catalogRows = [
-  { code: 'DX001', name: 'DeviceAlpha', icd: 'CODE06' },
-  { code: 'DX002', name: 'PriorityBeta', icd: 'CODE10' },
-  { code: 'DX003', name: '支气管炎', icd: 'J20.900' },
+  { code: 'IT001', name: 'DeviceAlpha', sku: 'CODE06' },
+  { code: 'IT002', name: 'PriorityBeta', sku: 'CODE10' },
+  { code: 'IT003', name: '无线键盘', sku: 'SKU-900' },
 ]
 
 function createLookup(value = ''): RenderLookupEdit<any> {
@@ -72,7 +72,7 @@ function createLookup(value = ''): RenderLookupEdit<any> {
     columns: [
       { key: 'code', title: '编码', width: 88 },
       { key: 'name', title: 'Item name' },
-      { key: 'icd', title: 'CODE', width: 96 },
+      { key: 'sku', title: 'CODE', width: 96 },
     ],
     rows: catalogRows,
     valueKey: 'code',
@@ -134,7 +134,7 @@ function pointerHarness(lookup: RenderLookupEdit<any>, root: RenderObject = look
 describe('RenderLookupEdit', () => {
   it('delivers independent text clicks and excludes arrow clear decorations and clicks below the editor', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     lookup.prefixText = '前缀'
     lookup.suffixText = '后缀'
     lookup.performLayout(constraints, layoutContext)
@@ -162,8 +162,8 @@ describe('RenderLookupEdit', () => {
 
   it('keeps caret placement and default word selection after text listeners run', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
-    lookup.rows = [{ code: 'DX001', name: 'alpha beta' }]
+    const lookup = createLookup('IT001')
+    lookup.rows = [{ code: 'IT001', name: 'alpha beta' }]
     const events: string[] = []
     lookup.addTextPointerEventListener('pointeractivate', () => events.push('click'))
     lookup.addTextPointerEventListener('dblclick', () => events.push('double'))
@@ -184,8 +184,8 @@ describe('RenderLookupEdit', () => {
     setPopupTestContext()
     const parent = new RenderStackPanel()
     parent.size = { width: 300, height: 100 }
-    const lookup = createLookup('DX001')
-    lookup.rows = [{ code: 'DX001', name: 'alpha beta' }]
+    const lookup = createLookup('IT001')
+    lookup.rows = [{ code: 'IT001', name: 'alpha beta' }]
     parent.addChild(lookup)
     const parentDouble = vi.fn()
     parent.addPointerEventListener('dblclick', parentDouble)
@@ -208,7 +208,7 @@ describe('RenderLookupEdit', () => {
 
   it('supports once duplicate registration and cancellation without consuming once on arrow clicks', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const once = vi.fn()
     const normal = vi.fn()
     lookup.addTextPointerEventListener('pointeractivate', once, { once: true })
@@ -235,7 +235,7 @@ describe('RenderLookupEdit', () => {
 
   it('removes once text listeners before reentrant activation and clears listeners on dispose', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const { click } = pointerHarness(lookup)
     const once = vi.fn(() => click({ x: 30, y: 10 }))
     lookup.addTextPointerEventListener('pointeractivate', once, { once: true })
@@ -258,7 +258,7 @@ describe('RenderLookupEdit', () => {
     setPopupTestContext()
     const parent = new RenderStackPanel()
     parent.size = { width: 300, height: 100 }
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     parent.addChild(lookup)
     const clickListener = vi.fn()
     const onceClick = vi.fn()
@@ -298,7 +298,7 @@ describe('RenderLookupEdit', () => {
 
   it('does not turn a hidden second press into a double click or consume its once listener', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const clicks = vi.fn()
     const onceDouble = vi.fn()
     lookup.addTextPointerEventListener('pointeractivate', clicks)
@@ -322,7 +322,7 @@ describe('RenderLookupEdit', () => {
 
   it('does not emit text clicks for drag selection or cancelled pointer sequences', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const listener = vi.fn()
     lookup.addTextPointerEventListener('pointeractivate', listener)
     const { mouse } = pointerHarness(lookup)
@@ -338,7 +338,7 @@ describe('RenderLookupEdit', () => {
 
   it.each(['disabled', 'readonly', 'select-only', 'disposed'] as const)('does not invoke text listeners while %s', state => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const listener = vi.fn()
     lookup.addTextPointerEventListener('pointeractivate', listener)
     lookup.addTextPointerEventListener('dblclick', listener)
@@ -354,14 +354,14 @@ describe('RenderLookupEdit', () => {
 
   it.each(['replace', 'refresh'] as const)('synchronizes a rebound label and clamps the field selection via %s', mode => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     lookup.rows = lookup.rows.map(row => ({ ...row }))
     const onChange = vi.fn()
     lookup.onChange = onChange
     lookup.requestFocus()
     const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     textarea.setSelectionRange(2, 6)
-    const rows = lookup.rows.map(row => row.code === 'DX001' ? { ...row, name: 'New' } : row)
+    const rows = lookup.rows.map(row => row.code === 'IT001' ? { ...row, name: 'New' } : row)
     if (mode === 'replace') lookup.rows = rows
     else {
       lookup.rows[0] = rows[0]!
@@ -370,7 +370,7 @@ describe('RenderLookupEdit', () => {
     expect(lookup.debugState().displayText).toBe('New')
     expect(textarea.value).toBe('New')
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([2, 3])
-    expect(lookup.value).toBe('DX001')
+    expect(lookup.value).toBe('IT001')
     expect(lookup.debugState().popupVisible).toBe(false)
     expect(onChange).not.toHaveBeenCalled()
     textarea.setRangeText('X', textarea.selectionStart, textarea.selectionEnd, 'end')
@@ -380,48 +380,48 @@ describe('RenderLookupEdit', () => {
   })
 
   it('keeps full selection after a longer label is rebound and clears stale input when the selected row disappears', () => {
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     lookup.requestFocus()
     const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
-    lookup.rows = [{ code: 'DX001', name: '重新绑定后的较长Item name' }]
+    lookup.rows = [{ code: 'IT001', name: '重新绑定后的较长Item name' }]
     expect(textarea.value).toBe('重新绑定后的较长Item name')
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, textarea.value.length])
     lookup.rows = []
     expect(textarea.value).toBe('')
-    expect(lookup.debugState()).toMatchObject({ value: 'DX001', displayText: '' })
+    expect(lookup.debugState()).toMatchObject({ value: 'IT001', displayText: '' })
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0])
     lookup.dispose()
   })
 
   it('preserves draft input and selection when query results are rebound or explicitly refreshed', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     inputText(lookup, 'Priority')
     const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     textarea.setSelectionRange(1, 2)
-    lookup.rows = [{ code: 'DX001', name: '已改名' }, { code: 'DX002', name: 'PriorityBeta' }]
+    lookup.rows = [{ code: 'IT001', name: '已改名' }, { code: 'IT002', name: 'PriorityBeta' }]
     lookup.refreshLookup()
     expect(textarea.value).toBe('Priority')
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([1, 2])
-    expect(lookup.debugState()).toMatchObject({ queryText: 'Priority', displayText: 'Priority', value: 'DX001', filteredCount: 1 })
+    expect(lookup.debugState()).toMatchObject({ queryText: 'Priority', displayText: 'Priority', value: 'IT001', filteredCount: 1 })
     lookup.dispose()
   })
 
   it('keeps the composition base and native selection stable while the selected label is rebound', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     lookup.requestFocus()
     const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     textarea.dispatchEvent(new CompositionEvent('compositionstart'))
     textarea.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'Priority' }))
-    lookup.rows = [{ code: 'DX001', name: '重新绑定后的较长Item name' }, catalogRows[1]!]
+    lookup.rows = [{ code: 'IT001', name: '重新绑定后的较长Item name' }, catalogRows[1]!]
     expect(textarea.value).toBe('DeviceAlpha')
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 'DeviceAlpha'.length])
     expect(paintLookup(lookup)).toEqual(['Priority'])
     textarea.value = 'Priority'
     textarea.setSelectionRange(1, 1)
     textarea.dispatchEvent(new CompositionEvent('compositionend', { data: 'Priority' }))
-    expect(lookup.debugState()).toMatchObject({ queryText: 'Priority', filteredCount: 1, value: 'DX001' })
+    expect(lookup.debugState()).toMatchObject({ queryText: 'Priority', filteredCount: 1, value: 'IT001' })
     lookup.dispose()
   })
 
@@ -429,7 +429,7 @@ describe('RenderLookupEdit', () => {
     setPopupTestContext()
     const parent = new RenderStackPanel()
     const nested = new RenderStackPanel()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     parent.addChild(nested)
     nested.addChild(lookup)
     const blur = vi.fn()
@@ -440,7 +440,7 @@ describe('RenderLookupEdit', () => {
       lookup.onPointerDown({ pointerId: 5, type: 'down', position: { x: 30, y: 10 }, setPointerCapture: vi.fn(), releasePointerCapture })
     } else lookup.onKeyDown(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
     parent.visible = false
-    expect(lookup.debugState()).toMatchObject({ focused: false, popupVisible: false, queryText: '', value: 'DX001' })
+    expect(lookup.debugState()).toMatchObject({ focused: false, popupVisible: false, queryText: '', value: 'IT001' })
     expect(InputComposer.instance.hasSession).toBe(false)
     expect(FocusManager.instance.current).not.toBe(lookup)
     expect(blur).toHaveBeenCalledOnce()
@@ -455,8 +455,8 @@ describe('RenderLookupEdit', () => {
   it('preserves focus and the input session outside the hidden subtree during blur reentry', () => {
     setPopupTestContext()
     const parent = new RenderStackPanel()
-    const lookup = createLookup('DX001')
-    const next = createLookup('DX002')
+    const lookup = createLookup('IT001')
+    const next = createLookup('IT002')
     parent.addChild(lookup)
     inputText(lookup, 'Priority')
     lookup.subscribeBlur(() => next.requestFocus())
@@ -472,7 +472,7 @@ describe('RenderLookupEdit', () => {
   it('finishes hidden-subtree cleanup even when a blur callback throws', () => {
     setPopupTestContext()
     const parent = new RenderStackPanel()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     parent.addChild(lookup)
     inputText(lookup, 'Priority')
     lookup.subscribeBlur(() => { throw new Error('blur failed') })
@@ -488,7 +488,7 @@ describe('RenderLookupEdit', () => {
 
   it('keeps draft edits separate from the committed value and clears only via the clear button', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const onChange = vi.fn()
     lookup.onChange = onChange
     lookup.requestFocus()
@@ -496,7 +496,7 @@ describe('RenderLookupEdit', () => {
     expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 'DeviceAlpha'.length])
     inputText(lookup, 'Priority')
     inputText(lookup, '')
-    expect(lookup.value).toBe('DX001')
+    expect(lookup.value).toBe('IT001')
     expect(lookup.debugState()).toMatchObject({ displayText: '', filteredCount: 3 })
     expect(onChange).not.toHaveBeenCalled()
     const clear = (lookup as any)._triggerLayout().clearRect
@@ -509,7 +509,7 @@ describe('RenderLookupEdit', () => {
 
   it('cancels on Escape and Tab without accepting the highlighted row', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const next = createLookup()
     const onChange = vi.fn()
     lookup.onChange = onChange
@@ -517,7 +517,7 @@ describe('RenderLookupEdit', () => {
     const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     expect(FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))).toBe(true)
     expect(textarea.value).toBe('DeviceAlpha')
-    expect(lookup.value).toBe('DX001')
+    expect(lookup.value).toBe('IT001')
     inputText(lookup, 'Priority')
     FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))
     expect(FocusManager.instance.current).toBe(next)
@@ -529,7 +529,7 @@ describe('RenderLookupEdit', () => {
 
   it('waits for IME commit and leaves composition navigation keys to the input', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     inputText(lookup, '')
     const textarea = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     textarea.dispatchEvent(new CompositionEvent('compositionstart'))
@@ -542,30 +542,30 @@ describe('RenderLookupEdit', () => {
       expect(popup.onKeyDown(new KeyboardEvent('keydown', { key, isComposing: true, cancelable: true }))).toBe(false)
     }
     expect(popup.debugState().keyboardIndex).toBe(index)
-    expect(lookup.value).toBe('DX001')
+    expect(lookup.value).toBe('IT001')
     textarea.value = 'Priority'
     textarea.setSelectionRange(1, 1)
     textarea.dispatchEvent(new CompositionEvent('compositionend', { data: 'Priority' }))
     expect(lookup.debugState()).toMatchObject({ queryText: 'Priority', filteredCount: 1 })
     FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
-    expect(lookup.value).toBe('DX002')
+    expect(lookup.value).toBe('IT002')
     lookup.dispose()
   })
 
   it('preserves a new popup opened from a selection callback', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     lookup.onChange = () => lookup.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }))
     inputText(lookup, 'Priority')
     lookup.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
-    expect(lookup.debugState()).toMatchObject({ value: 'DX002', popupVisible: true, queryText: '' })
+    expect(lookup.debugState()).toMatchObject({ value: 'IT002', popupVisible: true, queryText: '' })
     expect((PopupManager.instance.top as DropdownGridPopup).debugState().filteredRows).toHaveLength(3)
     lookup.dispose()
   })
 
   it.each(['hidden', 'detached', 'disposed'] as const)('ends the field input and releases selection capture when %s', state => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     inputText(lookup, 'Priority')
     const releasePointerCapture = vi.fn()
     lookup.onPointerDown({ pointerId: 5, type: 'down', position: { x: 30, y: 10 }, setPointerCapture: vi.fn(), releasePointerCapture })
@@ -581,7 +581,7 @@ describe('RenderLookupEdit', () => {
 
   it('yields vertical gestures and captures only horizontal selection for its own pointer', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const capture = vi.fn()
     const release = vi.fn()
     const arena = new GestureArenaManager()
@@ -604,7 +604,7 @@ describe('RenderLookupEdit', () => {
 
   it('switches searchable dynamically without leaving an input session in select-only mode', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     inputText(lookup, 'Priority')
     lookup.searchable = false
     expect(InputComposer.instance.hasSession).toBe(false)
@@ -619,20 +619,20 @@ describe('RenderLookupEdit', () => {
 
   it('does not reopen after a query processor ends the focus session', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     lookup.queryProcessor = () => {
       lookup.disabled = true
       return { rows: catalogRows }
     }
     inputText(lookup, 'Priority')
-    expect(lookup.debugState()).toMatchObject({ popupVisible: false, disabled: true, value: 'DX001' })
+    expect(lookup.debugState()).toMatchObject({ popupVisible: false, disabled: true, value: 'IT001' })
     expect(InputComposer.instance.hasSession).toBe(false)
     lookup.dispose()
   })
 
   it('allows mouse selection inside the field modal focus scope', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     const scope = new FocusScope(FocusScopeType.Modal)
     scope.setFocusRoots([lookup])
     scope.add(lookup)
@@ -644,7 +644,7 @@ describe('RenderLookupEdit', () => {
     expect(PopupManager.instance.isInteractiveAt(position)).toBe(true)
     expect(PopupManager.instance.handlePointerDown({ pointerId: 2, type: 'down', position })).toBe(true)
     PopupManager.instance.handlePointerUp({ pointerId: 2, type: 'up', position })
-    expect(lookup.value).toBe('DX002')
+    expect(lookup.value).toBe('IT002')
     expect(FocusManager.instance.current).toBe(lookup)
     lookup.dispose()
     FocusManager.instance.popScope(null, scope)
@@ -655,7 +655,7 @@ describe('RenderLookupEdit', () => {
     const main = new RenderWindow({ title: 'Main', width: 400, height: 200 })
     const child = new RenderWindow({ title: 'A', width: 300, height: 100 })
     const other = new RenderWindow({ title: 'B', width: 300, height: 100 })
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     main.addChild(child)
     child.addChild(lookup)
     const mainListener = vi.fn()
@@ -665,14 +665,14 @@ describe('RenderLookupEdit', () => {
     const cancel = child.addKeyboardEventListener('keydown', event => event.preventDefault(), { capture: true })
     inputText(lookup, 'Priority')
     FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
-    expect(lookup.value).toBe('DX001')
+    expect(lookup.value).toBe('IT001')
     expect(lookup.debugState().popupVisible).toBe(true)
     expect(mainListener).not.toHaveBeenCalled()
     expect(otherListener).not.toHaveBeenCalled()
     cancel()
     child.addKeyboardEventListener('keydown', event => event.stopPropagation(), { capture: true })
     FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
-    expect(lookup.value).toBe('DX002')
+    expect(lookup.value).toBe('IT002')
     main.dispose()
     other.dispose()
   })
@@ -692,7 +692,7 @@ describe('RenderLookupEdit', () => {
       rows,
       valueKey: 'code',
       labelKey: 'name',
-      value: 'DX9999',
+      value: 'IT9999',
     })
     lookup.performLayout(constraints, layoutContext)
     expect(valueReads).toBe(rows.length)
@@ -753,17 +753,17 @@ describe('RenderLookupEdit', () => {
 
   it('closes typed query presentation on Escape Tab disabled and exposes debug state', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     FocusManager.instance.setFocus(lookup)
 
-    inputText(lookup, '支')
+    inputText(lookup, '无')
 
     expect(lookup.debugState()).toMatchObject({
       popupVisible: true,
-      queryText: '支',
+      queryText: '无',
       showQueryInField: true,
-      displayText: '支',
-      value: 'DX001',
+      displayText: '无',
+      value: 'IT001',
       selectedLabel: 'DeviceAlpha',
       filteredCount: 1,
     })
@@ -776,7 +776,7 @@ describe('RenderLookupEdit', () => {
       displayText: 'DeviceAlpha',
     })
 
-    inputText(lookup, '支')
+    inputText(lookup, '无')
     lookup.disabled = true
 
     expect(lookup.debugState()).toMatchObject({
@@ -784,7 +784,7 @@ describe('RenderLookupEdit', () => {
       queryText: '',
       showQueryInField: false,
       disabled: true,
-      value: 'DX001',
+      value: 'IT001',
     })
   })
 
@@ -807,11 +807,11 @@ describe('RenderLookupEdit', () => {
     lookup.performLayout(constraints, layoutContext)
     FocusManager.instance.setFocus(lookup)
 
-    inputText(lookup, '支')
+    inputText(lookup, '无')
 
     const popup = PopupManager.instance.top as DropdownGridPopup
     expect(queryProcessor).toHaveBeenCalled()
-    expect(popup.debugState().filteredRows.map(row => row.name)).toEqual(['支气管炎', 'DeviceAlpha'])
+    expect(popup.debugState().filteredRows.map(row => row.name)).toEqual(['无线键盘', 'DeviceAlpha'])
   })
 
   it('does not execute the query processor from debugState', () => {
@@ -861,7 +861,7 @@ describe('RenderLookupEdit', () => {
     lookup.subscribeValueChange(valueListener)
     lookup.subscribeBlur(blurListener)
     lookup.performLayout(constraints, layoutContext)
-    lookup.setValue('DX001')
+    lookup.setValue('IT001')
     expect(valueListener).not.toHaveBeenCalled()
     FocusManager.instance.setFocus(lookup)
 
@@ -869,10 +869,10 @@ describe('RenderLookupEdit', () => {
     const popup = PopupManager.instance.top as DropdownGridPopup
     ;(popup as any)._select(catalogRows[1])
 
-    expect(lookup.value).toBe('DX002')
-    expect(onChange).toHaveBeenCalledWith('DX002', catalogRows[1])
+    expect(lookup.value).toBe('IT002')
+    expect(onChange).toHaveBeenCalledWith('IT002', catalogRows[1])
     expect(valueListener).toHaveBeenCalledWith({
-      value: 'DX002',
+      value: 'IT002',
       previousValue: undefined,
       reason: 'selection',
       detail: catalogRows[1],
@@ -887,7 +887,7 @@ describe('RenderLookupEdit', () => {
   it('keeps field input focused and clears its local query on public blur', () => {
     setPopupTestContext()
     const blurListener = vi.fn()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     lookup.subscribeBlur(blurListener)
 
     lookup.requestFocus()
@@ -919,7 +919,7 @@ describe('RenderLookupEdit', () => {
     setPopupTestContext()
     const error = new Error('lookup selection failed')
     const valueListener = vi.fn()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     lookup.onChange = () => { throw error }
     lookup.subscribeValueChange(valueListener)
 
@@ -928,7 +928,7 @@ describe('RenderLookupEdit', () => {
     const popup = PopupManager.instance.top as DropdownGridPopup
 
     expect(() => (popup as any)._select(catalogRows[1])).toThrow(error)
-    expect(lookup.value).toBe('DX002')
+    expect(lookup.value).toBe('IT002')
     expect(valueListener).toHaveBeenCalledOnce()
     expect(lookup.debugState().popupVisible).toBe(false)
     expect(lookup.isFocused).toBe(true)
@@ -941,7 +941,7 @@ describe('RenderLookupEdit', () => {
     state => {
       setPopupTestContext()
       const blurListener = vi.fn()
-      const lookup = createLookup('DX001')
+      const lookup = createLookup('IT001')
       lookup.subscribeBlur(blurListener)
 
       lookup.requestFocus()
@@ -961,38 +961,38 @@ describe('RenderLookupEdit', () => {
 
   it('restores the selected label after closing an uncommitted query', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     FocusManager.instance.setFocus(lookup)
 
-    inputText(lookup, '支')
-    expect(paintLookup(lookup)).toContain('支')
+    inputText(lookup, '无')
+    expect(paintLookup(lookup)).toContain('无')
 
     const popup = PopupManager.instance.top as DropdownGridPopup
     popup.close()
 
     expect(paintLookup(lookup)).toContain('DeviceAlpha')
-    expect(paintLookup(lookup)).not.toContain('支')
+    expect(paintLookup(lookup)).not.toContain('无')
   })
 
   it('refreshes open popup rows when rows or columns are rebound without clearing value', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     FocusManager.instance.setFocus(lookup)
 
     inputText(lookup, 'Priority')
     const popup = PopupManager.instance.top as DropdownGridPopup
 
     lookup.rows = [
-      { code: 'DX004', name: 'Priority脂血症', icd: 'E78.500' },
-      { code: 'DX005', name: 'CategoryEta', icd: 'J18.900' },
+      { code: 'IT004', name: 'Priority标准版', sku: 'SKU-500' },
+      { code: 'IT005', name: 'CategoryEta', sku: 'SKU-180' },
     ]
     lookup.columns = [
       { key: 'name', title: 'Item name' },
-      { key: 'icd', title: 'CODE', width: 96 },
+      { key: 'sku', title: 'CODE', width: 96 },
     ]
 
-    expect(lookup.value).toBe('DX001')
-    expect(popup.debugState().filteredRows.map(row => row.name)).toEqual(['Priority脂血症'])
+    expect(lookup.value).toBe('IT001')
+    expect(popup.debugState().filteredRows.map(row => row.name)).toEqual(['Priority标准版'])
     expect(popup.debugState()).toMatchObject({
       searchBehavior: 'external',
       keyboardIndex: 0,
@@ -1010,7 +1010,7 @@ describe('RenderLookupEdit', () => {
       rows: catalogRows,
       valueKey: 'code',
       labelKey: 'name',
-      value: 'DX002',
+      value: 'IT002',
       onChange,
       clearable: true,
       searchable: false,
@@ -1039,8 +1039,8 @@ describe('RenderLookupEdit', () => {
       rows: catalogRows,
       valueKey: 'code',
       labelKey: 'name',
-      value: 'DX001',
-      metaKey: 'icd',
+      value: 'IT001',
+      metaKey: 'sku',
       searchable: true,
     })
     lookup.performLayout(constraints, layoutContext)
@@ -1066,7 +1066,7 @@ describe('RenderLookupEdit', () => {
       rows: catalogRows,
       valueKey: 'code',
       labelKey: 'name',
-      value: 'DX001',
+      value: 'IT001',
       readonly: true,
       clearable: true,
     })
@@ -1090,7 +1090,7 @@ describe('RenderLookupEdit', () => {
     }))
     expect(consumed).toBe(false)
     expect(PopupManager.instance.top).toBe(null)
-    expect(lookup.value).toBe('DX001')
+    expect(lookup.value).toBe('IT001')
     expect(FocusManager.instance.scopeStack[0]?.focusables.includes(lookup)).toBe(false)
   })
 
@@ -1117,7 +1117,7 @@ describe('RenderLookupEdit', () => {
 
   it('unregisters from focus order when readonly is enabled dynamically', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     FocusManager.instance.setFocus(lookup)
     lookup.onPointerMove({ pointerId: 1, position: { x: 8, y: 8 }, type: 'move' })
 
@@ -1125,11 +1125,11 @@ describe('RenderLookupEdit', () => {
     expect(FocusManager.instance.scopeStack[0]?.focusables.includes(lookup)).toBe(true)
     expect((lookup as any)._hovered).toBe(true)
 
-    inputText(lookup, '支')
+    inputText(lookup, '无')
 
     expect(lookup.debugState()).toMatchObject({
       popupVisible: true,
-      queryText: '支',
+      queryText: '无',
       showQueryInField: true,
     })
 
@@ -1149,18 +1149,18 @@ describe('RenderLookupEdit', () => {
 
   it('closes popup and clears interactive state when disabled dynamically', () => {
     setPopupTestContext()
-    const lookup = createLookup('DX001')
+    const lookup = createLookup('IT001')
     FocusManager.instance.setFocus(lookup)
     lookup.onPointerMove({ pointerId: 1, position: { x: 8, y: 8 }, type: 'move' })
 
     expect(lookup.isFocused).toBe(true)
     expect((lookup as any)._hovered).toBe(true)
 
-    inputText(lookup, '支')
+    inputText(lookup, '无')
 
     expect(lookup.debugState()).toMatchObject({
       popupVisible: true,
-      queryText: '支',
+      queryText: '无',
       showQueryInField: true,
     })
 
@@ -1209,13 +1209,13 @@ describe('RenderLookupEdit', () => {
       columns: [
         { key: 'code', title: '编码', width: 88 },
         { key: 'name', title: 'Item name' },
-        { key: 'icd', title: 'CODE', width: 96 },
+        { key: 'sku', title: 'CODE', width: 96 },
       ],
       rows: catalogRows,
       valueKey: 'code',
       labelKey: 'name',
-      value: 'DX001',
-      metaKey: 'icd',
+      value: 'IT001',
+      metaKey: 'sku',
       clearable: true,
     })
 

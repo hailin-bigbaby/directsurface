@@ -379,8 +379,8 @@ describe('GridCellPopupEditors', () => {
       editor: {
         kind: 'drop-tree', searchable: true, expandedKeysOnOpen: ['root'],
         roots: [{ key: 'root', label: 'Team group A', selectable: false, children: [
-          { key: 'cardiology', label: 'TeamAlpha' },
-          { key: 'respiratory', label: 'TeamDevice' },
+          { key: 'design', label: 'TeamAlpha' },
+          { key: 'support', label: 'TeamDevice' },
         ] }],
       },
     })
@@ -396,14 +396,14 @@ describe('GridCellPopupEditors', () => {
     expect(FocusManager.instance.current).not.toBe(tree)
     expect(tree.debugState().focusedIndex).toBe(1)
     pressSearchKey('Enter')
-    expect(commitVisibleValue).toHaveBeenCalledWith(0, 'department', 'cardiology')
+    expect(commitVisibleValue).toHaveBeenCalledWith(0, 'department', 'design')
     expect(popup.visible).toBe(false)
     controller.dispose()
   })
 
   it('navigates and commits a searchable drop-tree-grid cell popup with the arrow keys', () => {
     setupPopupContext()
-    const row = { exam: '' }
+    const row = { service: '' }
     const commitVisibleValue = vi.fn(() => true)
     const controller = new GridCellPopupEditors<typeof row>({
       owner: anchorTarget(),
@@ -414,14 +414,14 @@ describe('GridCellPopupEditors', () => {
     })
 
     controller.openColumnEditorPopup(0, 0, {
-      key: 'exam', title: 'Inventory', type: 'text',
+      key: 'service', title: 'Inventory', type: 'text',
       editor: {
         kind: 'drop-tree-grid', searchable: true, expandedKeysOnOpen: ['root'],
         treeColumnKey: 'name', labelKey: 'name',
         columns: [{ key: 'name', title: '名称' }],
         roots: [{ key: 'root', row: { name: 'Inventory' }, selectable: false, children: [
-          { key: 'blood', row: { name: 'Standard item' } },
-          { key: 'urine', row: { name: '尿常规' } },
+          { key: 'standard', row: { name: 'Standard item' } },
+          { key: 'extra', row: { name: '附加项' } },
         ] }],
       },
     })
@@ -436,14 +436,14 @@ describe('GridCellPopupEditors', () => {
     expect(FocusManager.instance.current).toBe(grid)
     expect(grid.debugState().focusedItemIndex).toBe(1)
     pressSearchKey('Enter')
-    expect(commitVisibleValue).toHaveBeenCalledWith(0, 'exam', 'blood')
+    expect(commitVisibleValue).toHaveBeenCalledWith(0, 'service', 'standard')
     expect(popup.visible).toBe(false)
     controller.dispose()
   })
 
   it('passes the current outer grid cell to lookup query processors', () => {
     setupPopupContext()
-    const row = { orderType: 'drug', itemCode: 'a' }
+    const row = { orderType: 'item', itemCode: 'a' }
     const queryProcessor = vi.fn((context: any) => ({
       rows: context.rows.filter((option: Record<string, any>) => option.type === context.cell.row.orderType),
     }))
@@ -462,8 +462,8 @@ describe('GridCellPopupEditors', () => {
         kind: 'lookup',
         columns: [{ key: 'name', title: 'Name' }],
         rows: [
-          { code: 'a', name: 'Drug A', type: 'drug' },
-          { code: 'b', name: 'Exam B', type: 'exam' },
+          { code: 'a', name: 'Item A', type: 'item' },
+          { code: 'b', name: 'Service B', type: 'service' },
         ],
         valueKey: 'code',
         labelKey: 'name',
@@ -481,7 +481,7 @@ describe('GridCellPopupEditors', () => {
       }),
     }))
     expect(controller.dropdownGridPopup.debugState().filteredRows).toEqual([
-      { code: 'a', name: 'Drug A', type: 'drug' },
+      { code: 'a', name: 'Item A', type: 'item' },
     ])
     controller.dispose()
   })

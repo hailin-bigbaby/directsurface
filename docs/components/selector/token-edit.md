@@ -49,20 +49,20 @@ import {
   type TokenEditOption,
 } from 'directsurface'
 
-const allergyOptions: TokenEditOption[] = [
-  { value: 'penicillin', label: '青霉素' },
-  { value: 'cephalosporin', label: '头孢菌素' },
-  { value: 'sulfonamide', label: '磺胺类' },
+const priorityOptions: TokenEditOption[] = [
+  { value: 'design', label: '产品设计' },
+  { value: 'review', label: '方案评审' },
+  { value: 'delivery', label: '项目交付' },
 ]
 
-const allergyEdit = new RenderTokenEdit({
-  options: allergyOptions,
-  values: ['penicillin'],
+const priorityEdit = new RenderTokenEdit({
+  options: priorityOptions,
+  values: ['design'],
   allowCustomTokens: true,
-  placeholder: '输入或选择过敏原',
+  placeholder: '输入或选择项目标签',
   onChange: (values, tokens) => {
-    state.allergyValues = values
-    state.allergyLabels = tokens.map(token => token.label)
+    state.priorityValues = values
+    state.priorityLabels = tokens.map(token => token.label)
   },
 })
 ```

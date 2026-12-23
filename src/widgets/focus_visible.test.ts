@@ -48,7 +48,7 @@ describe('focus-visible painting', () => {
     const button = new RenderButton({ label: 'Save', onClick: click })
     button.layout(constraints)
     const manager = FocusManager.instance
-    const ring = vi.spyOn(DrawList.prototype, 'strokeRectDashed')
+    const ring = vi.spyOn(DrawList.prototype, 'focusHalo')
     manager.notifyPointerInput()
     manager.setFocus(button)
     button.paint(context(), { x: 0, y: 0 })
@@ -72,7 +72,7 @@ describe('focus-visible painting', () => {
     const radio = new RenderRadioGroup({ options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], value: 'a' })
     radio.layout(constraints)
     const manager = FocusManager.instance
-    const ring = vi.spyOn(DrawList.prototype, 'strokeRectDashed')
+    const ring = vi.spyOn(DrawList.prototype, 'focusHalo')
     manager.notifyPointerInput()
     manager.setFocus(radio)
     radio.paint(context(), { x: 0, y: 0 })
@@ -91,7 +91,7 @@ describe('focus-visible painting', () => {
       selectedItem: item, itemAppearance: 'navigation', itemTemplate: () => new RenderText('Home') })
     list.layout(constraints)
     const manager = FocusManager.instance
-    const ring = vi.spyOn(DrawList.prototype, 'strokeRectDashed')
+    const ring = vi.spyOn(DrawList.prototype, 'focusHalo')
     manager.notifyPointerInput()
     manager.setFocus(list)
     list.paint(context(), { x: 0, y: 0 })

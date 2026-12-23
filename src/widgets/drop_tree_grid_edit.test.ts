@@ -46,25 +46,25 @@ const columns: GridColumnDef<DirectoryRow>[] = [
 
 const roots: TreeGridNode<DirectoryRow>[] = [
   {
-    key: 'diag-root',
-    row: { name: 'Catalog', code: 'DX', category: '目录', py: 'zdml' },
+    key: 'catalog-root',
+    row: { name: 'Catalog', code: 'PC', category: '目录', py: 'zdml' },
     selectable: false,
     children: [
       {
-        key: 'diag-resp',
-        row: { name: 'DeviceGroup', code: 'DX-RESP', category: '分类', py: 'hxxt' },
+        key: 'catalog-devices',
+        row: { name: 'DeviceGroup', code: 'PC-ITEM', category: '分类', py: 'hxxt' },
         selectable: false,
         children: [
-          { key: 'diag-cold', row: { name: 'DeviceAlpha', code: 'CODE06', category: 'Catalog', py: 'shxdgr' } },
-          { key: 'diag-bronch', row: { name: 'DeviceGamma', code: 'J20.900', category: 'Catalog', py: 'jxzqgy' } },
+          { key: 'item-alpha', row: { name: 'DeviceAlpha', code: 'CODE06', category: 'Catalog', py: 'shxdgr' } },
+          { key: 'item-gamma', row: { name: 'DeviceGamma', code: 'SKU-900', category: 'Catalog', py: 'jxzqgy' } },
         ],
       },
       {
-        key: 'diag-cardio',
-        row: { name: 'PriorityGroup', code: 'DX-CARD', category: '分类', py: 'xhxt' },
+        key: 'catalog-priorities',
+        row: { name: 'PriorityGroup', code: 'PC-RANK', category: '分类', py: 'xhxt' },
         selectable: false,
         children: [
-          { key: 'diag-hyp', row: { name: 'PriorityBeta', code: 'CODE10', category: 'Catalog', py: 'gxyb' } },
+          { key: 'item-beta', row: { name: 'PriorityBeta', code: 'CODE10', category: 'Catalog', py: 'gxyb' } },
         ],
       },
     ],
@@ -159,28 +159,28 @@ describe('RenderDropTreeGridEdit', () => {
       roots,
       treeColumnKey: 'name',
       labelKey: 'name',
-      value: 'diag-hyp',
+      value: 'item-beta',
       onChange,
     })
     field.performLayout(constraints, layoutContext)
     field.subscribeValueChange(valueChange)
     field.subscribeBlur(blur)
 
-    field.setValue('diag-diabetes')
+    field.setValue('item-delta')
 
-    expect(field.getValue()).toBe('diag-diabetes')
+    expect(field.getValue()).toBe('item-delta')
     expect(onChange).not.toHaveBeenCalled()
     expect(valueChange).not.toHaveBeenCalled()
 
     field.requestFocus()
     field.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))
     const popup = PopupManager.instance.top as any
-    const selectedNode = { key: 'diag-hyp', row: { name: 'PriorityBeta', code: 'CODE10', category: 'Catalog' } }
+    const selectedNode = { key: 'item-beta', row: { name: 'PriorityBeta', code: 'CODE10', category: 'Catalog' } }
     popup._select(selectedNode)
 
     expect(valueChange).toHaveBeenCalledWith({
-      value: 'diag-hyp',
-      previousValue: 'diag-diabetes',
+      value: 'item-beta',
+      previousValue: 'item-delta',
       reason: 'selection',
       detail: selectedNode,
     })
@@ -203,7 +203,7 @@ describe('RenderDropTreeGridEdit', () => {
       roots,
       treeColumnKey: 'name',
       labelKey: 'name',
-      value: 'diag-hyp',
+      value: 'item-beta',
       onChange,
     })
     field.performLayout(constraints, layoutContext)
@@ -217,7 +217,7 @@ describe('RenderDropTreeGridEdit', () => {
 
     expect(onChange).toHaveBeenCalledOnce()
     expect(valueChange).not.toHaveBeenCalled()
-    expect(field.getValue()).toBe('diag-hyp')
+    expect(field.getValue()).toBe('item-beta')
     expect(field.debugState().popupVisible).toBe(false)
     expect(field.isFocused).toBe(true)
 
@@ -228,8 +228,8 @@ describe('RenderDropTreeGridEdit', () => {
     expect(onChange).toHaveBeenCalledTimes(2)
     expect(valueChange).toHaveBeenCalledOnce()
     expect(valueChange).toHaveBeenCalledWith({
-      value: 'diag-cold',
-      previousValue: 'diag-hyp',
+      value: 'item-alpha',
+      previousValue: 'item-beta',
       reason: 'selection',
       detail: nextNode,
     })
@@ -299,7 +299,7 @@ describe('RenderDropTreeGridEdit', () => {
 
   it('closes query presentation on Escape Tab disabled and exposes expanded debug state', () => {
     setPopupTestContext()
-    const field = createDropTreeGrid('diag-cold')
+    const field = createDropTreeGrid('item-alpha')
     FocusManager.instance.setFocus(field)
 
     inputField(field, 'Priority')
@@ -309,11 +309,11 @@ describe('RenderDropTreeGridEdit', () => {
       queryText: 'Priority',
       showQueryInField: true,
       displayText: 'Priority',
-      value: 'diag-cold',
+      value: 'item-alpha',
       selectedLabel: 'DeviceAlpha',
       filteredCount: 3,
     })
-    expect(field.debugState().expandedKeys).toEqual(['diag-root', 'diag-cardio'])
+    expect(field.debugState().expandedKeys).toEqual(['catalog-root', 'catalog-priorities'])
 
     expect(field.onKeyDown(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))).toBe(false)
     expect(field.debugState()).toMatchObject({
@@ -331,7 +331,7 @@ describe('RenderDropTreeGridEdit', () => {
       queryText: '',
       showQueryInField: false,
       disabled: true,
-      value: 'diag-cold',
+      value: 'item-alpha',
     })
   })
 
@@ -406,12 +406,12 @@ describe('RenderDropTreeGridEdit', () => {
 
     inputField(field, 'Priority')
     const popup = PopupManager.instance.top as any
-    popup._select({ key: 'diag-hyp', row: { name: 'PriorityBeta', code: 'CODE10', category: 'Catalog' } })
+    popup._select({ key: 'item-beta', row: { name: 'PriorityBeta', code: 'CODE10', category: 'Catalog' } })
 
-    expect(field.value).toBe('diag-hyp')
+    expect(field.value).toBe('item-beta')
     expect(onChange).toHaveBeenCalledWith(
-      'diag-hyp',
-      expect.objectContaining({ key: 'diag-hyp' }),
+      'item-beta',
+      expect.objectContaining({ key: 'item-beta' }),
     )
     expect(paintField(field)).toContain('PriorityBeta')
     expect(paintField(field)).toContain('CODE10')
@@ -431,11 +431,11 @@ describe('RenderDropTreeGridEdit', () => {
 
     field.roots = [
       {
-        key: 'exam-root',
+        key: 'inventory-root',
         row: { name: 'Inventory', code: 'EX', category: '目录', py: 'jcml' },
         selectable: false,
         children: [
-          { key: 'exam-ct', row: { name: 'Alpha product', code: 'SKU301', category: '项目', py: 'tlct' } },
+          { key: 'inventory-device', row: { name: 'Alpha product', code: 'SKU301', category: '项目', py: 'device' } },
         ],
       },
     ]
@@ -446,7 +446,7 @@ describe('RenderDropTreeGridEdit', () => {
 
   it('refreshes filtered tree grid roots and columns when rebound while open', () => {
     setPopupTestContext()
-    const field = createDropTreeGrid('diag-cold')
+    const field = createDropTreeGrid('item-alpha')
     FocusManager.instance.setFocus(field)
 
     inputField(field, 'Alpha')
@@ -458,16 +458,16 @@ describe('RenderDropTreeGridEdit', () => {
     ]
     field.roots = [
       {
-        key: 'exam-root',
+        key: 'inventory-root',
         row: { name: 'Inventory', code: 'EX', category: '目录', py: 'jcml' },
         selectable: false,
         children: [
-          { key: 'exam-head-ct', row: { name: 'Alpha product', code: 'SKU301', category: '项目', py: 'tlct' } },
+          { key: 'inventory-accessory', row: { name: 'Alpha product', code: 'SKU301', category: '项目', py: 'device' } },
         ],
       },
     ]
 
-    expect(field.value).toBe('diag-cold')
+    expect(field.value).toBe('item-alpha')
     expect(popup.columns.map((column: GridColumnDef<DirectoryRow>) => column.key)).toEqual(['category', 'name'])
     expect(popup._grid.roots[0]?.children?.map((node: TreeGridNode<DirectoryRow>) => node.row.name)).toEqual(['Alpha product'])
     expect(field.debugState().filteredCount).toBe(2)
@@ -475,7 +475,7 @@ describe('RenderDropTreeGridEdit', () => {
 
   it('syncs popup selection when the external value changes while open', () => {
     setPopupTestContext()
-    const field = createDropTreeGrid('diag-cold')
+    const field = createDropTreeGrid('item-alpha')
     field.onPointerDown({
       pointerId: 0,
       position: { x: 8, y: 8 },
@@ -483,13 +483,13 @@ describe('RenderDropTreeGridEdit', () => {
     })
 
     const popup = PopupManager.instance.top as any
-    expect(popup.selectedValue).toBe('diag-cold')
-    expect(popup._grid.selectedKey).toBe('diag-cold')
+    expect(popup.selectedValue).toBe('item-alpha')
+    expect(popup._grid.selectedKey).toBe('item-alpha')
 
-    field.value = 'diag-hyp'
+    field.value = 'item-beta'
 
-    expect(popup.selectedValue).toBe('diag-hyp')
-    expect(popup._grid.selectedKey).toBe('diag-hyp')
+    expect(popup.selectedValue).toBe('item-beta')
+    expect(popup._grid.selectedKey).toBe('item-beta')
   })
 
   it('preserves the standalone search box and clears tree grid hover when entering it', () => {
@@ -594,7 +594,7 @@ describe('RenderDropTreeGridEdit', () => {
       treeColumnKey: 'name',
       labelKey: 'name',
       searchable: true,
-      expandedKeysOnOpen: ['diag-root', 'diag-resp', 'diag-cardio'],
+      expandedKeysOnOpen: ['catalog-root', 'catalog-devices', 'catalog-priorities'],
     })
     field.performLayout(constraints, layoutContext)
 
@@ -622,8 +622,8 @@ describe('RenderDropTreeGridEdit', () => {
       roots,
       treeColumnKey: 'name',
       labelKey: 'name',
-      value: 'diag-hyp',
-      expandedKeysOnOpen: ['diag-root'],
+      value: 'item-beta',
+      expandedKeysOnOpen: ['catalog-root'],
     })
     field.performLayout(constraints, layoutContext)
 
@@ -634,8 +634,8 @@ describe('RenderDropTreeGridEdit', () => {
     })
 
     const popup = PopupManager.instance.top as any
-    expect(popup._grid.expandedKeys).toContain('diag-root')
-    expect(popup._grid.expandedKeys).toContain('diag-cardio')
+    expect(popup._grid.expandedKeys).toContain('catalog-root')
+    expect(popup._grid.expandedKeys).toContain('catalog-priorities')
   })
 
   it('syncs runtime columns and tree column changes into the open popup', () => {
@@ -680,7 +680,7 @@ describe('RenderDropTreeGridEdit', () => {
       roots,
       treeColumnKey: 'name',
       labelKey: 'name',
-      value: 'diag-cold',
+      value: 'item-alpha',
       metaKey: 'code',
     })
     field.performLayout(narrowConstraints, layoutContext)
@@ -701,7 +701,7 @@ describe('RenderDropTreeGridEdit', () => {
       treeColumnKey: 'name',
       labelKey: 'name',
       readonly: true,
-      value: 'diag-hyp',
+      value: 'item-beta',
     })
     field.performLayout(constraints, layoutContext)
 
@@ -741,7 +741,7 @@ describe('DropTreeGridEdit field search', () => {
     expect(processor).toHaveBeenCalledOnce()
     expect(processor.mock.calls[0]![0].treeColumnKey).toBe('code')
     expect(gridPopup(field)._grid.treeColumnKey).toBe('code')
-    expect(gridPopup(field).navigationKey).toBe(composing ? null : 'diag-root')
+    expect(gridPopup(field).navigationKey).toBe(composing ? null : 'catalog-root')
     expect(field.debugState().queryText).toBe('gxyb')
     expect(field.debugState().filteredCount).toBe(3)
     expect(document.getElementById('__ds_ui_input__')).toBe(textarea)
@@ -785,12 +785,12 @@ describe('DropTreeGridEdit field search', () => {
     expect(document.activeElement).toBe(textarea)
     expect(fieldKey(field, 'Enter')).toBe(true)
     expect(change).not.toHaveBeenCalled()
-    for (const key of ['diag-root', 'diag-cardio', 'diag-hyp']) {
+    for (const key of ['catalog-root', 'catalog-priorities', 'item-beta']) {
       fieldKey(field, 'ArrowDown')
       expect(gridPopup(field).navigationKey).toBe(key)
     }
     fieldKey(field, 'Enter')
-    expect(field.value).toBe('diag-hyp')
+    expect(field.value).toBe('item-beta')
     expect(textarea.value).toBe('PriorityBeta')
     expect(paintField(field)).toContain('PriorityBeta')
     expect(paintField(field)).toContain('CODE10')
@@ -801,12 +801,12 @@ describe('DropTreeGridEdit field search', () => {
 
   it.each(['ArrowDown', 'ArrowUp'] as const)('opens and establishes a candidate on the first %s', key => {
     setPopupTestContext()
-    const field = createDropTreeGrid('diag-hyp')
+    const field = createDropTreeGrid('item-beta')
     field.requestFocus()
     const e = new KeyboardEvent('keydown', { key, cancelable: true })
     expect(field.onKeyDown(e)).toBe(true)
     expect(e.defaultPrevented).toBe(true)
-    expect(gridPopup(field).navigationKey).toBe('diag-hyp')
+    expect(gridPopup(field).navigationKey).toBe('item-beta')
     field.dispose()
   })
 
@@ -841,13 +841,13 @@ describe('DropTreeGridEdit field search', () => {
   it('restores navigation by key after reorder and clears targets removed by roots', () => {
     setPopupTestContext()
     const field = createDropTreeGrid()
-    inputField(field, 'diag')
+    inputField(field, 'item-')
     fieldKey(field, 'ArrowDown')
     fieldKey(field, 'ArrowDown')
     fieldKey(field, 'ArrowDown')
-    expect(gridPopup(field).navigationKey).toBe('diag-cold')
+    expect(gridPopup(field).navigationKey).toBe('item-alpha')
     field.roots = roots.map(root => ({ ...root, children: [...(root.children ?? [])].reverse() }))
-    expect(gridPopup(field).navigationKey).toBe('diag-cold')
+    expect(gridPopup(field).navigationKey).toBe('item-alpha')
     field.roots = []
     expect(gridPopup(field).navigationKey).toBe(null)
     expect(fieldKey(field, 'Enter')).toBe(true)
@@ -862,14 +862,14 @@ describe('DropTreeGridEdit field search', () => {
     fieldKey(field, 'Enter')
     fieldKey(field, 'ArrowDown')
     fieldKey(field, 'ArrowRight')
-    expect(field.debugState().expandedKeys).toEqual(['diag-root'])
-    inputField(field, 'diag')
-    expect(field.debugState().expandedKeys).toEqual(['diag-root', 'diag-resp', 'diag-cardio'])
+    expect(field.debugState().expandedKeys).toEqual(['catalog-root'])
+    inputField(field, 'item-')
+    expect(field.debugState().expandedKeys).toEqual(['catalog-root', 'catalog-devices', 'catalog-priorities'])
     fieldKey(field, 'ArrowDown')
     fieldKey(field, 'ArrowLeft')
-    expect(field.debugState().expandedKeys).not.toContain('diag-root')
+    expect(field.debugState().expandedKeys).not.toContain('catalog-root')
     inputField(field, ' ')
-    expect(field.debugState().expandedKeys).toEqual(['diag-root'])
+    expect(field.debugState().expandedKeys).toEqual(['catalog-root'])
     for (const [key, options] of [['Home', {}], ['End', {}], ['ArrowRight', { shiftKey: true }], [' ', {}], ['Delete', {}]] as const) {
       fieldKey(field, 'ArrowDown')
       expect(fieldKey(field, key, options)).toBe(false)
@@ -880,11 +880,11 @@ describe('DropTreeGridEdit field search', () => {
 
   it('keeps roots-update IME input and synchronizes label/meta after confirming the latest node', () => {
     setPopupTestContext()
-    const field = createDropTreeGrid('diag-hyp')
+    const field = createDropTreeGrid('item-beta')
     const textarea = inputField(field, 'gxyb')
     textarea.dispatchEvent(new CompositionEvent('compositionstart'))
     textarea.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'Priority' }))
-    field.roots = roots.map(root => ({ ...root, children: root.children?.map(group => ({ ...group, children: group.children?.map(node => ({ ...node, row: { ...node.row, name: node.key === 'diag-hyp' ? '新PriorityBeta' : node.row.name } })) })) }))
+    field.roots = roots.map(root => ({ ...root, children: root.children?.map(group => ({ ...group, children: group.children?.map(node => ({ ...node, row: { ...node.row, name: node.key === 'item-beta' ? '新PriorityBeta' : node.row.name } })) })) }))
     expect(document.getElementById('__ds_ui_input__')).toBe(textarea)
     expect(InputComposer.instance.composing).toBe(true)
     expect(textarea.value).toBe('gxyb')
@@ -901,18 +901,18 @@ describe('DropTreeGridEdit field search', () => {
 
   it('cancels IME on setValue and ignores old native events while preserving the owner focus', () => {
     setPopupTestContext()
-    const field = createDropTreeGrid('diag-cold')
+    const field = createDropTreeGrid('item-alpha')
     const old = inputField(field, 'gxyb')
     old.dispatchEvent(new CompositionEvent('compositionstart'))
     old.dispatchEvent(new CompositionEvent('compositionupdate', { data: '旧' }))
-    field.setValue('diag-hyp')
+    field.setValue('item-beta')
     const current = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
     expect(current).not.toBe(old)
     expect(current.value).toBe('PriorityBeta')
     old.value = '旧'
     old.dispatchEvent(new CompositionEvent('compositionend', { data: '旧' }))
     old.dispatchEvent(new Event('input'))
-    expect(field.debugState()).toMatchObject({ value: 'diag-hyp', popupVisible: false, queryText: '' })
+    expect(field.debugState()).toMatchObject({ value: 'item-beta', popupVisible: false, queryText: '' })
     expect(current.value).toBe('PriorityBeta')
     expect(FocusManager.instance.current).toBe(field)
     field.dispose()
@@ -923,7 +923,7 @@ describe('DropTreeGridEdit field search', () => {
     const field = createDropTreeGrid()
     const base = defaultDropTreeGridEditQueryProcessor<DirectoryRow>(node => [node.key, node.row.name, node.row.py ?? ''])
     const query = vi.fn(context => {
-      if (action === 'set-value') field.setValue('diag-cold')
+      if (action === 'set-value') field.setValue('item-alpha')
       if (action === 'pure' || action === 'roundtrip') {
         field.searchable = false
         if (action === 'roundtrip') field.searchable = true
@@ -937,7 +937,7 @@ describe('DropTreeGridEdit field search', () => {
     inputField(field, 'gxyb')
     expect(query).toHaveBeenCalledOnce()
     expect(field.debugState().popupVisible).toBe(false)
-    if (action === 'set-value') expect(field.debugState()).toMatchObject({ value: 'diag-cold', displayText: 'DeviceAlpha', showQueryInField: false })
+    if (action === 'set-value') expect(field.debugState()).toMatchObject({ value: 'item-alpha', displayText: 'DeviceAlpha', showQueryInField: false })
     if (action === 'pure') expect(InputComposer.instance.hasSession).toBe(false)
     field.dispose()
   })
@@ -953,7 +953,7 @@ describe('DropTreeGridEdit field search', () => {
     }
     if (throws) expect(() => fieldKey(field, 'Enter')).toThrow('selection failed')
     else fieldKey(field, 'Enter')
-    expect(field.debugState()).toMatchObject({ value: 'diag-hyp', popupVisible: true })
+    expect(field.debugState()).toMatchObject({ value: 'item-beta', popupVisible: true })
     field.dispose()
   })
 
@@ -964,7 +964,7 @@ describe('DropTreeGridEdit field search', () => {
     const activate = gridPopup(field)._grid.onActivate
     fieldKey(field, 'Escape')
     inputField(field, 'shxdgr')
-    activate({ key: 'diag-hyp', row: { name: 'PriorityBeta', code: 'CODE10', category: 'Catalog' } })
+    activate({ key: 'item-beta', row: { name: 'PriorityBeta', code: 'CODE10', category: 'Catalog' } })
     expect(field.debugState()).toMatchObject({ value: '', queryText: 'shxdgr', popupVisible: true })
     field.dispose()
   })
@@ -1007,11 +1007,11 @@ describe('DropTreeGridEdit field search', () => {
     const position = { x: arrow.x + arrow.w / 2, y: arrow.y + arrow.h / 2 }
     PopupManager.instance.handlePointerDown({ pointerId: 3, type: 'down', position })
     PopupManager.instance.handlePointerUp({ pointerId: 3, type: 'up', position })
-    expect(grid.expandedKeys).not.toContain('diag-root')
+    expect(grid.expandedKeys).not.toContain('catalog-root')
     expect(FocusManager.instance.current).toBe(field)
     expect(grid.isFocused).toBe(false)
     fieldKey(field, 'ArrowRight')
-    expect(grid.expandedKeys).toContain('diag-root')
+    expect(grid.expandedKeys).toContain('catalog-root')
     const grip = popup.debugState().resizeGripRect
     const down = { pointerId: 8, type: 'down' as const, position: { x: grip.x + grip.w / 2, y: grip.y + grip.h / 2 } }
     popup.onPointerDown(down, PopupManager.instance.context)

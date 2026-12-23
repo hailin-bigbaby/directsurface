@@ -31,6 +31,7 @@ import {
   derivePopupStyle,
   deriveTextInputStyle,
   resolveBgColor,
+  resolveContrastText,
   type DatePickerStyleTokens,
   type PopupStyleTokens,
   type TextInputStyleTokens,
@@ -812,23 +813,27 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     ]
     const btnW = (pw - s.padding * 2) / footerBtns.length
     const btnMidY = footerY + layout.footerH / 2
+    const btnRadius = layout.popupStyle.borderRadius > 0 ? Math.min(layout.popupStyle.borderRadius, 4) : 0
     for (let i = 0; i < footerBtns.length; i++) {
       const b = footerBtns[i]!
       const bx = px + s.padding + i * btnW
       const isHov = this._hoveredFooter === b.key
+      const hovBg = resolveBgColor(s.footerButtonBg, 'hovered')
       if (isHov) {
         dl.fillRect(
-          bx + 2,
-          footerY + s.padding / 2,
-          btnW - 4,
-          layout.footerH - s.padding,
-          resolveBgColor(s.footerButtonBg, 'hovered'),
-          layout.popupStyle.borderRadius,
+          bx + 3,
+          footerY + Math.max(3, Math.round(s.padding * 0.6)),
+          Math.max(0, btnW - 6),
+          Math.max(0, layout.footerH - Math.max(6, Math.round(s.padding * 1.2))),
+          hovBg,
+          btnRadius,
         )
       }
-      const color = b.key === 'ok' ? s.accentText : b.key === 'cancel' ? s.textDisabled : s.text
-      dl.fillText(b.label, bx + btnW / 2, btnMidY, color, s.fontSize, s.fontFamily, 'center', 'middle')
-      if (i < footerBtns.length - 1) dl.line(bx + btnW, footerY + 4, bx + btnW, footerY + layout.footerH - 4, s.separator, 1)
+      const btnBg = isHov ? hovBg : layout.popupStyle.bgColor
+      const color = b.key === 'ok'
+        ? resolveContrastText(context.theme, btnBg, s.accentText, layout.popupStyle.bgColor)
+        : b.key === 'cancel' ? s.textDisabled : s.text
+      dl.fillText(b.label, bx + btnW / 2, btnMidY, color, s.fontSize, s.fontFamily, 'center', 'middle', b.key === 'ok' ? 600 : 400)
     }
   }
 
@@ -1129,14 +1134,14 @@ export class RenderDatePicker extends RenderBox implements
   }
 
   requestFocus(): void {
-    if (this.disabled || this.readonly || typeof window === 'undefined') return
+    if (this.disabled || this.readonly || !FocusManager.available) return
     FocusManager.instance.setFocus(this)
   }
 
   blur(): void {
     this._popup.close()
     this.cancelEdit()
-    if (typeof window === 'undefined') {
+    if (!FocusManager.available) {
       this.focusOut()
       return
     }

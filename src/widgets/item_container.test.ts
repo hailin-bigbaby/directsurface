@@ -135,7 +135,7 @@ describe('RenderItemContainer', () => {
     expect(painted.fillStyles).toContain(colorToCSS(style.background.selectedBg!))
     expect(painted.strokeStyles).toContain(colorToCSS({
       ...style.focusColor,
-      a: Math.min(0.84, Math.max(0.4, style.focusColor.a * 0.76)),
+      a: Math.min(1, Math.max(0.75, style.focusColor.a)),
     }))
   })
 
@@ -193,7 +193,7 @@ describe('RenderItemContainer', () => {
 
     container.paint(painted.context, { x: 0, y: 0 })
 
-    expect(painted.fillStyles).toContain(colorToCSS(transparent))
+    expect(painted.fillStyles).toEqual([])
     expect(painted.strokeRect).not.toHaveBeenCalled()
   })
 

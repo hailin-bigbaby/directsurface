@@ -358,7 +358,7 @@ describe('RenderEntryGrid', () => {
       child: new FixedBox(200, 22),
     })
     const fourth = new RenderFormField({
-      label: '主诉',
+      label: '摘要',
       child: new FixedBox(200, 22),
     })
     grid.addChild(first)
@@ -394,7 +394,7 @@ describe('RenderEntryGrid', () => {
       child: new FixedBox(200, 22),
     })
     const fourth = new RenderFormField({
-      label: '主诉',
+      label: '摘要',
       child: new FixedBox(200, 22),
     })
     grid.addChild(first)
@@ -447,7 +447,7 @@ describe('RenderEntryGrid', () => {
       child: new FixedBox(120, 22),
     })
     const fourth = new RenderFormField({
-      label: '主诉',
+      label: '摘要',
       child: new FixedBox(120, 22),
     })
     grid.addChild(first)
@@ -525,7 +525,7 @@ describe('RenderEntryGrid', () => {
       child: thirdEditor,
     })
     const fourth = new RenderFormField({
-      label: '分诊等级',
+      label: '服务等级',
       child: fourthEditor,
     })
     const fifth = new RenderFormField({

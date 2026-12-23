@@ -125,7 +125,7 @@ export class RenderSlider extends FocusableControl implements
 
     const trackH = s.trackHeight
     const trackY = y + h / 2 - trackH / 2
-    const grabR = h / 2 - 2
+    const grabR = Math.min(s.grabRadius, Math.max(4, h / 2 - 2))
 
     let trackX = x
     let trackW = w

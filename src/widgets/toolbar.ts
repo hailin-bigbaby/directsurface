@@ -1,4 +1,5 @@
 import { TextMeasurer } from '../core/text_measurer'
+import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import type { BoxConstraints, LayoutContext, Offset, Rect } from '../core/render_object'
 import { RenderObject, constrainSize } from '../core/render_object'
 import { PopupManager, popupViewportRect, type Popup, type PopupContext } from '../core/popup_manager'
@@ -239,6 +240,10 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     return item ? { ...item.rect } : null
   }
 
+  [GET_POPUP_ANCHOR_RECT](): Rect {
+    return { ...this.globalOffset, ...this.size }
+  }
+
   closeMenu(): void { this._dismissMenu() }
   naturalWidth(context: LayoutContext): number {
     const style = deriveToolbarStyle(context.theme)
@@ -309,10 +314,16 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   performPaint(context: PaintContext, offset: Offset): void {
     const style = deriveToolbarStyle(context.theme)
     const dl = new DrawList(context)
-    dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, style.backgroundColor, style.borderRadius)
-    if (style.borderWidth > 0) {
-      dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, style.borderColor, style.borderWidth, style.borderRadius)
-    }
+    dl.fillAndStrokeRect(
+      offset.x,
+      offset.y,
+      this.size.width,
+      this.size.height,
+      style.backgroundColor,
+      style.borderWidth > 0 ? style.borderColor : undefined,
+      style.borderWidth,
+      style.borderRadius,
+    )
 
     for (const layout of this._resolvedLayout.itemLayouts) {
       const x = offset.x + layout.rect.x
@@ -756,22 +767,24 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     const pressed = !disabled && (typeof state === 'string' ? state === 'pressed' : state.pressed === true)
     const selected = !disabled && (typeof state === 'string' ? state === 'selected' : state.selected === true)
     const hovered = !disabled && (typeof state === 'string' ? state === 'hovered' : state.hovered === true)
-    if (bg.a > 0) {
-      const highlightMix = pressed ? 0.04 : selected ? 0.1 : 0.14
-      const bgTop = {
-        r: Math.round(bg.r + (255 - bg.r) * highlightMix),
-        g: Math.round(bg.g + (255 - bg.g) * highlightMix),
-        b: Math.round(bg.b + (255 - bg.b) * highlightMix),
-        a: bg.a,
-      }
-      dl.fillRectGradient(x, y, layout.rect.width, layout.rect.height, bgTop, bg, style.itemRadius)
-    }
-    if (pressed) {
-      dl.strokeRect(x, y, layout.rect.width, layout.rect.height, style.pressedBorder, 1, style.itemRadius)
-    } else if (selected) {
-      dl.strokeRect(x, y, layout.rect.width, layout.rect.height, style.selectedBorder, 1, style.itemRadius)
-    } else if (hovered) {
-      dl.strokeRect(x, y, layout.rect.width, layout.rect.height, style.hoveredBorder, 1, style.itemRadius)
+    const borderColor = pressed
+      ? style.pressedBorder
+      : selected
+        ? style.selectedBorder
+        : hovered
+          ? style.hoveredBorder
+          : undefined
+    if (bg.a > 0 || borderColor) {
+      dl.fillAndStrokeRect(
+        x,
+        y,
+        layout.rect.width,
+        layout.rect.height,
+        bg,
+        borderColor,
+        borderColor ? 1 : 0,
+        style.itemRadius,
+      )
     }
     if (layout.item?.kind === 'toggle' && layout.item.checked === 'mixed') {
       dl.line(x + style.itemPaddingX, y + layout.rect.height - 3, x + layout.rect.width - style.itemPaddingX, y + layout.rect.height - 3, resolveTextColor(style.itemText, state), 2)

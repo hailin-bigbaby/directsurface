@@ -904,9 +904,10 @@ function adjustSelectionForLinePrefixEdit(
   endLine: number,
   columnDelta: number | ((line: number) => number),
 ): PlainTextEditorSelectionState {
+  const preserveLineStart = !positionEquals(selection.anchor, selection.cursor)
   return {
-    anchor: adjustPositionForLinePrefixEdit(selection.anchor, startLine, endLine, columnDelta),
-    cursor: adjustPositionForLinePrefixEdit(selection.cursor, startLine, endLine, columnDelta),
+    anchor: adjustPositionForLinePrefixEdit(selection.anchor, startLine, endLine, columnDelta, preserveLineStart),
+    cursor: adjustPositionForLinePrefixEdit(selection.cursor, startLine, endLine, columnDelta, preserveLineStart),
   }
 }
 
@@ -915,8 +916,9 @@ function adjustPositionForLinePrefixEdit(
   startLine: number,
   endLine: number,
   columnDelta: number | ((line: number) => number),
+  preserveLineStart: boolean,
 ): TextPosition {
-  if (position.line < startLine || position.line > endLine || position.column === 0) return { ...position }
+  if (position.line < startLine || position.line > endLine || (preserveLineStart && position.column === 0)) return { ...position }
   const delta = typeof columnDelta === 'function' ? columnDelta(position.line) : columnDelta
   return {
     line: position.line,

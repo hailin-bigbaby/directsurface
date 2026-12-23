@@ -26,7 +26,7 @@ describe('BrowserFilePickerBridge', () => {
       capture: 'environment',
     })
     const input = document.querySelector('input[type="file"]') as HTMLInputElement
-    const file = new File(['{}'], 'patient.json', { type: 'application/json' })
+    const file = new File(['{}'], 'project.json', { type: 'application/json' })
 
     expect(input.accept).toBe('.json,application/json')
     expect(input.multiple).toBe(true)

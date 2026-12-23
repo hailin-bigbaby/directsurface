@@ -80,32 +80,19 @@ export function paintChip(
   }
   const bgSet = options.selected ? style.selectedBg : style.defaultBg
   const bg = resolveBgColor(bgSet, state)
-  const bgTop = {
-    r: Math.round(bg.r + (255 - bg.r) * (pressed ? 0.04 : options.selected ? 0.1 : 0.12)),
-    g: Math.round(bg.g + (255 - bg.g) * (pressed ? 0.04 : options.selected ? 0.1 : 0.12)),
-    b: Math.round(bg.b + (255 - bg.b) * (pressed ? 0.04 : options.selected ? 0.1 : 0.12)),
-    a: bg.a,
-  }
   const border = resolveBgColor(style.borderColor, state)
   const textColor = resolveTextColor(style.textColor, state)
+  const radius = Math.min(style.radius, options.rect.height / 2)
 
-  dl.fillRectGradient(
+  dl.fillAndStrokeRect(
     options.rect.x,
     options.rect.y,
     options.rect.width,
     options.rect.height,
-    bgTop,
     bg,
-    Math.min(style.radius, options.rect.height / 2),
-  )
-  dl.strokeRect(
-    options.rect.x,
-    options.rect.y,
-    options.rect.width,
-    options.rect.height,
     border,
     options.removePressed ? 1.5 : style.borderWidth,
-    Math.min(style.radius, options.rect.height / 2),
+    radius,
   )
 
   const textX = options.centerLabel

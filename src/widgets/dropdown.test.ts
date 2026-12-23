@@ -559,8 +559,8 @@ describe('DropdownPopup lifecycle', () => {
 
     popup.open({
       options: [{
-        value: 'skin',
-        label: '皮肤粘膜未见异常，无肝掌，全身浅表淋巴结无肿大。未见皮下出血点，未见皮疹',
+        value: 'inventory',
+        label: '仓库盘点已经完成，所有物品的库存数量均与账面一致。未发现破损或缺失的包装',
       }],
       selectedValue: '',
       anchor: staticAnchor(300, 20, 80, 24),

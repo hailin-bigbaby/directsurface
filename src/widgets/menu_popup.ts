@@ -372,7 +372,8 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
     for (const entry of this._items) {
       if (isContextMenuSeparator(entry)) {
         const sepY = curY + layout.separatorHeight / 2
-        dl.line(x + s.padding, sepY, x + w - s.padding, sepY, s.separator, 1)
+        const sepInset = Math.max(8, s.padding + 2)
+        dl.line(x + sepInset, sepY, x + w - sepInset, sepY, s.separator, 1)
         curY += layout.separatorHeight
         continue
       }
@@ -383,7 +384,14 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
       const state = isDisabled ? 'disabled' : isHovered ? 'hovered' : 'normal'
 
       if (state !== 'normal') {
-        dl.fillRect(x + 2, curY, w - 4, layout.itemHeight, resolveBgColor(s.itemBg, state), s.rowRadius)
+        const rowInsetX = 4
+        const rowInsetY = 1
+        const rowW = Math.max(0, w - rowInsetX * 2)
+        const rowH = Math.max(0, layout.itemHeight - rowInsetY * 2)
+        const rowR = s.rowRadius > 0 ? Math.min(s.rowRadius, 4) : 0
+        if (rowW > 0 && rowH > 0) {
+          dl.fillRect(x + rowInsetX, curY + rowInsetY, rowW, rowH, resolveBgColor(s.itemBg, state), rowR)
+        }
       }
 
       const metrics = menuRowMetrics(entry, s)

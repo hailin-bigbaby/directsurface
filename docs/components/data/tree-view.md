@@ -100,6 +100,10 @@ const docTree = new RenderTreeView<DocEntry>({
 | `horizontalAlignment` / `verticalAlignment` | `BoxAlignment` | `undefined` | 组件在父布局槽位中的对齐方式。 |
 | `disabled` | `boolean` | `false` | 整体禁用。禁用后不进入焦点顺序，不响应鼠标、键盘、滚轮和复制。 |
 | `appearance` | `SurfaceAppearance` | `'flush'` | 表面边界。`flush` 适合导航 pane、popup 和已有边界的容器；独立树面板显式设为 `framed`。 |
+| `lineStyle` | `'branch' \| 'guide' \| 'none'` | `'branch'` | 使用分支线、垂直引导线或隐藏连接线。 |
+| `transparentBackground` | `boolean` | `false` | 省略树面板底色，显示父容器背景。 |
+| `roundedRows` | `boolean` | `false` | 选中和悬停行使用内缩圆角。 |
+| `selectOnContextMenu` | `boolean` | `true` | 设为 false 后，在其他节点打开菜单时保留原选中项。 |
 | `onSelect` | `(node) => void` | `undefined` | 节点被单选选中后触发。 |
 | `onExpand` | `(node, expanded) => void` | `undefined` | 节点展开或折叠后触发。 |
 | `onActivate` | `(node) => void` | `undefined` | 节点被激活后触发。 |

@@ -149,18 +149,14 @@ export class RenderCheckbox extends FocusableControl implements
       ? resolveBgColor(s.checkedBoxBg, 'disabled')
       : interpolateBgColor(s.checkedBoxBg, 'normal', 'hovered', this._hoverAnim.value)
     const bg = blendColor(uncheckedBg, checkedBg, this._checkAnim.value)
-    dl.fillRect(x, y, boxSize, boxSize, bg, s.borderRadius)
-    dl.strokeRect(
-      x,
-      y,
-      boxSize,
-      boxSize,
-      this.isDisabled
-        ? resolveBgColor(s.boxBorder, 'disabled')
-        : interpolateBgColor(s.boxBorder, 'normal', 'hovered', this._hoverAnim.value),
-      1,
-      s.borderRadius,
-    )
+    const rawBorder = this.isDisabled
+      ? resolveBgColor(s.boxBorder, 'disabled')
+      : interpolateBgColor(s.boxBorder, 'normal', 'hovered', this._hoverAnim.value)
+    const borderAlpha = context.theme.contrastMode === 'high'
+      ? rawBorder.a
+      : rawBorder.a * Math.max(0, 1 - this._checkAnim.value)
+    const borderColor = borderAlpha > 0.01 ? { ...rawBorder, a: borderAlpha } : undefined
+    dl.fillAndStrokeRect(x, y, boxSize, boxSize, bg, borderColor, 1, s.borderRadius)
     if (this.isFocused && !this.isDisabled) {
       paintFocusRing(dl, context.theme.focusBorder, x, y, boxSize, boxSize, s.borderRadius)
     }

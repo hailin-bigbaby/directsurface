@@ -266,7 +266,7 @@ describe('chart widgets', () => {
     const point = { x: date, y: 21 }
     const chart = new RenderLineChart({
       series: [{
-        name: '门诊量',
+        name: '订单量',
         data: [
           point,
           { x: '无效', y: Number.NaN },
@@ -587,8 +587,8 @@ describe('chart widgets', () => {
   it('paints chart legend swatches with square corners', () => {
     const lineChart = new RenderLineChart({
       series: [
-        { name: '初诊', data: [{ x: 0, y: 12 }, { x: 1, y: 18 }] },
-        { name: '复诊', data: [{ x: 0, y: 9 }, { x: 1, y: 14 }] },
+        { name: '新增', data: [{ x: 0, y: 12 }, { x: 1, y: 18 }] },
+        { name: '复购', data: [{ x: 0, y: 9 }, { x: 1, y: 14 }] },
       ],
     })
     lineChart.layout({ minWidth: 0, maxWidth: 320, minHeight: 0, maxHeight: 220 })
@@ -1089,7 +1089,7 @@ describe('chart widgets', () => {
   it('lays out grouped bars and supports orientation changes', () => {
     const onBarClick = vi.fn()
     const chart = new RenderBarChart({
-      categories: ['内科', '外科'],
+      categories: ['研发', '销售'],
       series: [
         { name: '今日', data: [24, 30] },
         { name: '昨日', data: [20, 28] },
@@ -1105,7 +1105,7 @@ describe('chart widgets', () => {
     chart.onPointerDown(pointer('down', bar.x + bar.width / 2, bar.y + bar.height / 2))
 
     expect(onBarClick).toHaveBeenCalledWith(expect.objectContaining({
-      category: '外科',
+      category: '销售',
       seriesName: '今日',
       value: 30,
     }))
@@ -1118,7 +1118,7 @@ describe('chart widgets', () => {
 
   it('normalizes non-finite bar values to zero', () => {
     const chart = new RenderBarChart({
-      categories: ['内科', '外科', '急诊'],
+      categories: ['研发', '销售', '加急'],
       series: [{ name: '今日', data: [24, Number.NaN, Number.POSITIVE_INFINITY] }],
     })
 
@@ -1129,7 +1129,7 @@ describe('chart widgets', () => {
 
   it('lays out stacked bars and includes category totals in tooltips', () => {
     const chart = new RenderBarChart({
-      categories: ['门诊'],
+      categories: ['订单'],
       series: [
         { name: '线上', data: [32] },
         { name: '窗口', data: [18] },
@@ -1158,7 +1158,7 @@ describe('chart widgets', () => {
 
   it('lays out horizontal stacked bars in one category lane', () => {
     const chart = new RenderBarChart({
-      categories: ['门诊'],
+      categories: ['订单'],
       series: [
         { name: '线上', data: [20] },
         { name: '窗口', data: [30] },
@@ -1180,7 +1180,7 @@ describe('chart widgets', () => {
 
   it('recomputes stacked bars after legend visibility changes', () => {
     const chart = new RenderBarChart({
-      categories: ['门诊'],
+      categories: ['订单'],
       series: [
         { name: '线上', data: [32] },
         { name: '窗口', data: [18] },
@@ -1205,7 +1205,7 @@ describe('chart widgets', () => {
 
   it('stacks positive and negative bar values from separate baselines', () => {
     const chart = new RenderBarChart({
-      categories: ['门诊'],
+      categories: ['订单'],
       series: [
         { name: '完成', data: [30] },
         { name: '回退', data: [-12] },
@@ -1234,7 +1234,7 @@ describe('chart widgets', () => {
   it('treats a bar chart with all series hidden as empty and suppresses data hover', () => {
     const onBarClick = vi.fn()
     const chart = new RenderBarChart({
-      categories: ['门诊'],
+      categories: ['订单'],
       series: [{ name: '完成', data: [32] }],
       visibleSeries: [],
       emptyMessage: '暂无可见柱图',
@@ -1257,7 +1257,7 @@ describe('chart widgets', () => {
 
   it('normalizes percent stacked bars to a 0-100 value domain', () => {
     const chart = new RenderBarChart({
-      categories: ['门诊'],
+      categories: ['订单'],
       series: [
         { name: '线上', data: [30] },
         { name: '窗口', data: [70] },
@@ -1281,11 +1281,11 @@ describe('chart widgets', () => {
 
   it('caps vertical stacked bar thickness and centers bars in category lanes', () => {
     const chart = new RenderBarChart({
-      categories: ['初诊', '复诊', '住院', '体检'],
+      categories: ['新增', '复购', '交付', '质检'],
       series: [
         { name: '线上', data: [64, 48, 22, 78] },
         { name: '窗口', data: [24, 36, 43, 16] },
-        { name: '转诊', data: [12, 16, 35, 6] },
+        { name: '转单', data: [12, 16, 35, 6] },
       ],
       stackMode: 'percent',
       valueAxis: { min: 0, max: 100, tickCount: 4 },
@@ -1303,11 +1303,11 @@ describe('chart widgets', () => {
 
   it('paints stacked bar segments with square corners', () => {
     const chart = new RenderBarChart({
-      categories: ['初诊'],
+      categories: ['新增'],
       series: [
         { name: '线上', data: [64] },
         { name: '窗口', data: [24] },
-        { name: '转诊', data: [12] },
+        { name: '转单', data: [12] },
       ],
       stackMode: 'percent',
       showLegend: false,
@@ -1324,7 +1324,7 @@ describe('chart widgets', () => {
 
   it('formats bar-chart value and category axes across orientations', () => {
     const chart = new RenderBarChart({
-      categories: ['内科门诊', '外科门诊'],
+      categories: ['研发订单', '销售订单'],
       series: [{ name: '占用率', data: [82, 91] }],
       orientation: 'horizontal',
       valueAxis: { min: 0, max: 100, tickCount: 4, unit: '%' },
@@ -1336,7 +1336,7 @@ describe('chart widgets', () => {
     let state = chart.debugState()
     expect(state.valueDomain).toEqual({ min: 0, max: 100 })
     expect(state.valueTicks.map(tick => tick.label)).toContain('100%')
-    expect(state.categoryLabels.some(label => label.label === '内科…')).toBe(true)
+    expect(state.categoryLabels.some(label => label.label === '研发…')).toBe(true)
 
     const bar = state.bars[0]!
     chart.onPointerMove(pointer('move', bar.x + bar.width / 2, bar.y + bar.height / 2))
@@ -1356,7 +1356,7 @@ describe('chart widgets', () => {
 
   it('limits bar-chart category labels to the requested tick count', () => {
     const chart = new RenderBarChart({
-      categories: ['一病区', '二病区', '三病区', '四病区', '五病区'],
+      categories: ['一仓库', '二仓库', '三仓库', '四仓库', '五仓库'],
       series: [{ name: '今日', data: [12, 18, 21, 15, 19] }],
       categoryAxis: { tickCount: 2 },
     })
@@ -1368,7 +1368,7 @@ describe('chart widgets', () => {
 
   it('shows bar-chart error state and suppresses data hover', () => {
     const chart = new RenderBarChart({
-      categories: ['内科'],
+      categories: ['研发'],
       series: [{ name: '今日', data: [24] }],
       dataState: 'error',
       errorMessage: '柱图加载失败',
@@ -1388,7 +1388,7 @@ describe('chart widgets', () => {
 
   it('lays out bar-chart value annotations across vertical and horizontal orientations', () => {
     const chart = new RenderBarChart({
-      categories: ['内科', '外科'],
+      categories: ['研发', '销售'],
       series: [{ name: '今日', data: [24, 30] }],
       annotations: [
         { type: 'line', axis: 'value', value: 80, label: '目标' },
@@ -1424,7 +1424,7 @@ describe('chart widgets', () => {
   it('shows category aggregate tooltips on vertical bar chart whitespace without clicking a bar', () => {
     const onBarClick = vi.fn()
     const chart = new RenderBarChart({
-      categories: ['内科', '外科'],
+      categories: ['研发', '销售'],
       series: [
         { name: '今日', data: [24, 30] },
         { name: '昨日', data: [20, 28] },
@@ -1443,7 +1443,7 @@ describe('chart widgets', () => {
     const state = chart.debugState()
     expect(state.hover).toBeNull()
     expect(state.hoverCategoryIndex).toBe(1)
-    expect(state.tooltip?.title).toBe('外科')
+    expect(state.tooltip?.title).toBe('销售')
     expect(state.tooltip?.items.map(item => item.label)).toEqual(['今日', '昨日'])
     expect(onBarClick).not.toHaveBeenCalled()
   })
@@ -1451,7 +1451,7 @@ describe('chart widgets', () => {
   it('toggles bar-chart series from the legend and lays out grouped bars from visible series', () => {
     const onSeriesVisibilityChange = vi.fn()
     const chart = new RenderBarChart({
-      categories: ['内科', '外科'],
+      categories: ['研发', '销售'],
       series: [
         { name: '今日', data: [24, 30] },
         { name: '昨日', data: [20, 28] },
@@ -1488,7 +1488,7 @@ describe('chart widgets', () => {
 
   it('shows category aggregate tooltips on horizontal bar charts', () => {
     const chart = new RenderBarChart({
-      categories: ['内科', '外科'],
+      categories: ['研发', '销售'],
       series: [
         { name: '今日', data: [24, 30] },
         { name: '昨日', data: [20, 28] },
@@ -1502,13 +1502,13 @@ describe('chart widgets', () => {
     chart.onPointerMove(pointer('move', plot.x + plot.width / 2, plot.y + groupHeight + 2))
 
     expect(chart.debugState().hoverCategoryIndex).toBe(1)
-    expect(chart.debugState().tooltip?.title).toBe('外科')
+    expect(chart.debugState().tooltip?.title).toBe('销售')
     expect(chart.debugState().tooltip?.items).toHaveLength(2)
   })
 
   it('truncates tall aggregate chart tooltips to the chart bounds', () => {
     const chart = new RenderBarChart({
-      categories: ['检验'],
+      categories: ['质检'],
       series: Array.from({ length: 20 }, (_item, index) => ({
         name: `系列${index + 1}`,
         data: [index + 1],
@@ -1638,7 +1638,7 @@ describe('chart widgets', () => {
       segments: [
         { label: '线上', value: 52 },
         { label: '窗口', value: Number.NaN },
-        { label: '转诊', value: Number.POSITIVE_INFINITY },
+        { label: '转单', value: Number.POSITIVE_INFINITY },
         { label: '其他', value: -12 },
       ],
       height: 170,

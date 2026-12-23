@@ -235,6 +235,10 @@ class DropCheckTreePopup<T = any> extends PopupPanelShell {
       roots: this.filteredRoots,
       selectionMode: 'check',
       focusMode: this._ownerInput ? 'owner' : 'self',
+      appearance: 'flush',
+      transparentBackground: true,
+      lineStyle: 'guide',
+      roundedRows: true,
       defaultCheckedKeys: [...this._checkedKeys],
       defaultExpandedKeys: this._defaultExpandedKeys(),
       onCheck: payload => {
@@ -666,7 +670,7 @@ export class RenderDropCheckTreeEdit<T = any>
   }
 
   requestFocus(): void {
-    if (this.disabled || this.readonly || typeof window === 'undefined') return
+    if (this.disabled || this.readonly || !FocusManager.available) return
     FocusManager.instance.setFocus(this)
   }
 
@@ -674,7 +678,7 @@ export class RenderDropCheckTreeEdit<T = any>
     this._invalidateTextActivation()
     this._popup.close()
     this._resetQueryPresentation()
-    if (typeof window === 'undefined') {
+    if (!FocusManager.available) {
       this.focusOut()
       return
     }
@@ -763,33 +767,14 @@ export class RenderDropCheckTreeEdit<T = any>
       : readonlyVisual
         ? input.placeholderText
         : resolveTextColor(dropdown.arrowText, this._popup.visible || this._focused ? 'selected' : 'normal')
-    if (readonlyVisual) {
-      paintIconGlyph(context, {
-        name: 'lock',
-        x: arrowX - dropdown.fontSize / 2,
-        y: arrowY - dropdown.fontSize / 2,
-        size: dropdown.fontSize,
-        color: arrowColor,
-      })
-    } else {
-      const ctx = context.ctx
-      ctx.save()
-      ctx.fillStyle = `rgba(${arrowColor.r},${arrowColor.g},${arrowColor.b},${arrowColor.a})`
-      ctx.beginPath()
-      const ar = dropdown.fontSize * 0.3
-      if (this._popup.visible) {
-        ctx.moveTo(arrowX, arrowY - ar)
-        ctx.lineTo(arrowX - ar, arrowY + ar)
-        ctx.lineTo(arrowX + ar, arrowY + ar)
-      } else {
-        ctx.moveTo(arrowX, arrowY + ar)
-        ctx.lineTo(arrowX - ar, arrowY - ar)
-        ctx.lineTo(arrowX + ar, arrowY - ar)
-      }
-      ctx.closePath()
-      ctx.fill()
-      ctx.restore()
-    }
+    const iconSize = Math.max(12, Math.min(14, dropdown.fontSize))
+    paintIconGlyph(context, {
+      name: readonlyVisual ? 'lock' : this._popup.visible ? 'chevron-up' : 'chevron-down',
+      x: arrowX - iconSize / 2,
+      y: arrowY - iconSize / 2,
+      size: iconSize,
+      color: arrowColor,
+    })
   }
 
   onPointerDown(e: PointerEvent): void {

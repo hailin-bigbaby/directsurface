@@ -48,7 +48,7 @@ const reviewItems: ReviewSidebarItem[] = [
     type: 'comment',
     title: 'Reviewer A',
     meta: '10:24',
-    content: '建议补充过敏史。',
+    content: '建议补充验收标准。',
     anchorX: -18,
     anchorY: 96,
     colorRole: 'primary',

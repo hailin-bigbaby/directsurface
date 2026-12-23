@@ -6,7 +6,7 @@ import { paintSingleLineText } from '../rendering/text_painter'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
 import { TextMeasurer } from '../core/text_measurer'
-import { lerpColor } from '../theme/theme'
+import { lerpColor, resolveThemeMotion } from '../theme/theme'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject } from '../core/render_object'
@@ -16,9 +16,12 @@ import { isPrimaryPointerButton } from '../gestures/hit_test'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
 import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
 import {
+  compositeColor,
+  contrastRatio,
   deriveSwitchStyle,
   interpolateBgColor,
   resolveBgColor,
+  resolveContrastText,
   resolveTextColor,
 } from '../theme/component_styles'
 import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } from './focusable_control'
@@ -51,7 +54,7 @@ export class RenderSwitch extends FocusableControl implements
 
   private get _trackW(): number { return deriveSwitchStyle(this.currentTheme).trackWidth }
   private get _trackH(): number { return deriveSwitchStyle(this.currentTheme).trackHeight }
-  private get _thumbR(): number { return deriveSwitchStyle(this.currentTheme).trackHeight * 0.42 }
+  private get _thumbR(): number { return deriveSwitchStyle(this.currentTheme).thumbRadius }
 
   constructor(opts: {
     checked?: boolean
@@ -115,6 +118,9 @@ export class RenderSwitch extends FocusableControl implements
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    const motion = resolveThemeMotion(context.theme)
+    this._toggleAnim.duration = motion.normalDuration
+    this._hoverAnim.duration = motion.fastDuration
     const s = deriveSwitchStyle(context.theme)
     const dl = new DrawList(context)
     const { x, y } = offset
@@ -137,23 +143,20 @@ export class RenderSwitch extends FocusableControl implements
       : interpolateBgColor(s.onTrackBg, 'normal', 'hovered', hv)
     const trackColor = this.isDisabled ? offColor : lerpColor(offColor, onColor, tv)
 
-    dl.fillRect(trackX, trackY, trackW, trackH, trackColor, trackH / 2)
-    dl.strokeRect(
-      trackX,
-      trackY,
-      trackW,
-      trackH,
-      this.isDisabled
-        ? resolveBgColor(s.trackBorder, 'disabled')
-        : interpolateBgColor(s.trackBorder, 'normal', 'hovered', hv),
-      1,
-      trackH / 2,
-    )
+    const rawBorder = this.isDisabled
+      ? resolveBgColor(s.trackBorder, 'disabled')
+      : interpolateBgColor(s.trackBorder, 'normal', 'hovered', hv)
+    const borderAlpha = context.theme.contrastMode === 'high'
+      ? rawBorder.a
+      : rawBorder.a * Math.max(0, 1 - tv) * 0.45
+    const trackBorderColor = borderAlpha > 0.01 ? { ...rawBorder, a: borderAlpha } : undefined
+    dl.fillAndStrokeRect(trackX, trackY, trackW, trackH, trackColor, trackBorderColor, 1, trackH / 2)
     if (this.isFocused && !this.isDisabled) {
       paintFocusRing(dl, context.theme.focusBorder, x, y, w, h, trackH / 2)
     }
-    const thumbTravel = trackW - thumbR * 2 - 4
-    const thumbX = trackX + thumbR + 2 + thumbTravel * tv
+    const thumbInset = Math.max(2, (trackH - thumbR * 2) / 2)
+    const thumbTravel = Math.max(0, trackW - thumbR * 2 - thumbInset * 2)
+    const thumbX = trackX + thumbR + thumbInset + thumbTravel * tv
     const thumbY = trackY + trackH / 2
 
     const ctx = context.ctx
@@ -161,10 +164,28 @@ export class RenderSwitch extends FocusableControl implements
     prepareCircleShadow(ctx, thumbX, thumbY, thumbR, s.thumbShadowColor, 3, 1)
     ctx.beginPath()
     ctx.arc(thumbX, thumbY, thumbR, 0, Math.PI * 2)
-    const thumbColor = resolveBgColor(s.thumbBg, state)
+    const offThumbColor = resolveBgColor(s.thumbBg, state)
+    const onThumbColor = resolveBgColor(s.onThumbBg, state)
+    let thumbColor = this.isDisabled ? offThumbColor : lerpColor(offThumbColor, onThumbColor, tv)
+    const effectiveTrack = compositeColor(trackColor, context.theme.surfacePanel)
+    const highContrast = context.theme.contrastMode === 'high'
+    const minThumbContrast = highContrast ? 3 : tv > 0.05 ? 2 : 0
+    if (!this.isDisabled && minThumbContrast > 0 && contrastRatio(thumbColor, effectiveTrack, context.theme.surfacePanel) < minThumbContrast) {
+      thumbColor = resolveContrastText(context.theme, effectiveTrack, thumbColor, context.theme.surfacePanel)
+    }
     ctx.fillStyle = `rgba(${thumbColor.r},${thumbColor.g},${thumbColor.b},${thumbColor.a})`
     ctx.fill()
     ctx.restore()
+    if (highContrast) {
+      const dynamicBorder = contrastRatio(s.thumbBorder, effectiveTrack, context.theme.surfacePanel) >= 3
+        ? s.thumbBorder
+        : resolveContrastText(context.theme, effectiveTrack, context.theme.borderControl, context.theme.surfacePanel)
+      if (dynamicBorder.a > 0) {
+        dl.strokeCircle(thumbX, thumbY, Math.max(0.5, thumbR - 0.5), dynamicBorder, 1)
+      }
+    } else if (s.thumbBorder.a > 0) {
+      dl.strokeCircle(thumbX, thumbY, Math.max(0.5, thumbR - 0.5), s.thumbBorder, 1)
+    }
 
     if (this.label) {
       const labelX = trackX + trackW + s.itemSpacing

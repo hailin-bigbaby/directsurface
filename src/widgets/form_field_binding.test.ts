@@ -221,22 +221,22 @@ describe('FormBindingBag', () => {
   })
 
   it('flushes pending editor input before the submit snapshot', async () => {
-    const form = new FormSession({ dose: 1 })
+    const form = new FormSession({ quantity: 1 })
     const editor = new TestEditor(1)
     const bag = new FormBindingBag(form)
-    bag.bindField('dose', editor, { validateOn: [] })
+    bag.bindField('quantity', editor, { validateOn: [] })
     editor.pendingValue = 2.5
 
-    const submit = vi.fn((draft: Readonly<{ dose: number }>) => draft.dose)
+    const submit = vi.fn((draft: Readonly<{ quantity: number }>) => draft.quantity)
     const result = await form.runSubmit(submit)
 
     expect(result).toEqual({ status: 'submitted', value: 2.5 })
     expect(submit).toHaveBeenCalledWith(
-      { dose: 2.5 },
+      { quantity: 2.5 },
       expect.any(AbortSignal),
     )
     expect(editor.commitCalls).toBe(1)
-    expect(form.getValue('dose')).toBe(2.5)
+    expect(form.getValue('quantity')).toBe(2.5)
 
     bag.dispose()
     form.dispose()
@@ -272,14 +272,14 @@ describe('FormBindingBag', () => {
   })
 
   it('turns an uncommittable pending value into a field issue and focuses it', async () => {
-    const form = new FormSession({ dose: 1 })
+    const form = new FormSession({ quantity: 1 })
     const editor = new TestEditor(1)
     editor.commitResult = false
     editor.pendingValue = 2
     const bag = new FormBindingBag(form)
-    bag.bindField('dose', editor, {
+    bag.bindField('quantity', editor, {
       validateOn: [],
-      pendingCommitMessage: '剂量输入不完整',
+      pendingCommitMessage: '数量输入不完整',
     })
     const submit = vi.fn()
 
@@ -288,13 +288,13 @@ describe('FormBindingBag', () => {
     expect(result).toEqual({ status: 'invalid' })
     expect(submit).not.toHaveBeenCalled()
     expect(editor.isFocused).toBe(true)
-    expect(form.errors.firstError('dose')?.message).toBe('剂量输入不完整')
+    expect(form.errors.firstError('quantity')?.message).toBe('数量输入不完整')
 
-    form.resetField('dose')
+    form.resetField('quantity')
 
     expect(editor.cancelCalls).toBe(1)
     expect(editor.pendingValue).toBeUndefined()
-    expect(form.errors.firstError('dose')).toBeUndefined()
+    expect(form.errors.firstError('quantity')).toBeUndefined()
 
     bag.dispose()
     form.dispose()
@@ -302,20 +302,20 @@ describe('FormBindingBag', () => {
   })
 
   it('clears a pending issue when an external model value replaces the editor value', async () => {
-    const form = new FormSession({ dose: 1 })
+    const form = new FormSession({ quantity: 1 })
     const editor = new TestEditor(1)
     editor.commitResult = false
     editor.pendingValue = 2
     const bag = new FormBindingBag(form)
-    bag.bindField('dose', editor, { validateOn: [] })
+    bag.bindField('quantity', editor, { validateOn: [] })
 
-    await form.validateField('dose')
-    expect(form.errors.firstError('dose')?.code).toBe('pending-editor-value')
+    await form.validateField('quantity')
+    expect(form.errors.firstError('quantity')?.code).toBe('pending-editor-value')
 
-    form.setValue('dose', 3)
+    form.setValue('quantity', 3)
 
     expect(editor.getValue()).toBe(3)
-    expect(form.errors.firstError('dose')).toBeUndefined()
+    expect(form.errors.firstError('quantity')).toBeUndefined()
 
     bag.dispose()
     form.dispose()
@@ -323,24 +323,24 @@ describe('FormBindingBag', () => {
   })
 
   it('clears a pending issue even when cancelling the editor throws', async () => {
-    const form = new FormSession({ dose: 1 })
+    const form = new FormSession({ quantity: 1 })
     const editor = new TestEditor(1)
     editor.commitResult = false
     editor.pendingValue = 2
     const bag = new FormBindingBag(form)
-    bag.bindField('dose', editor, { validateOn: [] })
+    bag.bindField('quantity', editor, { validateOn: [] })
 
-    await form.validateField('dose')
-    expect(form.errors.firstError('dose')?.code).toBe('pending-editor-value')
+    await form.validateField('quantity')
+    expect(form.errors.firstError('quantity')?.code).toBe('pending-editor-value')
 
     const cancelError = new Error('cancel failed')
     editor.cancelEdit = vi.fn(() => {
       throw cancelError
     })
 
-    expect(() => form.resetField('dose')).toThrow(cancelError)
-    expect(form.errors.firstError('dose')).toBeUndefined()
-    expect(form.getValue('dose')).toBe(1)
+    expect(() => form.resetField('quantity')).toThrow(cancelError)
+    expect(form.errors.firstError('quantity')).toBeUndefined()
+    expect(form.getValue('quantity')).toBe(1)
 
     bag.dispose()
     form.dispose()
@@ -377,42 +377,42 @@ describe('FormBindingBag', () => {
   })
 
   it('maps one editor event to a flat multi-field update', () => {
-    interface DrugRow {
+    interface ItemRow {
       code: string
       name: string
       price: number
     }
     interface Draft {
-      drugCode: string
-      drugName: string
+      itemCode: string
+      itemName: string
       price: number
     }
     const form = new FormSession<Draft>({
-      drugCode: '',
-      drugName: '',
+      itemCode: '',
+      itemName: '',
       price: 0,
     })
-    const editor = new TestEditor<string, DrugRow | null>('')
+    const editor = new TestEditor<string, ItemRow | null>('')
     const bag = new FormBindingBag(form)
-    bag.bindField('drugCode', editor, {
+    bag.bindField('itemCode', editor, {
       validateOn: [],
       mapChangeToValues: change => ({
-        drugCode: change.value,
-        drugName: change.detail?.name ?? '',
+        itemCode: change.value,
+        itemName: change.detail?.name ?? '',
         price: change.detail?.price ?? 0,
       }),
     })
-    const row: DrugRow = {
-      code: 'MED001',
-      name: '阿莫西林',
+    const row: ItemRow = {
+      code: 'SKU001',
+      name: '无线鼠标',
       price: 18.5,
     }
 
     editor.userChange(row.code, row)
 
     expect(form.snapshot()).toEqual({
-      drugCode: 'MED001',
-      drugName: '阿莫西林',
+      itemCode: 'SKU001',
+      itemName: '无线鼠标',
       price: 18.5,
     })
 

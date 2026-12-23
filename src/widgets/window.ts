@@ -1,6 +1,7 @@
 // Window: ImGui 风格可拖拽浮动窗口
 // 支持标题栏拖拽移动、边缘/角落拖拽 resize、鼠标 cursor 提示
 
+import { drawPopupResizeGrip } from '../rendering/popup_painter'
 import { pointInRect } from '../core/geometry'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
@@ -314,12 +315,14 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   setShowCloseButton(show: boolean): void {
     if (this._showCloseButton === show) return
     this._showCloseButton = show
+    this._hoveredCaption = undefined
     this.markNeedsPaint()
   }
 
   setShowMaximizeButton(show: boolean): void {
     if (this._showMaximizeButton === show) return
     this._showMaximizeButton = show
+    this._hoveredCaption = undefined
     this.markNeedsPaint()
   }
 
@@ -380,6 +383,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   setPresentation(presentation: RenderWindowPresentation): void {
     if (this._presentation === presentation) return
     this._presentation = presentation
+    this._hoveredCaption = undefined
     if (presentation !== 'floating') {
       this._dragging = false
       this._resizing = ''
@@ -778,19 +782,30 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     const closeRect = this._closeButtonRect(x, y, w)
     const maxRect = this._maxButtonRect(x, y, w)
     const controlColor = resolveTextColor(style.controlText, this._focused ? 'focused' : 'normal')
+    const hovered = this._hoveredCaption === 'close' ? closeRect :
+      this._hoveredCaption === 'maximize' ? maxRect : undefined
+    if (hovered) {
+      const bg = this._hoveredCaption === 'close' ? context.theme.accentDangerHover :
+        { ...titleText, a: 0.12 }
+      dl.fillRect(hovered.x + 2, hovered.y + 2, hovered.width - 4, hovered.height - 4, bg, 4)
+    }
+    const glyph = Math.round(this.TITLE_HEIGHT * 0.4)
     if (closeRect) {
       const cx = closeRect.x + closeRect.width / 2
       const cy = closeRect.y + closeRect.height / 2
-      const cr = closeRect.width * 0.35
-      dl.line(cx - cr, cy - cr, cx + cr, cy + cr, controlColor, 1.5)
-      dl.line(cx + cr, cy - cr, cx - cr, cy + cr, controlColor, 1.5)
+      const closeColor = hovered === closeRect ? context.theme.textOnDanger : controlColor
+      const cr = glyph / 2
+      dl.line(cx - cr, cy - cr, cx + cr, cy + cr, closeColor, 1.5)
+      dl.line(cx + cr, cy - cr, cx - cr, cy + cr, closeColor, 1.5)
     }
     if (maxRect) {
+      const left = maxRect.x + (maxRect.width - glyph) / 2
+      const top = maxRect.y + (maxRect.height - glyph) / 2
       if (this._maximized) {
-        dl.strokeRect(maxRect.x + 3, maxRect.y, maxRect.width - 3, maxRect.height - 3, controlColor, 1, 1)
-        dl.strokeRect(maxRect.x, maxRect.y + 3, maxRect.width - 3, maxRect.height - 3, controlColor, 1, 1)
+        dl.strokeRect(left + 2, top, glyph - 2, glyph - 2, controlColor, 1, 1)
+        dl.strokeRect(left, top + 2, glyph - 2, glyph - 2, controlColor, 1, 1)
       } else {
-        dl.strokeRect(maxRect.x, maxRect.y, maxRect.width, maxRect.height, controlColor, 1, 1)
+        dl.strokeRect(left, top, glyph, glyph, controlColor, 1, 1)
       }
     }
 
@@ -823,16 +838,9 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   }
 
   private _paintResizeGrip(dl: DrawList, x: number, y: number, w: number, h: number): void {
+    if (w < 16 || h < 16) return
     const gripColor = resolveTextColor(deriveWindowChromeStyle(this.currentTheme).gripText, this._resizing ? 'pressed' : this._focused ? 'hovered' : 'normal')
-    const s = 3
-    const gap = 4
-    const bx = x + w - EDGE_SIZE - 2
-    const by = y + h - EDGE_SIZE - 2
-    for (let i = 0; i < 3; i++) {
-      for (let j = 0; j < 3 - i; j++) {
-        dl.fillCircle(bx - i * gap, by - j * gap, s / 2, gripColor)
-      }
-    }
+    drawPopupResizeGrip(dl, x + w - 16, y + h - 16, 16, 16, gripColor)
   }
 
   private _paintHostDockedWindow(context: PaintContext, offset: Offset): void {
@@ -955,19 +963,13 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     return point.x >= this.windowX &&
            point.x <= this.windowX + this.windowWidth &&
            point.y >= this.windowY &&
-           point.y <= this.windowY + this.TITLE_HEIGHT
+           point.y < this.windowY + this.TITLE_HEIGHT
   }
 
   private _closeButtonRect(x = this.windowX, y = this.windowY, width = this.windowWidth): Rect | undefined {
     if (!this._hasStandardChrome() || !this._showCloseButton) return undefined
-    const btnSize = this.TITLE_HEIGHT * 0.6
-    const btnMargin = (this.TITLE_HEIGHT - btnSize) / 2
-    return {
-      x: x + width - btnSize - btnMargin,
-      y: y + btnMargin,
-      width: btnSize,
-      height: btnSize,
-    }
+    const size = this.TITLE_HEIGHT
+    return { x: x + width - size, y, width: size, height: size }
   }
 
   private _hostDockControlRects(
@@ -1018,18 +1020,9 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
 
   private _maxButtonRect(x = this.windowX, y = this.windowY, width = this.windowWidth): Rect | undefined {
     if (!this._hasStandardChrome() || !this._showMaximizeButton) return undefined
-    const btnSize = this.TITLE_HEIGHT * 0.6
-    const btnMargin = (this.TITLE_HEIGHT - btnSize) / 2
-    const closeRect = this._closeButtonRect(x, y, width)
-    const btnX = closeRect
-      ? closeRect.x - btnSize - btnMargin
-      : x + width - btnSize - btnMargin
-    return {
-      x: btnX,
-      y: y + btnMargin,
-      width: btnSize,
-      height: btnSize,
-    }
+    const size = this.TITLE_HEIGHT
+    const right = this._closeButtonRect(x, y, width)?.x ?? x + width
+    return { x: right - size, y, width: size, height: size }
   }
 
   private _pointInRect(point: Offset, rect?: Rect): boolean {
@@ -1122,21 +1115,6 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
       FocusManager.instance.setFocus(this)
       return
     }
-    // 关闭按钮优先
-    if (this._pointInRect(e.position, this._closeButtonRect())) {
-      FocusManager.instance.setFocus(this)
-      this.close('button')
-      return
-    }
-
-    // 最大化按钮
-    if (this._pointInRect(e.position, this._maxButtonRect())) {
-      FocusManager.instance.setFocus(this)
-      this._toggleMaximize()
-      return
-    }
-
-    // 最大化状态下禁止 resize；非最大化时边缘 resize 优先于内容命中。
     const edge = this._maximized || !this._canResize() ? '' : this._edgeAt(e.position)
     if (edge) {
       FocusManager.instance.setFocus(this)
@@ -1150,6 +1128,14 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
       this._resizeStartH = this.windowHeight
       this._resizeStartWinX = this.windowX
       this._resizeStartWinY = this.windowY
+      return
+    }
+
+    const caption = this._captionButtonAt(e.position)
+    if (caption) {
+      FocusManager.instance.setFocus(this)
+      if (caption === 'close') this.close('button')
+      else this._toggleMaximize()
       return
     }
 
@@ -1219,10 +1205,10 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
       return
     }
 
-    // hover 时更新 cursor
-    if (!this._maximized && this._canResize()) {
-      const edge = this._edgeAt(e.position)
-      this._setCursor(edge || (this._inTitleBar(e.position) ? '' : ''))
+    const edge = this._maximized || !this._canResize() ? '' : this._edgeAt(e.position)
+    this._setCaptionHover(edge ? undefined : this._captionButtonAt(e.position))
+    if (this._canResize()) {
+      this._setCursor(edge)
     } else if (this._hasHostDockChrome()) {
       this._setCursor(this._hostDockResizeEdgeAt(e.position) ? this._hostDockResizingCursor() : '')
     }
@@ -1241,7 +1227,27 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     if (wasHostDockResizing) this._hostDockHandlers?.onResizeEnd?.(this, e.position)
   }
 
+  private _hoveredCaption?: 'close' | 'maximize'
+
+  private _captionButtonAt(point: Offset): 'close' | 'maximize' | undefined {
+    if (!this._inTitleBar(point)) return
+    const contains = (rect?: Rect) => rect && point.x >= rect.x && point.x < rect.x + rect.width
+    if (contains(this._closeButtonRect())) return 'close'
+    if (contains(this._maxButtonRect())) return 'maximize'
+  }
+
+  private _setCaptionHover(button?: 'close' | 'maximize'): void {
+    if (this._hoveredCaption === button) return
+    this._hoveredCaption = button
+    this.markNeedsPaint()
+  }
+
+  onPointerLeave(): void {
+    this._setCaptionHover()
+  }
+
   onPointerCancel(e: PointerEvent): void {
+    this._setCaptionHover()
     const wasDragging = this._dragging
     const wasHostDockResizing = this._hostDockResizing !== ''
     this._dragging = false

@@ -12,6 +12,7 @@ import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import { TextMeasurer } from '../core/text_measurer'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
+import { lerpColor, resolveThemeMotion } from '../theme/theme'
 import {
   deriveRadioGroupStyle,
   resolveBgColor,
@@ -144,6 +145,8 @@ export class RenderRadioGroup extends FocusableControl implements
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    const motion = resolveThemeMotion(context.theme)
+    for (const anim of this._anims.values()) anim.duration = motion.normalDuration
     const s = deriveRadioGroupStyle(context.theme)
     const dl = new DrawList(context)
     const { x, y } = offset
@@ -173,12 +176,19 @@ export class RenderRadioGroup extends FocusableControl implements
       const itemW = r * 2 + s.padding + textW + s.itemSpacing * 3
 
       dl.fillCircle(cx, cy, r, resolveBgColor(s.controlBg, state))
-      dl.strokeCircle(cx, cy, r, resolveBgColor(s.controlBorder, state), isSelected ? 1.5 : 1)
+      const unselectedBorder = resolveBgColor(s.controlBorder, { ...state, selected: false })
+      const selectedBorder = resolveBgColor(s.controlBorder, { ...state, selected: true })
+      const ringBorder = animT <= 0
+        ? unselectedBorder
+        : animT >= 1
+          ? selectedBorder
+          : lerpColor(unselectedBorder, selectedBorder, animT)
+      dl.strokeCircle(cx, cy, r, ringBorder, 1 + 0.75 * animT)
       if (isFocusedOption) {
         paintFocusRing(dl, context.theme.focusBorder, curX, curY, itemW, itemH, itemH / 2)
       }
       if (animT > 0) {
-        const innerR = r * 0.5 * animT
+        const innerR = Math.max(2, r * 0.46 * animT)
         dl.fillCircle(cx, cy, innerR, resolveBgColor(s.dotBg, {
           disabled: isDisabled,
           selected: true,

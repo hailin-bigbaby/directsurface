@@ -186,8 +186,8 @@ const summaryGrid = new RenderEntryGrid({
 })
 
 summaryGrid.addChild(new RenderFormField({
-  label: '主诉',
-  child: new RenderTextBox({ value: '', placeholder: '请输入主诉' }),
+  label: '摘要',
+  child: new RenderTextBox({ value: '', placeholder: '请输入摘要' }),
 }), { columnSpan: 2 })
 
 summaryGrid.addChild(new RenderFormField({
