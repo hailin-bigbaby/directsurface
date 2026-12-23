@@ -19,6 +19,22 @@ A `RenderObject` receives constraints during layout, paints with the current the
 
 For ordinary page changes, replace or update the page inside the running window; the host does not need to be recreated. The [component showcase](../examples/basic-app/src/main.ts) shows a minimal startup and disposal pattern.
 
+## Resource ownership
+
+`DisposableBag.add(cleanup)` returns a function that runs the cleanup immediately when called. `DisposableBag.register(cleanup)` returns a function that only cancels the registration. Use it when transferring ownership. Both functions are idempotent. Disposing the bag runs the remaining cleanups in reverse order.
+
+Before asking whether to discard edits, capture the document and check it again after each asynchronous step. The optional serializer detects in-place changes. With immutable documents, identity and the readiness check may suffice.
+
+```ts
+import { captureDocumentGuard } from 'directsurface'
+
+async function confirmClose(current: () => { text: string }, ready: () => boolean,
+  confirm: () => Promise<boolean>, close: () => void) {
+  const guard = captureDocumentGuard(current, ready, JSON.stringify)
+  if (await confirm() && guard.stillValid()) close()
+}
+```
+
 ## Shared animation time
 
 Each `RuntimeHost` owns an `AnimationClock`. Frame requests are coalesced, pending state changes are committed, and active animations are sampled before layout and paint using the same frame timestamp. Moving progress indicators, loading buttons, and loading overlays calculate position from elapsed time rather than timer callback counts.
@@ -79,6 +95,10 @@ Runtime and popup transient painting replays retained visible participants when 
 RenderBox includes a margin for standard strokes and antialiasing in `paintBounds`, without enlarging layout or hit-test size. Custom effects extending farther must report their complete painted extent; moving content must invalidate both its old and new extents. After a painter throws, consumed damage and new damage remain available for the next explicit invalidation, while the Canvas state is restored. This does not change DrawList's primitive coordinate-snapping rules.
 
 
+## Drawing indicators
+
+Use `drawList.chevron(x, y, direction, color)` on a `DrawList` for sort indicators, expanders and steppers. Directions are `'up'`, `'down'` and `'right'`. The optional arguments are half-width, tip offset, back offset and line width. Drawing restores the previous Canvas state even if a stroke throws.
+
 ## Browser service lifecycle
 
 The browser input controller uses a session port with explicit session identity and revisions. Ended or stale sessions do not overwrite a newer session. The browser adapter preserves the original keyboard and clipboard events, including `DataTransfer`, cancellation and propagation; TextBox readonly behavior and editable defaults stay unchanged. This service abstraction does not add a desktop-native runtime to the browser package.
@@ -98,6 +118,18 @@ The visible performance panel repaints the union of its previous and current bou
 Import `applicationFiles` and the `ApplicationFilePort`, `SaveFileOptions`, and `SaveFileResult` types from `directsurface`. `applicationFiles()` returns the shared browser service for `pickFiles`, `readDataUrl`, and `saveBytes`.
 
 `saveBytes(bytes, { name, type, signal })` starts a browser download and returns `status: 'download-started'`; this is not confirmation that an operating-system save completed. An already-aborted signal rejects before creating a download. `readDataUrl(file)` reads the supplied File bytes as a data URI.
+
+For a single read, use `withPickedFile`. Dismissing the picker with no selection returns `undefined`. An aborted signal rejects. The helper closes picked files that support `close()` when the read finishes or fails. For a longer upload, call `pickFiles()` and keep ownership until the task completes.
+
+```ts
+import { applicationFiles, withPickedFile } from 'directsurface'
+
+const text = await withPickedFile(applicationFiles(), { accept: '.json' }, file => file.text())
+```
+
+## Scoped browser services
+
+Register services on an `AppContextRegistry` with `applicationFilesContextKey`, `filePickerContextKey`, `imageLoaderContextKey` or `textInputPortContextKey`. For example, after `context.set(applicationFilesContextKey, files)`, call `applicationFiles(widget)` to look up the service in the widget's context. Calling `applicationFiles()` without a widget always selects the shared browser service.
 
 ## Ancestor visibility and owned input sessions
 

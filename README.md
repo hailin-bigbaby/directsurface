@@ -4,7 +4,7 @@
 
 [Office procurement demo / 办公采购工作台](https://hailin-bigbaby.github.io/directsurface/procurement/) · [Example source and setup](examples/procurement-workbench/README.md)
 
-**Desktop-grade browser workspaces, drawn on Canvas.** DirectSurface (`ds-ui`) is an ESM TypeScript GUI framework for data-heavy applications with dockable windows, virtual data grids, charts, forms, overlays, and themes.
+**Desktop-grade browser workspaces, drawn on Canvas.** DirectSurface is an ESM TypeScript GUI framework for data-heavy applications with dockable windows, virtual data grids, charts, forms, overlays, and themes.
 
 [Live demo](https://hailin-bigbaby.github.io/directsurface/) · [Getting started](docs/getting-started.md) · [Document links](docs/document-navigation.md) · [Component guides](docs/components/README.md) · [中文说明](https://github.com/hailin-bigbaby/directsurface/blob/main/README.zh-CN.md)
 
@@ -21,6 +21,8 @@ This release does not provide accessibility support for assistive technologies; 
 ```sh
 npm install directsurface
 ```
+
+To pin this release, run `npm install directsurface@0.6.0`. This open-source browser package exposes a single entry, `directsurface`. Use the [component catalog](docs/components.md) to check which APIs are available. Examples for the full edition can require a separate SDK.
 
 DirectSurface is ESM-only. Add a full-size Canvas to your Vite + TypeScript app:
 

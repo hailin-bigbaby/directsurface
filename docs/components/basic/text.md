@@ -35,6 +35,20 @@ import {
 
 最小装配顺序是：短文本使用 `new RenderText(text, options?)`，说明段落使用 `new RenderParagraph(text)`。二者都是只读绘制组件，不提供输入、文本选择或复制能力。
 
+## Web 文本测量
+
+从 `directsurface` 导入 `canvasTextMeasurer`。它返回一个与控件共用 Canvas 的测量函数。参数依次为 CSS 字体字符串和文本，结果是 `TextMetrics`。如果环境没有可用的 2D 上下文，工厂返回 `undefined`。
+
+```ts
+import { canvasTextMeasurer, loadDirectSurfaceFonts } from 'directsurface'
+
+await loadDirectSurfaceFonts()
+const measure = canvasTextMeasurer()
+const width = measure?.('16px sans-serif', 'Project name').width
+```
+
+动态注册已加载的字体后，再次调用 `await loadDirectSurfaceFonts()` 使控件的文字宽度缓存失效。业务代码自己缓存的测量结果也要重新计算。
+
 ## 何时使用
 
 使用 `RenderText`：

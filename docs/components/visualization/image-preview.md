@@ -82,6 +82,12 @@ preview.setSource('/assets/report-thumb.png')
 preview.setSource(null)
 ```
 
+## 图片固有尺寸和释放
+
+从 `directsurface` 导入 `intrinsicImageSize`。它读取已解码图片的自然尺寸、视频或视频帧的显示尺寸、画布或位图尺寸。改变图片的 CSS 宽度不会影响结果。尺寸不可用时返回 `null`。
+
+自定义 `ImageLoader` 用 `drawableImageBrand` 标记 `DrawableImage`。调用方可用 `isDrawableImage` 判断类型。每次 `borrow()` 取得的使用权都应独立调用 `release()`，其他控件持有的使用权由它们自己释放。加载回调用 `ImageLoadResult` 区分图片和错误，取消进行中的请求用 `ImageRequest.cancel()`。
+
 ## 构造参数
 
 | 参数 | 类型 | 默认值 | 说明 |

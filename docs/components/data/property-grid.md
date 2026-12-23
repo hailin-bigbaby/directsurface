@@ -33,6 +33,13 @@ import {
 | `definePropertyGridSchema()` | function | 定义属性 schema，主要用于保留泛型上下文。 |
 | `PropertyGridSchema` / `PropertyGridField` | type | 属性描述模型。 |
 
+## 格式化显示值
+
+从 `directsurface` 导入 `formatPropertyValue`，为自定义属性行生成与属性表一致的显示文本。空值显示为空字符串。对象优先使用 JSON 表示，序列化返回 `undefined` 时显示为空字符串，遇到循环引用等异常时回退到字符串表示。保存时仍使用原始值。
+
+- `formatPropertyValue(value, { scalarOnly: true })` 只显示字符串、数字和布尔值。
+- `formatPropertyValue(value, { maxLength: 18 })` 按完整字素截断，长度上限包括省略号。
+
 ## 何时使用
 
 - 设计器右侧属性面板。

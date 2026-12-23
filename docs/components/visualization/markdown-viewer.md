@@ -239,7 +239,8 @@ function openMarkdownDocument(markdown: string): void {
 | `getActiveHeading()` | `MarkdownHeadingOutlineItem \| null` | 根据当前 `scrollY` 返回正在阅读的标题。 |
 | `getViewportState()` | `MarkdownViewerViewportState` | 返回当前滚动位置和当前标题。 |
 | `scrollToHeading(id)` | `boolean` | 滚动到标题 id。支持传入带 `#` 或不带 `#` 的 id。layout 尚未生成时会记录 pending anchor，后续 layout 后解析。 |
-| `scrollToAnchor(anchor)` | `boolean` | `scrollToHeading` 的语义别名。 |
+| `scrollToAnchor(anchor)` | `boolean` | 传入原始 URL 片段。与 `scrollToHeading` 一样，组件去掉开头的 `#` 并解码一次。 |
+| `normalizeMarkdownAnchor(anchor)` | `string` | 从 `directsurface` 导入。用于比较或保存导航位置，非法百分号编码保留原文。例如 `#a%2520b` 返回 `a%20b`。 |
 | `getSearchResults(query?)` | `MarkdownSearchResult[]` | 返回搜索结果。默认使用 `searchQuery`。 |
 | `getPlainText()` | `string` | 返回完整 Markdown 文档纯文本。 |
 | `getCopyText()` | `string` | 有拖选文本时返回选区文本，否则返回完整文档纯文本。 |
@@ -247,6 +248,8 @@ function openMarkdownDocument(markdown: string): void {
 | `scrollToSearchResult(target)` | `boolean` | 滚动到搜索结果。`target` 可以是结果下标或结果 id。 |
 | `debugState()` | `MarkdownViewerDebugState` | 返回布局、绘制、搜索、图片、代码块和表格滚动调试信息。 |
 | `dispose()` | `void` | 注销焦点、清理图片缓存、清空回调和交互状态。 |
+
+行内文字按完整字素换行，选区仍用 UTF-16 位置表示。窄列中放不下的单个组合字符可能被裁剪，但不会拆成两行。
 
 `scrollToSearchResult()` 的滚动策略是“尽可能让目标结果进入视窗”。如果目标已经完整可见，不会强行把它顶到视口顶部。
 

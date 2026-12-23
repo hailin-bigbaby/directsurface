@@ -302,7 +302,7 @@ const managerWithPermission = new CommandManager({
 
 ## 执行行为
 
-点击、键盘和手动调用最终都走 `CommandManager.execute()`：
+点击、键盘和手动调用共用命令执行流程。
 
 - 点击按钮时 trigger 为 `'click'`。
 - Enter / Space 时 trigger 为 `'keyboard'`，原始键盘事件会传入 context。
@@ -310,7 +310,8 @@ const managerWithPermission = new CommandManager({
 - 执行前会重新求值，防止按钮状态过期后仍然执行。
 - 执行期间命令进入 `executing` 集合，按钮显示 loading 并禁用。
 - `CommandInterceptor.beforeExecute()` 可以取消执行。
-- 执行异常会传给 `CommandInterceptor.onError()`，然后继续抛出。
+- 执行异常会传给 `CommandInterceptor.onError()`。直接调用 `executeCommand()` 或 `CommandManager.execute()` 时，调用方应使用 `await` 和 `try...catch` 处理失败。
+- 快捷键、按钮、菜单和工具栏通过 `CommandManager.executeFromUI(commandId, options)` 派发命令。它返回 `void` 并处理最终拒绝。没有错误拦截器时，框架会输出诊断。需要取得执行结果时请调用 `execute()`。
 
 ```ts
 const deleteButton = new RenderCommandButton({
