@@ -1,4 +1,4 @@
-import { pointInRect, intersectRects, rectsStrictlyIntersect } from '../core/geometry'
+import { intersectRects, rectsStrictlyIntersect } from '../core/geometry'
 import {
   RenderPlainTextEditor,
   type PlainTextEditorDecoration,
@@ -9,9 +9,9 @@ import type { TextEditSessionApi } from '../core/text_edit_session'
 import type { BoxConstraints, LayoutContext, Offset, Rect, RenderObject, PipelineOwner } from '../core/render_object'
 import { FocusManager } from '../core/focus_manager'
 import { isPrimaryPointerButton, type PointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
-import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { fitSingleLineText, paintSingleLineText } from '../rendering/text_painter'
+import { ContextMenuManager } from './context_menu'
+import { CodeEditorCompletionPopup, type CompletionPopupLayout } from './code_editor_completion_popup'
 import type { PlainTextEditorChange } from './plain_text_editor_controller'
 import {
   normalizeRange,
@@ -49,6 +49,24 @@ export interface CodeEditorDiagnostic {
   severity?: CodeEditorDiagnosticSeverity
   source?: string
   code?: string
+}
+
+export type CodeEditorDiagnosticSourceStatus =
+  | { readonly source: string; readonly state: 'complete' }
+  | { readonly source: string; readonly state: 'failed'; readonly message: string }
+
+export interface CodeEditorDiagnosticRequest {
+  readonly signal: AbortSignal
+  reportSources(sources: readonly CodeEditorDiagnosticSourceStatus[]): void
+}
+
+export interface CodeEditorDiagnosticAnalysis {
+  readonly state: 'idle' | 'analyzing' | 'clean' | 'problems' | 'partial-failure' | 'failed'
+  readonly requestId: number
+  readonly documentVersion: number
+  readonly languageContextVersion: number
+  readonly sources: readonly CodeEditorDiagnosticSourceStatus[]
+  readonly problemCount: number
 }
 
 export interface CodeEditorSemanticToken {
@@ -99,6 +117,7 @@ export interface CodeEditorContextMenuRequest {
 }
 
 export type CodeEditorCompletionKind =
+  | 'method' | 'class' | 'interface' | 'enum' | 'module' | 'constant'
   | 'keyword'
   | 'variable'
   | 'field'
@@ -110,7 +129,21 @@ export type CodeEditorCompletionKind =
   | 'snippet'
   | 'text'
 
+export interface CodeEditorCompletionPresentation {
+  summary: string
+  signature: string
+  documentation?: string
+  source?: string
+  parameters?: readonly string[]
+  returns?: string
+}
+
 export interface CodeEditorCompletionItem {
+  summary?: string
+  sourceLabel?: string
+  deprecated?: boolean
+  /** Snapshot-bound, cached presentation for visible candidates. */
+  presentation?: () => CodeEditorCompletionPresentation
   label: string
   filterText?: string
   kind?: CodeEditorCompletionKind
@@ -234,7 +267,7 @@ export interface CodeEditorLanguageAdapter<
   signatureTriggerCharacters?: readonly string[]
   signatureRetriggerCharacters?: readonly string[]
   getInlayHints?(source: string, context: TContext | undefined, request: { signal: AbortSignal }): MaybePromise<readonly CodeEditorInlayHint[]>
-  getDiagnostics?(source: string, context: TContext | undefined): MaybePromise<CodeEditorDiagnostic[]>
+  getDiagnostics?(source: string, context: TContext | undefined, request?: CodeEditorDiagnosticRequest): MaybePromise<CodeEditorDiagnostic[]>
   getSemanticTokens?(source: string, context: TContext | undefined): MaybePromise<CodeEditorSemanticToken[]>
   getCompletions?(
     source: string,
@@ -249,7 +282,7 @@ export interface CodeEditorLanguageAdapter<
     context: TContext | undefined,
     signatureContext: CodeEditorSignatureHelpContext,
   ): MaybePromise<CodeEditorSignatureHelp | null>
-  formatDocument?(source: string, context: TContext | undefined): MaybePromise<string | CodeEditorTextEdit[]>
+  formatDocument?(source: string, context: TContext | undefined, tabSize?: number): MaybePromise<string | CodeEditorTextEdit[]>
   getCodeActions?(source: string, diagnostic: CodeEditorDiagnostic | undefined, context: TContext | undefined): MaybePromise<CodeEditorCodeAction[]>
   getDefinition?(source: string, position: TextPosition, context: TContext | undefined): MaybePromise<CodeEditorLocation | null>
   getReferences?(source: string, position: TextPosition, context: TContext | undefined): MaybePromise<CodeEditorReference[]>
@@ -274,11 +307,19 @@ export interface RenderCodeEditorOptions<TContext = unknown> extends RenderPlain
   quickSuggestions?: boolean
   quickSuggestionsDelayMs?: number
   acceptSuggestionOnEnter?: CodeEditorAcceptSuggestionOnEnter
+  onSingleLineSubmit?: (value: string) => void
+  tabNavigation?: boolean
+  /** Keep suggestions and their details inside the editor when neighboring panels must remain readable. */
+  completionBoundary?: 'editor' | 'viewport'
+  completionWidth?: number
+  completionVisibleRows?: number
+  completionCommitPolicy?: 'legacy' | 'strict'
   /** Below the hovered token, with an above fallback, to keep its source line visible. */
   hoverPlacement?: 'side' | 'below'
   hoverDelayMs?: number
   hoverCardCloseDelayMs?: number
   onDiagnosticsChange?: (diagnostics: CodeEditorDiagnostic[]) => void
+  onDiagnosticAnalysisChange?: (analysis: CodeEditorDiagnosticAnalysis) => void
   onSemanticTokensChange?: (tokens: CodeEditorSemanticToken[]) => void
   onCompletionsChange?: (items: CodeEditorCompletionItem[]) => void
   onHoverChange?: (hover: CodeEditorHover | null) => void
@@ -293,6 +334,9 @@ export interface CodeEditorDebugState extends ReturnType<RenderPlainTextEditor['
   semanticTokenCount: number
   completionCount: number
   completionVisible: boolean
+  completionPopup: CompletionPopupLayout | null
+  completionDetailRect: Rect | null
+  completionDetailFocused: boolean
   inlineSuggestionText: string | null
   inlayHints: readonly CodeEditorInlayHint[]
   selectedCompletionLabel: string | null
@@ -325,10 +369,6 @@ export interface CodeEditorDebugState extends ReturnType<RenderPlainTextEditor['
 
 const COMPLETION_TRIGGER_CHARACTERS = ['.', ' ', '\n']
 const COMPLETION_WORD_PATTERN = /[\p{L}\p{N}_$]/u
-const COMPLETION_ROW_HEIGHT = 40
-const COMPLETION_MAX_VISIBLE_ITEMS = 8
-const COMPLETION_POPUP_WIDTH = 460
-const COMPLETION_POPUP_PADDING = 6
 type CodeEditorInfoPopupAnchor =
   | { kind: 'hover'; range: TextRange; fallbackPosition: TextPosition }
   | { kind: 'signature'; position: TextPosition }
@@ -341,7 +381,13 @@ export class RenderCodeEditor<TContext = unknown>
   private _languageAdapter?: CodeEditorLanguageAdapter<TContext, CodeEditorCompletionResult>
   private _languageContext?: TContext
   private _diagnostics: CodeEditorDiagnostic[] = []
+  private _navigatedDiagnostic?: CodeEditorDiagnostic
+  private _diagnosticAnalysis: CodeEditorDiagnosticAnalysis = {
+    state: 'idle', requestId: 0, documentVersion: 0, languageContextVersion: 0, sources: [], problemCount: 0,
+  }
+  private _diagnosticsAbort?: AbortController
   private _semanticTokens: CodeEditorSemanticToken[] = []
+  private readonly _semanticTokensByLine = new Map<number, CodeEditorSemanticToken[]>()
   private _languageFeatureVersion = 0
   private _diagnosticsDebounceMs: number
   private _diagnosticsTimer: ReturnType<typeof setTimeout> | null = null
@@ -351,7 +397,8 @@ export class RenderCodeEditor<TContext = unknown>
   private _inlayRequest?: AbortController
   private _inlaySequence = 0
 
-  private readonly _completionSession = new CodeEditorCompletionSession(COMPLETION_MAX_VISIBLE_ITEMS)
+  private readonly _completionSession = new CodeEditorCompletionSession()
+  private readonly _completionPopup: CodeEditorCompletionPopup
   private readonly _signatureHelpSession = new CodeEditorSignatureHelpSession()
   private _completionContextVersion = 0
   private _signatureCursorGeneration = 0
@@ -381,6 +428,9 @@ export class RenderCodeEditor<TContext = unknown>
   private readonly _quickSuggestions: boolean
   private readonly _quickSuggestionsDelayMs: number
   private readonly _acceptSuggestionOnEnter: CodeEditorAcceptSuggestionOnEnter
+  private readonly _onSingleLineSubmit?: (value: string) => void
+  private _tabNavigation = false
+  private readonly _strictCompletion: boolean
   private _suppressNextCompletionTrigger = false
   private _hoverInfo: CodeEditorHover | null = null
   private _hoverAnchor: { range: TextRange; fallbackPosition: TextPosition } | null = null
@@ -406,11 +456,13 @@ export class RenderCodeEditor<TContext = unknown>
   private _observedLanguageDocumentVersion = -1
   private _unsubscribeDocumentChange: () => void = () => {}
   private readonly _onDiagnosticsChange?: (diagnostics: CodeEditorDiagnostic[]) => void
+  private readonly _onDiagnosticAnalysisChange?: (analysis: CodeEditorDiagnosticAnalysis) => void
   private readonly _onSemanticTokensChange?: (tokens: CodeEditorSemanticToken[]) => void
   private readonly _onCompletionsChange?: (items: CodeEditorCompletionItem[]) => void
   private readonly _onHoverChange?: (hover: CodeEditorHover | null) => void
   private readonly _onHoverLinkClick?: (link: CodeEditorHoverLink) => void
   private readonly _onSignatureHelpChange?: (help: CodeEditorSignatureHelp | null) => void
+  private readonly _formatMenu = new ContextMenuManager()
   private readonly _onContextMenuRequest?: (request: CodeEditorContextMenuRequest) => void
   private readonly _controllerChangeSubscription: () => void
 
@@ -447,10 +499,31 @@ export class RenderCodeEditor<TContext = unknown>
     this._quickSuggestions = options.quickSuggestions ?? false
     this._quickSuggestionsDelayMs = Math.max(0, Math.floor(options.quickSuggestionsDelayMs ?? 100))
     this._acceptSuggestionOnEnter = options.acceptSuggestionOnEnter ?? 'on'
+    this._onSingleLineSubmit = options.onSingleLineSubmit
+    this._tabNavigation = options.tabNavigation ?? false
+    this._strictCompletion = options.completionCommitPolicy === 'strict'
+    this._completionPopup = new CodeEditorCompletionPopup(this._completionSession, {
+      anchor: () => this._completionAnchor(),
+      fontSize: () => this._fontSize(),
+      fontFamily: () => this._fontFamily(),
+      lineHeight: () => this._lineHeight(),
+      boundaryRect: options.completionBoundary === 'editor' ? () => this.paintBounds : undefined,
+      width: options.completionWidth,
+      rows: options.completionVisibleRows,
+      confirmable: () => this._canAcceptCompletion(this._completionSession.currentItem) && this._enterAcceptsCurrentItem(),
+      footer: () => this._completionFooter(),
+      retry: () => { void this.triggerCompletion() },
+      status: () => this.completionStatusMessage,
+      strict: this._strictCompletion,
+      keepSessionWithoutSpace: this.singleLine,
+      accept: item => this._acceptCompletion(item),
+      onDismiss: () => this.closeCompletion(),
+    })
     this._hoverPlacement = options.hoverPlacement ?? 'side'
     this._hoverDelayMs = Math.max(0, Math.floor(options.hoverDelayMs ?? 300))
     this._hoverCardCloseDelayMs = Math.max(0, Math.floor(options.hoverCardCloseDelayMs ?? 150))
     this._onDiagnosticsChange = options.onDiagnosticsChange
+    this._onDiagnosticAnalysisChange = options.onDiagnosticAnalysisChange
     this._onSemanticTokensChange = options.onSemanticTokensChange
     this._onCompletionsChange = options.onCompletionsChange
     this._onHoverChange = options.onHoverChange
@@ -494,6 +567,10 @@ export class RenderCodeEditor<TContext = unknown>
 
   get diagnostics(): CodeEditorDiagnostic[] {
     return cloneDiagnostics(this._diagnostics)
+  }
+
+  get diagnosticAnalysis(): CodeEditorDiagnosticAnalysis {
+    return { ...this._diagnosticAnalysis, sources: this._diagnosticAnalysis.sources.map(source => ({ ...source })) }
   }
 
   get semanticTokens(): CodeEditorSemanticToken[] {
@@ -582,6 +659,16 @@ export class RenderCodeEditor<TContext = unknown>
     return this._completionSession.state === 'open'
   }
 
+  get completionStatusMessage(): string | undefined {
+    if (!this.singleLine && (!this._strictCompletion || this._completionSession.activation !== 'manual')) return undefined
+    switch (this._completionSession.state) {
+      case 'loading': return 'Loading suggestions…'
+      case 'updating': return 'Updating suggestions…'
+      case 'empty': return 'No suggestions'
+      case 'failed': return 'Suggestions unavailable'
+    }
+  }
+
   get hoverInfo(): CodeEditorHover | null {
     return this._hoverInfo ? cloneHover(this._hoverInfo) : null
   }
@@ -634,23 +721,48 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   setDiagnostics(diagnostics: CodeEditorDiagnostic[]): void {
+    this._navigatedDiagnostic = undefined
     this._diagnostics = normalizeDiagnostics(diagnostics)
     this.setDecorations(this._diagnostics.map(diagnosticToDecoration))
     this._onDiagnosticsChange?.(this.diagnostics)
   }
 
+  navigateDiagnostic(direction: 'next' | 'previous'): CodeEditorDiagnostic | undefined {
+    const diagnostics = [...this._diagnostics].sort((left, right) => comparePositionAsc(left.range.start, right.range.start))
+    if (diagnostics.length === 0) return undefined
+    const selection = this.controller.selection
+    const position = this.controller.hasSelection ? selection.start : this.controller.cursor
+    const ordered = direction === 'next' ? diagnostics : diagnostics.reverse()
+    const active = this._navigatedDiagnostic
+    const activeIndex = active && rangesEqual(active.range, selection) ? ordered.indexOf(active) : -1
+    const next = activeIndex >= 0 ? ordered[(activeIndex + 1) % ordered.length]!
+      : ordered.find(item => direction === 'next'
+        ? comparePositionAsc(item.range.start, position) > 0
+        : comparePositionAsc(item.range.start, position) < 0) ?? ordered[0]!
+    this._navigatedDiagnostic = next
+    this.revealPosition(next.range.start, { selectionEnd: next.range.end })
+    return { ...next, range: cloneRange(next.range) }
+  }
+
   setSemanticTokens(tokens: CodeEditorSemanticToken[]): void {
     this._semanticTokens = normalizeSemanticTokens(tokens)
+    this._semanticTokensByLine.clear()
+    const lastLine = this.controller.document.lineCount - 1
+    for (const token of this._semanticTokens) {
+      const start = Math.max(0, Math.ceil(token.range.start.line))
+      const end = Math.min(lastLine, token.range.end.line)
+      for (let line = start; line <= end; line++) {
+        const bucket = this._semanticTokensByLine.get(line)
+        if (bucket) bucket.push(token)
+        else this._semanticTokensByLine.set(line, [token])
+      }
+    }
     this.markNeedsPaint()
     this._onSemanticTokensChange?.(this.semanticTokens)
   }
 
   async validateNow(): Promise<CodeEditorDiagnostic[]> {
-    if (this._diagnosticsTimer) {
-      clearTimeout(this._diagnosticsTimer)
-      this._diagnosticsTimer = null
-    }
-    return this._requestDiagnostics(this._languageFeatureVersion)
+    return this._startDiagnostics(false)
   }
 
   async refreshSemanticTokens(): Promise<CodeEditorSemanticToken[]> {
@@ -683,13 +795,14 @@ export class RenderCodeEditor<TContext = unknown>
     },
   ): Promise<CodeEditorCompletionItem[]> {
     const adapter = this._languageAdapter
-    if (!adapter?.getCompletions || this.readonly || this.textInput.composing || this._disposed ||
-        !isValidDocumentPosition(position, this.controller.document)) {
+    if (!adapter?.getCompletions || !this._canComplete() || !isValidDocumentPosition(position, this.controller.document)
+      || ((this._strictCompletion || this.singleLine) && !positionsEqual(position, this.controller.cursor))) {
       this.closeCompletion()
       return []
     }
     this._clearQuickSuggestionsTimer()
     this.closeHover()
+    this._completionPopup.hide()
     const activation = options.activation
     const triggerKind = options.triggerKind
     const selectionPolicy = options.selectionPolicy ?? 'preselect-first'
@@ -704,8 +817,12 @@ export class RenderCodeEditor<TContext = unknown>
       triggerCharacter: options.triggerCharacter,
       invocationReason: options.invocationReason,
       selectionPolicy,
+      retainManualOutcome: this.singleLine || this._strictCompletion,
     })
+    if (this.singleLine || this.completionStatusMessage) this._publishCompletionSession()
+    else { this._completionPopup.hide(); this.markNeedsPaint() }
     let result: CodeEditorCompletionItem[] | CodeEditorCompletionList
+    let failed = false
     try {
       result = await adapter.getCompletions(this.value, position, this._languageContext, {
         activation,
@@ -716,18 +833,22 @@ export class RenderCodeEditor<TContext = unknown>
       })
     } catch {
       result = []
+      failed = true
     }
     if (
       !this._completionSession.isCurrent(
         handle,
         this.controller.document.version,
         this._completionContextVersion,
-      ) ||
-      this._disposed
+      )
     ) {
       return this.completionItems
     }
-    this._applyCompletionResult(handle, result, position)
+    if (!this._canComplete()) {
+      this.closeCompletion()
+      return []
+    }
+    this._applyCompletionResult(handle, result, position, failed)
     return this.completionItems
   }
 
@@ -783,12 +904,13 @@ export class RenderCodeEditor<TContext = unknown>
 
   closeCompletion(): void {
     this._clearQuickSuggestionsTimer()
+    this._completionPopup.hide()
     const hadItems = this._completionSession.items.length > 0
     const wasVisible = this.completionVisible
-    const wasLoading = this._completionSession.state === 'loading'
+    const hadSession = this._completionSession.active
     this._completionSession.close()
     this._completionCursorPosition = undefined
-    if (hadItems || wasVisible || wasLoading) {
+    if (hadItems || hadSession) {
       this._onCompletionsChange?.([])
       this.markNeedsPaint()
     }
@@ -829,24 +951,52 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   moveCompletionSelection(delta: number): boolean {
-    this._completionSession.setVisibleCount(this._completionRowCapacity())
     if (!this.completionVisible || !this._completionSession.moveSelection(delta)) return false
-    this.markNeedsPaint()
+    this._repaintCompletion()
     return true
   }
 
   acceptSelectedCompletion(options: { commitCharacter?: string } = {}): boolean {
-    const session = this._completionSession
-    const item = session.currentItem
+    return this._acceptCompletion(this._completionSession.currentItem, options.commitCharacter)
+  }
+
+  private _canComplete(): boolean {
+    if (this._disposed || this.readonly || this.textInput.composing || this.controller.hasSelection ||
+      (this.owner && !this.isFocused)) return false
+    for (let node: RenderObject | undefined = this; node; node = node.parent) {
+      if (!node.visible || (node.parent && !node.parent.isFocusChildActive(node))) return false
+    }
+    return true
+  }
+
+  private _enterAcceptsCurrentItem(): boolean {
+    return this.singleLine ? this._completionSession.hasConfirmationIntent : this._shouldAcceptCompletionOnEnter()
+  }
+
+  private _completionFooter(): string {
+    if (this._completionPopup.detailFocused) return 'Esc 返回编辑'
+    const ready = this._canAcceptCompletion(this._completionSession.currentItem)
+    const enter = ready && this._enterAcceptsCurrentItem()
+    if (this.tabNavigates) return enter ? 'Enter 确认 · Tab 下一控件' : '↑↓ 选择 · Tab 下一控件'
+    if (!ready) return '↑↓ 选择 · Esc 关闭'
+    return enter ? 'Enter/Tab 确认 · Esc 关闭' : 'Tab 确认 · Enter 换行 · Esc 关闭'
+  }
+
+  private _canAcceptCompletion(item?: CodeEditorCompletionItem): item is CodeEditorCompletionItem & { range: TextRange } {
     const range = item?.range
     const cursor = this.controller.cursor
-    if (!this.completionVisible || !item || !range || this.readonly || this._disposed ||
-        this.textInput.composing || this.controller.hasSelection ||
-        session.documentVersion !== this.controller.document.version ||
-        session.languageContextVersion !== this._completionContextVersion ||
-        !this._completionCursorPosition || !this._validCompletionRange(range, this._completionCursorPosition) ||
-        !this._validCompletionRange(range, cursor)) return false
-    const insertedText = (item.insertText ?? item.label) + (options.commitCharacter ?? '')
+    return !!range && this.completionVisible && !this._completionPopup.lacksSpace && this._canComplete() &&
+      this._completionSession.documentVersion === this.controller.document.version &&
+      this._completionSession.languageContextVersion === this._completionContextVersion &&
+      !!this._completionCursorPosition && this._validCompletionRange(range, this._completionCursorPosition) &&
+      this._validCompletionRange(range, cursor)
+  }
+
+  private _acceptCompletion(item: CodeEditorCompletionItem | undefined, commitCharacter?: string): boolean {
+    if (!this._canAcceptCompletion(item)) return false
+    const range = item.range
+    const insertedText = (item.insertText ?? item.label) + (this._strictCompletion ? '' : commitCharacter ?? '')
+    if (!this.controller.acceptsText(insertedText)) return false
     const shouldTriggerAfterAccept = insertedText.length > 0 &&
       this._completionTriggerCharacters.includes(insertedText[insertedText.length - 1]!)
     this._suppressNextCompletionTrigger = true
@@ -874,7 +1024,7 @@ export class RenderCodeEditor<TContext = unknown>
     const requestSeq = ++this._formatRequestSeq
     let result: string | CodeEditorTextEdit[]
     try {
-      result = await adapter.formatDocument(this.value, this._languageContext)
+      result = await adapter.formatDocument(this.value, this._languageContext, this.tabSize)
     } catch {
       return false
     }
@@ -1015,7 +1165,7 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   applyTextEdits(edits: CodeEditorTextEdit[]): boolean {
-    if (this.readonly || edits.length === 0) return false
+    if (this.readonly || edits.length === 0 || edits.some(edit => !this.controller.acceptsText(edit.newText))) return false
     const sorted = normalizeTextEdits(edits)
       .sort((left, right) => comparePositionDesc(left.range.start, right.range.start))
     const changed = this.controller.runEditTransaction('apply-edits', () => {
@@ -1036,6 +1186,8 @@ export class RenderCodeEditor<TContext = unknown>
     const before = super.scrollX
     super.scrollX = value
     if (super.scrollX !== before) {
+      this._completionPopup.cancelPress()
+      this._completionPopup.invalidate()
       this.closeHover()
       this.closeSignatureHelp()
     }
@@ -1049,6 +1201,8 @@ export class RenderCodeEditor<TContext = unknown>
     const before = super.scrollY
     super.scrollY = value
     if (super.scrollY !== before) {
+      this._completionPopup.cancelPress()
+      this._completionPopup.invalidate()
       this.closeHover()
       this.closeSignatureHelp()
     }
@@ -1061,8 +1215,9 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   override focusOut(): void {
-    if (this._inlineSuggestions) this.closeCompletion()
+    if (!this._completionPopup.enteringDetails) this.closeCompletion()
     this.closeSignatureHelp()
+    if (this._hoverTimer || this._hoverRequestPosition) this.closeHover()
     super.focusOut()
     const sequence = ++this._hoverFocusCheckSeq
     queueMicrotask(() => {
@@ -1080,6 +1235,7 @@ export class RenderCodeEditor<TContext = unknown>
   override performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const previousSize = { ...this.size }
     super.performLayout(constraints, context)
+    this._completionPopup.invalidate()
     if (this.size.width !== previousSize.width || this.size.height !== previousSize.height) {
       this._signatureTooltip.invalidateAnchoredLayout()
       if (this._hoverInfo) this._presentHoverCard(this._hoverInfo)
@@ -1098,6 +1254,9 @@ export class RenderCodeEditor<TContext = unknown>
       semanticTokenCount: this._semanticTokens.length,
       completionCount: this._completionSession.items.length,
       completionVisible: this.completionVisible,
+      completionPopup: this._completionPopup.layout,
+      completionDetailRect: this._completionPopup.detailRect,
+      completionDetailFocused: this._completionPopup.detailFocused,
       inlineSuggestionText: this.inlineSuggestionText,
       inlayHints: this.inlayHints,
       selectedCompletionLabel: selectedCompletion?.label ?? null,
@@ -1135,7 +1294,7 @@ export class RenderCodeEditor<TContext = unknown>
 
   override performPaint(context: PaintContext, offset: Offset): void {
     super.performPaint(context, offset)
-    this._paintCompletionPopup(context, offset)
+    this._completionPopup.anchorDidMove()
   }
 
   override onPointerDown(event: PointerEvent): void {
@@ -1144,14 +1303,6 @@ export class RenderCodeEditor<TContext = unknown>
     this._definitionRequestSeq++
     this._selectionRangesRequestSeq++
     this.closeHover()
-    if (this.completionVisible) {
-      const index = this._completionIndexAt(event.position)
-      if (index >= 0) {
-        this._completionSession.setSelectedIndex(index)
-        this.acceptSelectedCompletion()
-        return
-      }
-    }
     if (event.ctrlKey || event.metaKey) {
       const position = this.globalPointToPosition(event.position)
       this.closeCompletion()
@@ -1193,11 +1344,13 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   override attach(owner: PipelineOwner): void {
+    if (this.owner !== owner) this.closeCompletion()
     super.attach(owner)
     void this.refreshInlayHints()
   }
 
   override detach(): void {
+    this._formatMenu.hide()
     this.clearInlayHints()
     this._invalidateLanguageOperationRequests()
     this.closeCompletion()
@@ -1218,24 +1371,37 @@ export class RenderCodeEditor<TContext = unknown>
     super.onVisibilityChanged(visible)
   }
 
+  protected override onAncestorHidden(): void {
+    this._formatMenu.hide()
+    this.closeCompletion()
+    this.closeHover()
+    this.closeSignatureHelp()
+    super.onAncestorHidden()
+  }
+
   override onWheel(event: WheelPointerEvent): boolean {
     if (this.hitTest(event.position)) {
       this.closeHover()
       this.closeSignatureHelp()
     }
-    const rect = this._completionPopupRect()
-    if (rect && pointInRect(event.position, rect)) {
-      if (event.deltaY === 0) return true
-      const rows = Math.sign(event.deltaY) * Math.max(1, Math.round(Math.abs(event.deltaY) / COMPLETION_ROW_HEIGHT))
-      if (this._completionSession.scrollVisibleRows(rows)) this.markNeedsPaint()
-      return true
-    }
-    return super.onWheel(event)
+    const handled = super.onWheel(event)
+    this._completionPopup.anchorDidMove()
+    return handled
   }
 
   onContextMenu(position: Offset): boolean {
     if (!this.hitTest(position)) return false
-    if (!this._onContextMenuRequest) return false
+    if (!this._onContextMenuRequest) {
+      if (!this._languageAdapter?.formatDocument) return false
+      this.closeCompletion()
+      this.closeHover()
+      this.closeSignatureHelp()
+      const version = this._languageFeatureVersion
+      this._formatMenu.show([{ key: 'format', label: '格式化脚本', shortcut: 'Alt+Shift+F', disabled: this.readonly }], position, () => {
+        if (!this._disposed && version === this._languageFeatureVersion) void this.formatDocument()
+      })
+      return true
+    }
     const textPosition = this.globalPointToPosition(position)
     const diagnostic = this._diagnosticAtPosition(textPosition)
     this.closeHover()
@@ -1269,6 +1435,7 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   override dispose(): void {
+    this._formatMenu.hide()
     this.clearInlayHints()
     if (this._disposed) return
     this.closeSignatureHelp()
@@ -1284,6 +1451,7 @@ export class RenderCodeEditor<TContext = unknown>
     this._hoverCard.disposePopup({ restoreFocus: false })
     this._signatureTooltip.dispose()
     this._clearQuickSuggestionsTimer()
+    this._completionPopup.dispose()
     this._completionSession.close()
     this._signatureHelpSession.close()
     this._controllerChangeSubscription()
@@ -1293,10 +1461,7 @@ export class RenderCodeEditor<TContext = unknown>
     this._diagnosticsRequestSeq++
     this._semanticTokensRequestSeq++
     this._invalidateLanguageOperationRequests()
-    if (this._diagnosticsTimer) {
-      clearTimeout(this._diagnosticsTimer)
-      this._diagnosticsTimer = null
-    }
+    this._cancelDiagnostics()
     if (this._hoverTimer) {
       clearTimeout(this._hoverTimer)
       this._hoverTimer = null
@@ -1306,6 +1471,7 @@ export class RenderCodeEditor<TContext = unknown>
 
   private _handleDocumentChange(change: PlainTextEditorChange): void {
     this._contextMenuRequestSeq++
+    this._completionPopup.cancelPress()
     this._refreshLanguageFeatures({ debounceDiagnostics: true })
     this.closeHover()
     this._handleSignatureDocumentChange()
@@ -1314,7 +1480,7 @@ export class RenderCodeEditor<TContext = unknown>
       this.closeCompletion()
       return
     }
-    if (!change.result || this.textInput.composing || this.readonly || !this._languageAdapter?.getCompletions) {
+    if (!change.result || !this._canComplete() || !this._languageAdapter?.getCompletions) {
       this.closeCompletion()
       return
     }
@@ -1338,22 +1504,32 @@ export class RenderCodeEditor<TContext = unknown>
       this._scheduleQuickSuggestions(cursor, 'context-boundary')
       return
     }
-    if (this.completionVisible) {
+    const session = this._completionSession
+    const previousCursor = this._completionCursorPosition
+    const { oldRange, newRange } = change.result
+    const isPrefixInsertion = previousCursor && positionsEqual(oldRange.start, previousCursor) &&
+      positionsEqual(oldRange.end, previousCursor) && positionsEqual(newRange.end, cursor) &&
+      previousCursor.line === cursor.line && previousCursor.column < cursor.column &&
+      [...change.document.getText(newRange)].every(value => this._isCompletionWordCharacter(value))
+    if ((this._strictCompletion || this.singleLine) && isPrefixInsertion && (this.completionVisible || session.pending)) {
+      void this._requestCompletion(cursor, {
+        activation: this.singleLine ? session.activation : 'auto',
+        triggerKind: 'incomplete', invocationReason: session.invocationReason,
+      })
+      return
+    }
+    if (this.completionVisible && !this._strictCompletion && !this.singleLine) {
       if (!this._isCompletionWordCharacter(character)) {
         this.closeCompletion()
         return
       }
-      const previous = this._completionCursorPosition
-      const { oldRange, newRange } = change.result
-      const insertion = previous && positionsEqual(oldRange.start, previous) &&
-        positionsEqual(oldRange.end, previous) && positionsEqual(newRange.end, cursor) &&
-        previous.line === cursor.line && previous.column < cursor.column &&
-        [...change.document.getText(newRange)].every(value => this._isCompletionWordCharacter(value))
       const prefix = this._completionPrefixAt(cursor)
-      const update = insertion ? this._completionSession.updatePrefix(prefix, newRange) : 'requery'
+      const update = isPrefixInsertion
+        ? session.updatePrefix(prefix, newRange)
+        : 'requery'
       this._completionCursorPosition = { ...cursor }
       if (update === 'filtered') {
-        this._completionSession.documentVersion = change.document.version
+        session.documentVersion = change.document.version
         this._publishCompletionSession()
       } else if (update === 'requery') {
         const invocationReason = this._completionSession.invocationReason
@@ -1369,6 +1545,7 @@ export class RenderCodeEditor<TContext = unknown>
       return
     }
     if (this._quickSuggestions && this._isCompletionWordCharacter(character)) {
+      this.closeCompletion()
       this._scheduleQuickSuggestions(cursor, 'typing')
       return
     }
@@ -1377,7 +1554,7 @@ export class RenderCodeEditor<TContext = unknown>
 
   private _handleCompletionCursorChange(): void {
     if (!this._completionCursorPosition) return
-    if (positionsEqual(this.controller.cursor, this._completionCursorPosition)) return
+    if (!this.controller.hasSelection && positionsEqual(this.controller.cursor, this._completionCursorPosition)) return
     this.closeCompletion()
   }
 
@@ -1434,42 +1611,74 @@ export class RenderCodeEditor<TContext = unknown>
     void this.refreshInlayHints()
     this._languageFeatureVersion++
     void this._requestSemanticTokens(this._languageFeatureVersion)
-    if (options.debounceDiagnostics) this._scheduleDiagnostics(this._languageFeatureVersion)
-    else void this._requestDiagnostics(this._languageFeatureVersion)
+    void this._startDiagnostics(options.debounceDiagnostics)
   }
 
-  private _scheduleDiagnostics(version: number): void {
-    if (this.textInput.composing) return
+  private _cancelDiagnostics(): void {
+    this._diagnosticsAbort?.abort()
+    this._diagnosticsAbort = undefined
     if (this._diagnosticsTimer) clearTimeout(this._diagnosticsTimer)
-    this._diagnosticsTimer = setTimeout(() => {
-      this._diagnosticsTimer = null
-      void this._requestDiagnostics(version)
-    }, this._diagnosticsDebounceMs)
+    this._diagnosticsTimer = null
   }
 
-  private async _requestDiagnostics(version: number): Promise<CodeEditorDiagnostic[]> {
+  private async _startDiagnostics(debounce: boolean): Promise<CodeEditorDiagnostic[]> {
+    if (this._disposed) return []
+    this._cancelDiagnostics()
     const adapter = this._languageAdapter
+    const snapshot = {
+      requestId: ++this._diagnosticsRequestSeq,
+      documentVersion: this.controller.document.version,
+      languageContextVersion: this._completionContextVersion,
+    }
     if (!adapter?.getDiagnostics) {
-      this.setDiagnostics([])
+      this._publishDiagnosticAnalysis({ ...snapshot, state: 'idle', sources: [], problemCount: 0 }, [])
       return []
     }
-    const requestSeq = ++this._diagnosticsRequestSeq
-    let diagnostics: CodeEditorDiagnostic[]
-    try {
-      diagnostics = await adapter.getDiagnostics(this.value, this._languageContext)
-    } catch (error) {
-      diagnostics = [{
-        range: startOfDocumentRange(),
-        severity: 'error',
-        message: error instanceof Error ? error.message : String(error),
-        source: 'language-adapter',
-      }]
-    }
-    if (requestSeq !== this._diagnosticsRequestSeq || version !== this._languageFeatureVersion || this._disposed) {
+
+    const abort = new AbortController()
+    this._diagnosticsAbort = abort
+    const source = this.value
+    const context = this._languageContext
+    const isCurrent = () => !abort.signal.aborted && !this._disposed &&
+      snapshot.requestId === this._diagnosticsRequestSeq &&
+      snapshot.documentVersion === this.controller.document.version &&
+      snapshot.languageContextVersion === this._completionContextVersion
+
+    this._publishDiagnosticAnalysis({ ...snapshot, state: 'analyzing', sources: [], problemCount: 0 }, [])
+    if (!isCurrent()) return this.diagnostics
+    const run = async () => {
+      if (!isCurrent()) return this.diagnostics
+      let sources: readonly CodeEditorDiagnosticSourceStatus[] = [{ source: 'language-adapter', state: 'complete' }]
+      let diagnostics: CodeEditorDiagnostic[] = []
+      try {
+        diagnostics = await adapter.getDiagnostics!(source, context, {
+          signal: abort.signal,
+          reportSources: statuses => { sources = statuses.map(status => ({ ...status })) },
+        })
+      } catch (error) {
+        sources = [{ source: 'language-adapter', state: 'failed', message: error instanceof Error ? error.message : String(error) }]
+      }
+      if (!isCurrent()) return this.diagnostics
+      const failed = sources.some(status => status.state === 'failed')
+      const state = failed
+        ? sources.some(status => status.state === 'complete') ? 'partial-failure' : 'failed'
+        : diagnostics.length > 0 ? 'problems' : 'clean'
+      this._publishDiagnosticAnalysis({ ...snapshot, state, sources, problemCount: diagnostics.length }, diagnostics)
       return this.diagnostics
     }
-    this.setDiagnostics(diagnostics)
+
+    if (!debounce) return run()
+    this._diagnosticsTimer = setTimeout(() => {
+      this._diagnosticsTimer = null
+      void run()
+    }, this._diagnosticsDebounceMs)
     return this.diagnostics
+  }
+
+  private _publishDiagnosticAnalysis(analysis: CodeEditorDiagnosticAnalysis, diagnostics: CodeEditorDiagnostic[]): void {
+    this._diagnosticAnalysis = analysis
+    if (analysis.state !== 'analyzing' || this._diagnostics.length > 0) this.setDiagnostics(diagnostics)
+    if (this._diagnosticAnalysis === analysis) this._onDiagnosticAnalysisChange?.(this.diagnosticAnalysis)
   }
 
   private async _requestSemanticTokens(version: number): Promise<CodeEditorSemanticToken[]> {
@@ -1493,21 +1702,58 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   private _semanticLineTokens(input: PlainTextEditorLineTokenProviderInput): TextToken[] | null {
-    if (this._semanticTokens.length === 0) return null
-    const tokens = this._semanticTokens
-      .filter(token => token.range.start.line <= input.line && token.range.end.line >= input.line)
+    const bucket = this._semanticTokensByLine.get(input.line)
+    if (!bucket) return null
+    const tokens = bucket
       .map(token => semanticTokenToTextToken(token, input.line, input.lineText.length))
       .filter((token): token is TextToken => token !== null && token.endColumn > token.startColumn)
       .sort((left, right) => left.startColumn - right.startColumn || left.endColumn - right.endColumn)
     return tokens.length > 0 ? tokens : null
   }
 
+  protected override get tabNavigates(): boolean { return this._tabNavigation || super.tabNavigates }
+
+  setTabNavigation(enabled: boolean): void {
+    this._tabNavigation = enabled
+    this._repaintCompletion()
+  }
+
   protected override onEditorKeyDown(event: KeyboardEvent, _session: TextEditSessionApi): boolean {
-    if (this._inlineSuggestions && event.key === 'Escape'
-      && (this._quickSuggestionsTimer || this._completionSession.state === 'loading')) {
+    if (this.tabNavigates && event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      this.closeCompletion()
+      this.closeHover()
+      this.closeSignatureHelp()
+      return false
+    }
+    if (this.singleLine) {
+      if (event.key === 'Escape' && this._completionSession.active) {
+        event.preventDefault()
+        this.closeCompletion()
+        return true
+      }
+      if (event.key === 'Enter' && !event.altKey) {
+        event.preventDefault()
+        const modified = event.ctrlKey || event.metaKey
+        if (this._completionSession.active) {
+          if (!modified && this._completionSession.hasConfirmationIntent && this.acceptSelectedCompletion()) return true
+          this.closeCompletion()
+        } else if (!modified && !event.repeat && !this.readonly) {
+          this.closeCompletion()
+          this._onSingleLineSubmit?.(this.value)
+        }
+        return true
+      }
+    }
+    if (event.key === 'Escape'
+      && (this._quickSuggestionsTimer || (this._completionSession.active && !this.completionVisible))) {
       event.preventDefault()
       this.closeCompletion()
       return true
+    }
+    if (this._strictCompletion && (event.key === 'Enter' || event.key === 'Tab')
+      && (this._quickSuggestionsTimer || this._completionSession.state === 'loading')) {
+      this.closeCompletion()
+      return false
     }
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key === ' ') {
       event.preventDefault()
@@ -1535,30 +1781,37 @@ export class RenderCodeEditor<TContext = unknown>
       return true
     }
     if (this.completionVisible) {
+      if (event.key === 'F1' && this._completionPopup.focusDetails()) {
+        event.preventDefault()
+        return true
+      }
+      const verticalArrow = event.key === 'ArrowDown' || event.key === 'ArrowUp'
+      if (this._strictCompletion && (
+        event.key === 'Home' || event.key === 'End' ||
+        (verticalArrow && (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey)) ||
+        (event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'))
+      )) {
+        this.closeCompletion()
+        return false
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         this.closeCompletion()
         return true
       }
-      if (event.key === 'ArrowDown') {
+      if (verticalArrow) {
         event.preventDefault()
-        this.moveCompletionSelection(1)
-        return true
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault()
-        this.moveCompletionSelection(-1)
+        this.moveCompletionSelection(event.key === 'ArrowDown' ? 1 : -1)
         return true
       }
       if (event.key === 'PageDown' || event.key === 'PageUp') {
         event.preventDefault()
-        this._completionSession.setVisibleCount(this._completionRowCapacity())
-        if (this._completionSession.moveSelectionPage(event.key === 'PageDown' ? 1 : -1)) this.markNeedsPaint()
+        if (this._completionSession.moveSelectionPage(event.key === 'PageDown' ? 1 : -1)) this._repaintCompletion()
         return true
       }
       if (event.key === 'Home' || event.key === 'End') {
         event.preventDefault()
-        if (this._completionSession.moveSelectionBoundary(event.key === 'Home' ? 'start' : 'end')) this.markNeedsPaint()
+        if (this._completionSession.moveSelectionBoundary(event.key === 'Home' ? 'start' : 'end')) this._repaintCompletion()
         return true
       }
       if (event.key === 'Enter') {
@@ -1572,11 +1825,15 @@ export class RenderCodeEditor<TContext = unknown>
           this.closeCompletion()
           return false
         }
-        event.preventDefault()
-        return this.acceptSelectedCompletion()
+        if (this.acceptSelectedCompletion()) {
+          event.preventDefault()
+          return true
+        }
+        this.closeCompletion()
+        return false
       }
       if (event.key === 'Tab') {
-        if (this._inlineSuggestions && (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey)) {
+        if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
           this.closeCompletion()
           return false
         }
@@ -1584,8 +1841,12 @@ export class RenderCodeEditor<TContext = unknown>
           this.closeCompletion()
           return false
         }
-        event.preventDefault()
-        return this.acceptSelectedCompletion()
+        if (this.acceptSelectedCompletion()) {
+          event.preventDefault()
+          return true
+        }
+        this.closeCompletion()
+        return false
       }
       if (event.key.length === 1 && event.key.trim() === '') {
         this._suppressNextCompletionTrigger = !this._isCompletionQuickSuggestionCharacter(event.key)
@@ -1593,14 +1854,23 @@ export class RenderCodeEditor<TContext = unknown>
         return false
       }
       const selected = this._completionSession.currentItem ?? null
-      if (selected && event.key.length === 1 && event.key.trim() !== '' && selected.commitCharacters?.includes(event.key)) {
-        event.preventDefault()
-        return this.acceptSelectedCompletion({ commitCharacter: event.key })
+      if (!this._strictCompletion && selected && event.key.length === 1 && event.key.trim() !== '' &&
+        !event.ctrlKey && !event.metaKey && !event.altKey && selected.commitCharacters?.includes(event.key)) {
+        if (this.acceptSelectedCompletion({ commitCharacter: event.key })) {
+          event.preventDefault()
+          return true
+        }
+        this.closeCompletion()
       }
     }
     if (event.key === 'Escape' && this._signatureHelpSession.active) {
       event.preventDefault()
       this.closeSignatureHelp()
+      return true
+    }
+    if (event.key === 'Escape' && (this._hoverTimer || this._hoverRequestPosition || this._hoverInfo)) {
+      event.preventDefault()
+      this.closeHover()
       return true
     }
     if (this.signatureHelpVisible && this.signatureHelpInfo!.signatures.length > 1) {
@@ -1666,12 +1936,14 @@ export class RenderCodeEditor<TContext = unknown>
     handle: CodeEditorCompletionRequestHandle,
     result: CodeEditorCompletionResult,
     position: TextPosition,
+    failed: boolean,
   ): void {
     const items = Array.isArray(result) ? result : result.items
     const shared = Array.isArray(result) ? undefined : result.range
     const validItems = items.filter(item => {
       const range = item.range ?? shared
-      return !range || this._validCompletionRange(range, position)
+      return this.controller.acceptsText(item.insertText ?? item.label) &&
+        (!range || this._validCompletionRange(range, position))
     })
     const filtered = Array.isArray(result) ? validItems : {
       ...result,
@@ -1684,6 +1956,7 @@ export class RenderCodeEditor<TContext = unknown>
       fallbackRange,
       currentPrefix,
       defaultValidFor: completionValidFor(this._completionWordPattern),
+      failed,
       selectionPolicy: handle.invocationReason === 'context-boundary' && currentPrefix.length === 0
         ? 'defer-selection'
         : 'preselect-first',
@@ -1817,10 +2090,10 @@ export class RenderCodeEditor<TContext = unknown>
     result: CodeEditorCompletionResult,
     position: TextPosition,
   ): TextRange {
-    if (!Array.isArray(result) && result.range) return normalizeRange(result.range.start, result.range.end)
+    if (!Array.isArray(result) && result.range) return result.range
     const items = Array.isArray(result) ? result : result.items
     const itemRange = items.find(item => item.range)?.range
-    if (itemRange) return normalizeRange(itemRange.start, itemRange.end)
+    if (itemRange) return itemRange
     return this._wordRangeAt(position)
   }
 
@@ -1840,7 +2113,16 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   private _publishCompletionSession(): void {
+    const root = this.completionVisible || this.completionStatusMessage ? this._resolveSemanticPopupAnchorRoot() : null
+    if (root) this._completionPopup.show(this, root)
+    else this._completionPopup.hide()
     this._onCompletionsChange?.(this.completionItems)
+    this.markNeedsPaint()
+  }
+
+  private _repaintCompletion(): void {
+    this._completionPopup.cancelPress()
+    this._completionPopup.invalidate()
     this.markNeedsPaint()
   }
 
@@ -1927,49 +2209,23 @@ export class RenderCodeEditor<TContext = unknown>
   private _shouldAcceptCompletionOnEnter(): boolean {
     if (this._acceptSuggestionOnEnter === 'on' || this._acceptSuggestionOnEnter === 'always') return true
     if (this._acceptSuggestionOnEnter === 'off' || this._acceptSuggestionOnEnter === 'never') return false
-    return this._completionSession.activation === 'manual' || this._completionSession.selectionTouched
+    return this._completionSession.hasConfirmationIntent
   }
 
-  private _completionRowCapacity(): number {
-    const availableHeight = Math.max(0, this.size.height - 8 - COMPLETION_POPUP_PADDING * 2)
-    if (availableHeight <= 0) return 1
-    return Math.max(1, Math.min(COMPLETION_MAX_VISIBLE_ITEMS, Math.floor(availableHeight / COMPLETION_ROW_HEIGHT)))
-  }
-
-  private get _completionVisibleStartIndex(): number {
-    return this._completionSession.visibleStart
-  }
-
-  private _completionPopupRect(): { x: number; y: number; width: number; height: number; rowCount: number; rowHeight: number } | null {
-    if (!this.completionVisible || this._completionSession.items.length === 0) return null
-    const anchor = this.positionToGlobalRect(this.controller.cursor)
-    if (!anchor) return null
-    const availableWidth = Math.max(0, this.size.width - 8)
-    const availableHeight = Math.max(0, this.size.height - 8)
-    if (availableWidth <= 0 || availableHeight <= 0) return null
-    const rowCount = Math.min(this._completionRowCapacity(), this._completionSession.items.length)
-    const contentHeight = Math.max(1, availableHeight - COMPLETION_POPUP_PADDING * 2)
-    const rowHeight = Math.max(1, Math.min(COMPLETION_ROW_HEIGHT, Math.floor(contentHeight / rowCount)))
-    const width = Math.min(COMPLETION_POPUP_WIDTH, availableWidth)
-    const height = Math.min(availableHeight, COMPLETION_POPUP_PADDING * 2 + rowCount * rowHeight)
-    const minX = this.globalOffset.x + 4
-    const minY = this.globalOffset.y + 4
-    const maxX = minX + availableWidth - width
-    const maxY = minY + availableHeight - height
-    const belowY = anchor.y + anchor.height + 2
-    const aboveY = anchor.y - height - 2
-    const spaceBelow = maxY + height - belowY
-    const spaceAbove = anchor.y - 2 - minY
-    const preferredY = spaceBelow >= height || spaceBelow >= spaceAbove ? belowY : aboveY
-    this._completionSession.setVisibleCount(rowCount)
-    return {
-      x: Math.max(minX, Math.min(anchor.x, maxX)),
-      y: Math.max(minY, Math.min(preferredY, maxY)),
-      width,
-      height,
-      rowCount,
-      rowHeight,
+  private _completionAnchor(): { x: number; line: Rect } | null {
+    const position = this._completionSession.currentItem?.range?.start ?? this._completionSession.range?.start
+      ?? this._completionCursorPosition
+    const line = this.positionToGlobalRect(this.controller.cursor)
+    const start = position && this.positionToGlobalRect(position)
+    if (!line || !start) return null
+    const bounds = this._selectionViewportBounds()
+    let viewport = { x: bounds.left, y: bounds.top, width: bounds.right - bounds.left, height: bounds.bottom - bounds.top }
+    for (let node: RenderObject = this; node.parent; node = node.parent) {
+      const clip = node.parent.animationContentClip
+      if (clip) viewport = intersectRects(viewport, clip)
     }
+    if (!rectsStrictlyIntersect(line, viewport) || !rectsStrictlyIntersect(start, viewport)) return null
+    return { x: start.x, line }
   }
 
   private _presentHoverCard(hover: CodeEditorHover): void {
@@ -2027,8 +2283,9 @@ export class RenderCodeEditor<TContext = unknown>
       fallbackPlacements: this._hoverPlacement === 'below' ? ['top-start'] : ['left-start', 'bottom-start', 'top-start'],
       overflowPreference: 'largest-space',
       minWidth: 220,
-      maxWidth: 560,
-      maxHeight: 360,
+      contentPadding: 12,
+      maxWidth: 480,
+      maxHeight: 320,
       closeDelayMs: this._hoverCardCloseDelayMs,
       onDismiss: () => {
         if (presentationSeq === this._hoverCardPresentationSeq) this._handleHoverCardDismissed()
@@ -2067,7 +2324,7 @@ export class RenderCodeEditor<TContext = unknown>
         : undefined,
       placement: 'top-start',
       overflowPreference: 'largest-space',
-      maxWidth: 460,
+      maxWidth: 340,
       delay: 0,
       onDismiss: () => {
         if (presentationSeq === this._signatureTooltipPresentationSeq) {
@@ -2202,87 +2459,6 @@ export class RenderCodeEditor<TContext = unknown>
     return {
       lines: [...content.debugState().lines],
       rect: { ...tooltip.rect },
-    }
-  }
-
-  private _completionIndexAt(position: Offset): number {
-    const rect = this._completionPopupRect()
-    if (!rect) return -1
-    if (
-      position.x < rect.x ||
-      position.x > rect.x + rect.width ||
-      position.y < rect.y ||
-      position.y > rect.y + rect.height
-    ) return -1
-    const row = Math.floor((position.y - rect.y - COMPLETION_POPUP_PADDING) / rect.rowHeight)
-    if (row < 0 || row >= rect.rowCount) return -1
-    return this._completionSession.itemIndexAtVisibleRow(row)
-  }
-
-  private _paintCompletionPopup(context: PaintContext, offset: Offset): void {
-    const globalRect = this._completionPopupRect()
-    if (!globalRect) return
-    const dl = new DrawList(context)
-    const rect = {
-      x: offset.x + (globalRect.x - this.globalOffset.x),
-      y: offset.y + (globalRect.y - this.globalOffset.y),
-      width: globalRect.width,
-      height: globalRect.height,
-    }
-    const theme = context.theme
-    dl.fillRect(rect.x, rect.y, rect.width, rect.height, theme.surfacePanel, 4)
-    dl.strokeRect(rect.x, rect.y, rect.width, rect.height, theme.borderSubtle, 1, 4)
-    const visibleItems = this._completionSession.visibleItems()
-    for (let index = 0; index < visibleItems.length; index += 1) {
-      const item = visibleItems[index]!
-      const rowY = rect.y + COMPLETION_POPUP_PADDING + index * globalRect.rowHeight
-      const selected = this._completionVisibleStartIndex + index === this._completionSession.selectedIndex
-      if (selected) {
-        dl.fillRect(rect.x + 4, rowY, rect.width - 8, globalRect.rowHeight, theme.accentPrimary, 3)
-      }
-      const textColor = selected ? theme.textOnAccent : theme.textPrimary
-      const metaColor = selected ? theme.textOnAccent : theme.textSecondary
-      const textX = rect.x + 10
-      const kindText = item.kind ?? ''
-      const kindWidth = kindText
-        ? Math.min(92, fitSingleLineText(kindText, 92, 11, theme.fontFamily).width)
-        : 0
-      const kindX = rect.x + rect.width - 12 - kindWidth
-      const labelMaxWidth = Math.max(24, kindText ? kindX - textX - 10 : rect.width - 22)
-      const compactRow = globalRect.rowHeight < 32
-      paintSingleLineText(dl, {
-        text: item.label,
-        x: textX,
-        y: compactRow ? rowY + globalRect.rowHeight / 2 : rowY + 13,
-        maxWidth: labelMaxWidth,
-        color: textColor,
-        fontSize: 12,
-        fontFamily: theme.fontFamily,
-        fontWeight: selected ? '600' : undefined,
-      })
-      if (item.kind) {
-        paintSingleLineText(dl, {
-          text: item.kind,
-          x: rect.x + rect.width - 12,
-          y: compactRow ? rowY + globalRect.rowHeight / 2 : rowY + 13,
-          maxWidth: 92,
-          color: metaColor,
-          fontSize: 11,
-          fontFamily: theme.fontFamily,
-          align: 'right',
-        })
-      }
-      if (item.detail && !compactRow) {
-        paintSingleLineText(dl, {
-          text: item.detail,
-          x: textX,
-          y: rowY + 29,
-          maxWidth: rect.width - 22,
-          color: metaColor,
-          fontSize: 11,
-          fontFamily: theme.fontFamily,
-        })
-      }
     }
   }
 
@@ -2534,11 +2710,4 @@ function isValidDocumentPosition(position: TextPosition, document: TextDocumentM
 function rangeLength(range: TextRange): number {
   if (range.start.line === range.end.line) return range.end.column - range.start.column
   return (range.end.line - range.start.line) * 100000 + range.end.column - range.start.column
-}
-
-function startOfDocumentRange(): TextRange {
-  return {
-    start: { line: 0, column: 0 },
-    end: { line: 0, column: 1 },
-  }
 }

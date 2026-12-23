@@ -982,8 +982,12 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
         }
       }
     }
+    return this.scrollVerticallyBy(event.deltaY)
+  }
+
+  protected scrollVerticallyBy(delta: number): boolean {
     const before = this._scrollY
-    this._scrollY = clamp(this._scrollY + event.deltaY, 0, this._maxScrollY())
+    this._scrollY = clamp(this._scrollY + delta, 0, this._maxScrollY())
     if (this._scrollY === before) return this._contentHeight > this.size.height
     this._clearPaintedInteractionDebug()
     this.markNeedsPaint()
@@ -2089,7 +2093,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
   }
 
   private _clearInteractionState(): void {
-    if (typeof window !== 'undefined' && FocusManager.instance.current === this) {
+    if (FocusManager.available && FocusManager.instance.current === this) {
       FocusManager.instance.clearFocusOf(this)
     } else if (this._focused) {
       this.focusOut()

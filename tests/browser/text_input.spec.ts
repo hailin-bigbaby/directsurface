@@ -75,3 +75,92 @@ test('IME preview, cancel, commit and undo preserve the multiline replacement ra
   expect(await value()).toBe('abc\ndef')
   await expect(page.locator('#__ds_ui_input__')).toHaveJSProperty('selectionEnd', 7)
 })
+
+test('single-line completions return from details, commit once and release Tab', async ({ page }) => {
+  await page.goto('/')
+  await page.waitForFunction(() => !!(window as any).renderingUnderTest)
+  const state = await page.evaluateHandle(() => {
+    const a = renderingUnderTest
+    document.body.innerHTML = '<canvas id="app" style="position:fixed;inset:0;width:100%;height:100%"></canvas>'
+    const panel = new a.RenderStackPanel({ padding: 20, spacing: 12 })
+    const submitted: string[] = []
+    const field = new a.RenderCodeEditor({
+      singleLine: true, value: 'SU', completionCommitPolicy: 'strict',
+      languageAdapter: { getCompletions: () => [
+        { label: 'SUM', detail: 'Add values' }, { label: 'SUMIF', detail: 'Add matching values' },
+      ] },
+      onSingleLineSubmit: value => submitted.push(value),
+    })
+    const next = new a.RenderTextBox({})
+    panel.addChild(field)
+    panel.addChild(next)
+    const main = new a.RenderWindow({ title: 'Expressions', chrome: 'none' })
+    main.addChild(panel)
+    a.Application.mount('#app').run(main)
+    return { field, next, submitted, focus: a.FocusManager.instance }
+  })
+  await expect.poll(() => state.evaluate(({ field }) => field.size.height)).toBeGreaterThan(0)
+  await state.evaluate(async ({ field, focus }) => {
+    focus.setFocus(field)
+    field.controller.setCursor({ line: 0, column: 2 })
+    await field.triggerCompletion()
+  })
+  await expect.poll(() => state.evaluate(({ field }) => !!field.debugState().completionDetailRect)).toBe(true)
+  await page.keyboard.press('F1')
+  expect(await state.evaluate(({ field }) => field.debugState().completionDetailFocused)).toBe(true)
+  await page.keyboard.press('Escape')
+  expect(await state.evaluate(({ field }) => field.isFocused && field.completionVisible)).toBe(true)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  expect(await state.evaluate(({ field, submitted }) => [field.value, submitted])).toEqual(['SUMIF', []])
+  await page.keyboard.press('Enter')
+  expect(await state.evaluate(({ submitted }) => submitted)).toEqual(['SUMIF'])
+  await page.keyboard.press('Tab')
+  expect(await state.evaluate(({ focus, next }) => focus.current === next)).toBe(true)
+})
+
+test('late completions cannot edit an inactive document or reopen after Escape', async ({ page }) => {
+  await page.goto('/')
+  await page.waitForFunction(() => !!(window as any).renderingUnderTest)
+  const results = await page.evaluate(async () => {
+    const a = renderingUnderTest
+    document.body.innerHTML = '<canvas id="app" style="position:fixed;inset:0;width:100%;height:100%"></canvas>'
+    const panel = new a.RenderStackPanel({})
+    const field = new a.RenderCodeEditor({ value: 'a' })
+    field.height = 180
+    const other = new a.RenderTextBox({})
+    panel.addChild(field)
+    panel.addChild(other)
+    const main = new a.RenderWindow({ title: 'Notes', chrome: 'none' })
+    main.addChild(panel)
+    a.Application.mount('#app').run(main)
+    const focus = a.FocusManager.instance
+    const results = []
+    for (const action of ['blur', 'escape', 'hide']) {
+      focus.setFocus(field)
+      field.controller.setCursor({ line: 0, column: 1 })
+      let resolve!: (items: { label: string }[]) => void
+      let signal!: AbortSignal
+      field.setLanguageAdapter({
+        getCompletions: (_text, _pos, _ctx, request) => {
+          signal = request!.signal
+          return new Promise<{ label: string }[]>(done => { resolve = done })
+        },
+      })
+      const pending = field.triggerCompletion()
+      if (action === 'blur') focus.setFocus(other)
+      if (action === 'escape') document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      if (action === 'hide') panel.visible = false
+      resolve([{ label: 'apple' }])
+      await pending
+      results.push([action, signal.aborted, field.isFocused, field.completionVisible, field.acceptSelectedCompletion(), field.value])
+    }
+    return results
+  })
+  expect(results).toEqual([
+    ['blur', true, false, false, false, 'a'],
+    ['escape', true, true, false, false, 'a'],
+    ['hide', true, false, false, false, 'a'],
+  ])
+})

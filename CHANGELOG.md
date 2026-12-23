@@ -4,6 +4,10 @@
 
 ## 0.6.0
 
+- Add single-line expressions, strict completion commits and keyboard navigation between the editor and its completion details.
+- Cancel late suggestions on blur, Escape or ancestor hiding. Smart Enter now requires a fresh choice after filtering changes the selected item.
+- Separate service failures from source diagnostics, navigate reported problems and index semantic highlighting by line.
+
 - Keep composition keystrokes with the IME, discard pending format and rename results on read-only transitions, and validate completion ranges before editing.
 - Support per-document tab commands and a quick-access subset for toolbars and overflow menus.
 - Reuse the numeric text collator for DataGrid sorting and filter choices.

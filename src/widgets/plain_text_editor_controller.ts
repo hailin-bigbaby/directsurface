@@ -31,6 +31,7 @@ export interface PlainTextEditorControllerOptions {
   value?: string
   document?: TextDocumentModel
   language?: string
+  singleLine?: boolean
   onChange?: (value: string) => void
   onDocumentChange?: (change: PlainTextEditorChange) => void
 }
@@ -85,6 +86,7 @@ const DEFAULT_HISTORY_LIMIT = 200
 
 export class PlainTextEditorController {
   readonly document: TextDocumentModel
+  readonly singleLine: boolean
   readonly folding = new FoldingModel()
   onChange?: (value: string) => void
   onDocumentChange?: (change: PlainTextEditorChange) => void
@@ -103,6 +105,8 @@ export class PlainTextEditorController {
 
   constructor(options: PlainTextEditorControllerOptions = {}) {
     this.document = options.document ?? new LineArrayTextDocument(options.value ?? '')
+    this.singleLine = options.singleLine ?? false
+    if (this.singleLine && this.document.lineCount > 1) throw new Error('A single-line editor requires a single-line document.')
     this._tokenizer = tokenizerForLanguage(options.language ?? 'plain')
     this.onChange = options.onChange
     this.onDocumentChange = options.onDocumentChange
@@ -114,6 +118,10 @@ export class PlainTextEditorController {
 
   get value(): string {
     return this.document.getText()
+  }
+
+  acceptsText(text: string): boolean {
+    return !this.singleLine || !/[\r\n]/.test(text)
   }
 
   subscribeChange(listener: PlainTextEditorChangeListener): () => void {
@@ -159,6 +167,7 @@ export class PlainTextEditorController {
   }
 
   setValue(value: string): void {
+    if (!this.acceptsText(value)) return
     if (!(this.document instanceof LineArrayTextDocument)) {
       this._historySuspended = true
       try {
@@ -612,6 +621,7 @@ export class PlainTextEditorController {
     newText: string,
     selectionAfter?: TextPosition,
   ): TextEditResult | null {
+    if (!this.acceptsText(newText)) return null
     const normalized = normalizeRange(
       clampPosition(range.start, this.document),
       clampPosition(range.end, this.document),

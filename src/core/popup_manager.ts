@@ -26,6 +26,7 @@ export interface PopupContext {
   animationClock?: AnimationClock
   /** @internal Pause timers while the host is hidden. */
   hostHidden?: boolean
+  occludingWindows?: readonly Rect[]
   theme: ResolvedTheme
   viewport: PopupViewport
   setCursor?: (cursor: string) => void

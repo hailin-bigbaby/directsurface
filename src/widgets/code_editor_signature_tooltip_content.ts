@@ -1,5 +1,6 @@
 import { cloneSignatureHelp } from './code_editor_signature_help_session'
 import type { BoxConstraints, LayoutContext, Offset, RenderObject } from '../core/render_object'
+import { TextMeasurer } from '../core/text_measurer'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { resolveThemeTypography } from '../theme/theme'
@@ -10,7 +11,7 @@ import {
   type CodeEditorSignatureHelpLayout,
 } from './code_editor_signature_help_layout'
 
-const SIGNATURE_LINE_HEIGHT = 18
+const SIGNATURE_LINE_HEIGHT = 20
 
 export interface CodeEditorSignatureTooltipContentDebugState {
   lines: readonly string[]
@@ -37,11 +38,12 @@ export class RenderCodeEditorSignatureTooltipContent extends RenderBox {
     const typography = resolveThemeTypography(context.theme)
     this._layout = layoutCodeEditorSignatureHelp(
       this._help,
-      { width: constraints.maxWidth, height: constraints.maxHeight },
+      { width: constraints.maxWidth, height: Math.min(240, constraints.maxHeight) },
       {
         fontFamily: context.theme.fontFamily,
         codeFontFamily: typography.monoFontFamily,
         lineHeight: SIGNATURE_LINE_HEIGHT,
+        signatureFontSize: 13, bodyFontSize: 13,
       },
       {
         contentPadding: 0,
@@ -65,6 +67,15 @@ export class RenderCodeEditorSignatureTooltipContent extends RenderBox {
         : line.kind === 'parameter'
           ? theme.textAccent
           : theme.textSecondary
+      if (line.kind === 'parameter') {
+        const name = this._help.signatures[this._help.activeSignature]?.parameters[this._help.activeParameter]?.label
+        const start = name ? line.text.lastIndexOf(name) : -1
+        if (name && start >= 0) {
+          const x = offset.x + TextMeasurer.measureWidth(line.text.slice(0, start), line.fontSize, line.fontFamily, line.fontWeight)
+          const y = offset.y + (index + 1) * SIGNATURE_LINE_HEIGHT - 2
+          dl.line(x, y, x + TextMeasurer.measureWidth(name, line.fontSize, line.fontFamily, line.fontWeight), y, color)
+        }
+      }
       dl.fillText(
         line.text,
         offset.x,

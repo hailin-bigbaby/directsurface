@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FocusManager } from '../core/focus_manager'
+import { RenderTextBox } from './text_field'
+import { RenderStackPanel } from '../layout/render_flex'
+import { FocusManager, FocusScope, FocusScopeType } from '../core/focus_manager'
 import { InputComposer } from '../core/input_composer'
 import { PipelineOwner, type BoxConstraints, type RenderObject } from '../core/render_object'
 import { PopupManager } from '../core/popup_manager'
@@ -26,7 +28,7 @@ const constraints: BoxConstraints = {
   minHeight: 0,
   maxHeight: 120,
 }
-const COMPLETION_TEST_POPUP_PADDING = 6
+const COMPLETION_TEST_POPUP_PADDING = 8
 
 afterEach(() => {
   FocusManager.instance.dispose()
@@ -329,6 +331,7 @@ describe('RenderCodeEditor signature help integration', () => {
     editor.attach(new PipelineOwner({}, ImGuiDarkTheme))
     editor.layout({ minWidth: 0, maxWidth: 360, minHeight: 0, maxHeight: 300 }, false, { theme: ImGuiDarkTheme })
     editor.controller.setCursor({ line: 0, column: 3 })
+    editor.focusIn()
     await editor.triggerSignatureHelp()
     expect(((editor as any)._signatureTooltip as TooltipManager).debugState().popupOpen).toBe(true)
 
@@ -797,6 +800,20 @@ function mockCanvasContext(): CanvasRenderingContext2D {
   } as unknown as CanvasRenderingContext2D
 }
 
+function mountCompletionEditor(editor: RenderCodeEditor, viewport = { width: 900, height: 520 }, size = { width: 320, height: 120 }): void {
+  editor.attach(new PipelineOwner({}, ImGuiDarkTheme))
+  editor.layout({ minWidth: size.width, maxWidth: size.width, minHeight: size.height, maxHeight: size.height },
+    false, { theme: ImGuiDarkTheme })
+  PopupManager.instance.setContextProvider(() => ({ theme: ImGuiDarkTheme, viewport: { ...viewport, dpr: 1 } }))
+  FocusManager.instance.setRootResolver(() => [editor])
+  FocusManager.instance.setFocus(editor)
+}
+
+function paintCompletionOverlay(context = mockCanvasContext()): CanvasRenderingContext2D {
+  PopupManager.instance.paintLayer(new PaintContext(context, ImGuiDarkTheme), 'overlay')
+  return context
+}
+
 describe('RenderCodeEditor', () => {
   it('does not refresh document language features for cursor-only controller changes', async () => {
     const getDiagnostics = vi.fn(() => [])
@@ -905,6 +922,18 @@ describe('RenderCodeEditor', () => {
     expect(editor.value).toBe('规则 儿童禁用')
     expect(editor.debugState().semanticTokenCount).toBe(1)
 
+    editor.dispose()
+  })
+
+  it('indexes a cross-line semantic range and discards it on snapshot replacement', () => {
+    const editor = new RenderCodeEditor({ value: 'abc\ndef\nghi' })
+    editor.setSemanticTokens([{ type: 'comment', range: { start: { line: 0, column: 2 }, end: { line: 2, column: 1 } } }])
+    const tokens = (line: number) => (editor as any)._semanticLineTokens({ line, lineText: editor.controller.document.getLine(line) })
+    expect(tokens(0)).toEqual([{ startColumn: 2, endColumn: 3, type: 'comment' }])
+    expect(tokens(1)).toEqual([{ startColumn: 0, endColumn: 3, type: 'comment' }])
+    expect(tokens(2)).toEqual([{ startColumn: 0, endColumn: 1, type: 'comment' }])
+    editor.setSemanticTokens([])
+    expect(tokens(1)).toBeNull()
     editor.dispose()
   })
 
@@ -1043,7 +1072,7 @@ describe('RenderCodeEditor', () => {
     editor.dispose()
   })
 
-  it('turns language adapter diagnostic failures into editor diagnostics', async () => {
+  it('reports a language service failure without a fabricated source range', async () => {
     const editor = new RenderCodeEditor({
       value: 'x',
       languageAdapter: {
@@ -1055,12 +1084,71 @@ describe('RenderCodeEditor', () => {
 
     const diagnostics = await editor.validateNow()
 
-    expect(diagnostics).toMatchObject([{
-      severity: 'error',
-      message: 'language service unavailable',
-      source: 'language-adapter',
-    }])
+    expect(diagnostics).toEqual([])
+    expect(editor.decorations).toEqual([])
+    expect(editor.navigateDiagnostic('next')).toBeUndefined()
+    expect(editor.diagnosticAnalysis).toMatchObject({
+      state: 'failed', sources: [{ source: 'language-adapter', state: 'failed', message: 'language service unavailable' }],
+    })
 
+    editor.dispose()
+  })
+
+  it('navigates separate diagnostic messages at the same source position', () => {
+    const editor = new RenderCodeEditor({ value: 'x;' })
+    const range = { start: { line: 0, column: 1 }, end: { line: 0, column: 2 } }
+    editor.setDiagnostics([{ range, message: 'syntax issue' }, { range, message: 'semantic issue' }])
+    expect(editor.navigateDiagnostic('next')?.message).toBe('syntax issue')
+    expect(editor.navigateDiagnostic('next')?.message).toBe('semantic issue')
+    expect(editor.navigateDiagnostic('previous')?.message).toBe('syntax issue')
+    expect(editor.controller.selection).toEqual(range)
+    editor.dispose()
+  })
+
+  it.each([false, true])('publishes only current diagnostic ranges and status after a same-source context switch (old failure %s)', async oldFails => {
+    const range = { start: { line: 0, column: 0 }, end: { line: 0, column: 1 } }
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const published = vi.fn()
+    const editor = new RenderCodeEditor({
+      value: 'x',
+      languageContext: 'initial',
+      languageAdapter: {
+        async getDiagnostics(_source, context, request) {
+          if (context === 'old') {
+            await gate
+            if (oldFails) throw new Error('Old failure')
+            return [{ range, message: 'Old issue' }]
+          }
+          if (context === 'initial') return [{ range, message: 'Initial issue' }]
+          if (oldFails) return []
+          request?.reportSources([
+            { source: 'syntax', state: 'complete' },
+            { source: 'semantic', state: 'failed', message: 'Current semantic failure' },
+          ])
+          return [{ range, message: 'Current syntax issue' }]
+        },
+      },
+      onDiagnosticAnalysisChange: published,
+    })
+    await editor.validateNow()
+    expect(editor.decorations).toHaveLength(1)
+    editor.setLanguageContext('old')
+    const oldRequest = editor.validateNow()
+    expect(editor.diagnosticAnalysis.state).toBe('analyzing')
+    expect(editor.decorations).toEqual([])
+    editor.setLanguageContext('new')
+    const expected = await editor.validateNow()
+    const current = editor.diagnosticAnalysis
+    expect(current.state).toBe(oldFails ? 'clean' : 'partial-failure')
+    expect(editor.value).toBe('x')
+    const notifications = published.mock.calls.length
+
+    release()
+    await oldRequest
+    expect(editor.diagnosticAnalysis).toEqual(current)
+    expect(editor.diagnostics).toEqual(expected)
+    expect(published).toHaveBeenCalledTimes(notifications)
     editor.dispose()
   })
 
@@ -1665,61 +1753,231 @@ describe('RenderCodeEditor', () => {
     editor.dispose()
   })
 
-  it('paints completion label and long detail on separate fitted lines', async () => {
+  it.each([false, true])('shows active candidate details and restores editor focus with modal scope %s', async modal => {
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
-    const fillText = vi.fn()
-    const ctx = {
-      save: vi.fn(),
-      restore: vi.fn(),
-      fillRect: vi.fn(),
-      strokeRect: vi.fn(),
-      beginPath: vi.fn(),
-      roundRect: vi.fn(),
-      fill: vi.fn(),
-      stroke: vi.fn(),
-      fillText,
-      measureText: vi.fn((text: string) => ({ width: String(text).length * 8 })),
-      set fillStyle(_value: string) {},
-      get fillStyle() { return '' },
-      set strokeStyle(_value: string) {},
-      get strokeStyle() { return '' },
-      set font(_value: string) {},
-      get font() { return '' },
-      set textAlign(_value: CanvasTextAlign) {},
-      get textAlign() { return 'left' as CanvasTextAlign },
-      set textBaseline(_value: CanvasTextBaseline) {},
-      get textBaseline() { return 'middle' as CanvasTextBaseline },
-      lineWidth: 1,
-    } as unknown as CanvasRenderingContext2D
     const editor = new RenderCodeEditor({
-      value: '订单.商品 属于 ',
-      lineHeight: 16,
-      fontSize: 12,
+      value: 'ctx.',
       languageAdapter: {
-        getCompletions: () => [{
-          label: '办公区常用耗材类集合',
-          kind: 'dataset',
-          detail: '商品集合 | ITEMS:ITEMS_STATIONERY_COMMON | 办公区常用耗材类 | 商品 128 个',
-        }],
+        getCompletions: () => [
+          { label: 'band', detail: 'Current band', documentation: 'The current group for this event.' },
+          { label: 'row', detail: 'Data row' },
+          { label: 'object' },
+        ],
       },
     })
-    editor.layout({ minWidth: 0, maxWidth: 520, minHeight: 0, maxHeight: 240 }, false, { theme: ImGuiDarkTheme })
+    const viewport = { width: 900, height: 520 }
+    mountCompletionEditor(editor, viewport)
+    const focus = FocusManager.instance
+    if (modal) {
+      const scope = new FocusScope(FocusScopeType.Modal)
+      scope.setFocusRoots([editor])
+      scope.setFocusables([editor])
+      focus.pushScope(scope)
+      focus.setFocus(editor)
+    }
+    const cursor = { line: 0, column: 4 }
+    editor.controller.setCursor(cursor)
+    await editor.triggerCompletion()
+    const paintedText = () => vi.mocked(paintCompletionOverlay().fillText).mock.calls.map(([text]) => String(text))
+    expect(paintedText()).toEqual(expect.arrayContaining(['Current band', 'F1 查看详情']))
+    const { completionPopup, completionDetailRect } = editor.debugState()
+    expect(completionDetailRect!.x).toBeGreaterThan(completionPopup!.x + completionPopup!.width)
 
-    await editor.triggerCompletion({ line: 0, column: '订单.商品 属于 '.length })
-    ;(editor as any)._paintCompletionPopup(new PaintContext(ctx, ImGuiDarkTheme), { x: 0, y: 0 })
+    editor.moveCompletionSelection(1)
+    const next = paintedText()
+    expect(next).toContain('Data row')
+    expect(next).not.toContain('Current band')
+    editor.moveCompletionSelection(1)
+    expect(paintedText()).not.toContain('F1 查看详情')
+    expect(editor.debugState().completionDetailRect).toBeNull()
 
-    const textCalls = fillText.mock.calls.map(call => ({
-      text: String(call[0]),
-      y: Number(call[2]),
-      align: String(ctx.textAlign),
+    editor.moveCompletionSelection(-1)
+    paintCompletionOverlay()
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'F1', cancelable: true }))
+    expect(editor.debugState().completionDetailFocused).toBe(true)
+    expect(editor.isFocused).toBe(false)
+    FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    expect(FocusManager.instance.current).toBe(editor)
+    expect(editor.controller.cursor).toEqual(cursor)
+    expect(editor.completionVisible).toBe(true)
+    viewport.width = 480
+    paintCompletionOverlay()
+    expect(editor.debugState().completionDetailRect!.y).toBeGreaterThan(completionPopup!.y + completionPopup!.height)
+    viewport.width = 220
+    paintCompletionOverlay()
+    expect(editor.debugState().completionDetailRect).toBeNull()
+    expect(editor.debugState().completionPopup).not.toBeNull()
+    editor.dispose()
+  })
+
+  it('keeps the candidate list and its documentation inside a bounded editor beside a field directory', async () => {
+    const editor = new RenderCodeEditor({
+      value: '{{project.', completionBoundary: 'editor',
+      languageAdapter: { getCompletions: () => [{ label: 'project.name', detail: '项目名称' }] },
+    })
+    mountCompletionEditor(editor, { width: 900, height: 520 }, { width: 440, height: 340 })
+    editor.offset = { x: 280, y: 34 }
+    await editor.triggerCompletion()
+    paintCompletionOverlay()
+    const { completionPopup: list, completionDetailRect: detail } = editor.debugState()
+    expect(list!.x).toBeGreaterThanOrEqual(editor.globalOffset.x)
+    expect(detail!.x).toBeGreaterThanOrEqual(editor.globalOffset.x)
+    expect(detail!.y).toBeGreaterThan(list!.y + list!.height)
+    expect(detail!.x + detail!.width).toBeLessThanOrEqual(editor.globalOffset.x + editor.size.width)
+    editor.dispose()
+  })
+
+  it('allows keyboard reading when details cannot fit beside or below the list', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'ctx.', languageAdapter: { getCompletions: () => [{ label: 'band', detail: 'Band' }] },
+    })
+    mountCompletionEditor(editor, { width: 220, height: 180 })
+    editor.revealPosition({ line: 0, column: 4 })
+    await editor.triggerCompletion()
+    paintCompletionOverlay()
+    expect(editor.debugState().completionDetailRect).toBeNull()
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'F1', cancelable: true }))
+    expect(editor.debugState().completionDetailFocused).toBe(true)
+    FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    paintCompletionOverlay()
+    expect(editor.debugState().completionDetailRect).toBeNull()
+    expect(editor.controller.cursor).toEqual({ line: 0, column: 4 })
+    editor.dispose()
+  })
+
+  it('keeps editor focus when a window fully covers the completion details', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'ctx.',
+      languageAdapter: { getCompletions: () => [{ label: 'object', detail: 'Current object' }] },
+    })
+    mountCompletionEditor(editor)
+    const cursor = { line: 0, column: 4 }
+    editor.controller.setCursor(cursor)
+    await editor.triggerCompletion()
+    paintCompletionOverlay()
+    const detail = editor.debugState().completionDetailRect!
+    const covers = [
+      { ...detail, width: detail.width / 2 },
+      { ...detail, x: detail.x + detail.width / 2, width: detail.width / 2 },
+    ]
+    const manager = PopupManager.instance
+    let occludingWindows = covers
+    manager.setContextProvider(() => ({
+      theme: ImGuiDarkTheme, viewport: { width: 900, height: 520, dpr: 1 }, occludingWindows,
     }))
-    const labelCall = textCalls.find(call => call.text.includes('办公区常用耗材类集合'))
-    const detailCall = textCalls.find(call => call.text.includes('商品集合'))
-    expect(labelCall).toBeTruthy()
-    expect(detailCall).toBeTruthy()
-    expect(detailCall!.y).toBeGreaterThan(labelCall!.y)
-    expect(detailCall!.text.length).toBeLessThan('商品集合 | ITEMS:ITEMS_STATIONERY_COMMON | 办公区常用耗材类 | 商品 128 个'.length)
+    const pressF1 = () => inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'F1', cancelable: true }))
 
+    pressF1()
+    expect(FocusManager.instance.current).toBe(editor)
+    expect(editor.debugState().completionDetailRect).toBeNull()
+    expect(editor.completionVisible).toBe(true)
+
+    occludingWindows = [covers[0]!]
+    pressF1()
+    expect(editor.debugState().completionDetailFocused).toBe(true)
+    occludingWindows = covers
+    paintCompletionOverlay()
+    expect(FocusManager.instance.current).toBe(editor)
+    expect(editor.debugState().completionDetailRect).toBeNull()
+    expect(editor.controller.cursor).toEqual(cursor)
+    editor.dispose()
+  })
+
+  it('clips the candidate surface and rejects hits under a covering window', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'ob', completionCommitPolicy: 'strict',
+      languageAdapter: { getCompletions: () => [{ label: 'object' }] },
+    })
+    mountCompletionEditor(editor)
+    editor.controller.setCursor({ line: 0, column: 2 })
+    await editor.triggerCompletion()
+    paintCompletionOverlay()
+    const rect = editor.debugState().completionPopup!
+    const cover = { x: rect.x + 100, y: rect.y, width: 250, height: 100 }
+    const manager = PopupManager.instance
+    manager.setContextProvider(() => ({
+      theme: ImGuiDarkTheme, viewport: { width: 900, height: 520, dpr: 1 }, occludingWindows: [cover],
+    }))
+    const canvas = paintCompletionOverlay()
+    expect(canvas.rect).toHaveBeenCalledWith(0, cover.y, cover.x, cover.height)
+
+    const position = { x: rect.x + 140, y: rect.y + 18 }
+    const pointer = { pointerId: 1, position }
+    expect(manager.handlePointerDown({ ...pointer, type: 'down' })).toBe(false)
+    manager.handlePointerUp({ ...pointer, type: 'up' })
+    expect(editor.value).toBe('ob')
+    expect(editor.controller.canUndo).toBe(false)
+
+    position.x = rect.x + 24
+    expect(manager.handlePointerDown({ ...pointer, type: 'down' })).toBe(true)
+    manager.handlePointerUp({ ...pointer, type: 'up' })
+    expect(editor.value).toBe('object')
+    expect(editor.controller.undo()).toBe(true)
+    expect(editor.value).toBe('ob')
+    editor.dispose()
+  })
+
+  it('scrolls long details by keyboard and cancels a strict press when details consume a wheel event', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'ob', completionCommitPolicy: 'strict',
+      languageAdapter: { getCompletions: () => [{
+        label: 'object',
+        documentation: Array.from({ length: 24 }, (_, i) => `Documentation line ${i + 1}`).join('\n'),
+      }] },
+    })
+    mountCompletionEditor(editor)
+    const cursor = { line: 0, column: 2 }
+    editor.controller.setCursor(cursor)
+    await editor.triggerCompletion()
+    paintCompletionOverlay()
+    const { completionPopup: list, completionDetailRect: detail } = editor.debugState()
+    const manager = PopupManager.instance
+    const position = { x: list!.x + 30, y: list!.y + 18 }
+    const pointer = { pointerId: 1, position }
+    manager.handlePointerDown({ ...pointer, type: 'down' })
+    expect(manager.handleWheel({
+      ...pointer, type: 'wheel', position: { x: detail!.x + 30, y: detail!.y + 30 }, deltaX: 0, deltaY: 90,
+    })).toBe(true)
+    manager.handlePointerUp({ ...pointer, type: 'up' })
+    expect(editor.value).toBe('ob')
+    expect(editor.controller.canUndo).toBe(false)
+
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'F1', cancelable: true }))
+    expect(editor.debugState().completionDetailFocused).toBe(true)
+    const press = (key: string) => FocusManager.instance.handleKeyDownEvent(new KeyboardEvent('keydown', { key, cancelable: true }))
+    expect(press('End')).toBe(true)
+    expect(paintCompletionOverlay().fillText).toHaveBeenCalledWith('Documentation line 24', expect.any(Number), expect.any(Number))
+    expect(press('Home')).toBe(true)
+    expect(paintCompletionOverlay().fillText).toHaveBeenCalledWith('Documentation line 1', expect.any(Number), expect.any(Number))
+    press('Escape')
+    expect(editor.controller.cursor).toEqual(cursor)
+    expect(editor.isFocused).toBe(true)
+    editor.dispose()
+  })
+
+  it('isolates the scroll track from detail padding and preserves the thumb grab point', async () => {
+    const editor = new RenderCodeEditor({ languageAdapter: {
+      getCompletions: () => Array.from({ length: 12 }, (_, i) => ({ label: 'item' + i, detail: 'Item type' })),
+    } })
+    mountCompletionEditor(editor)
+    await editor.triggerCompletion()
+    paintCompletionOverlay()
+    const layout = editor.debugState().completionPopup!
+    const detail = editor.debugState().completionDetailRect!
+    const manager = PopupManager.instance
+    const start = () => (editor as any)._completionSession.visibleStart
+    const padding = { x: detail.x + 4, y: detail.y + detail.height - 6 }
+    manager.handlePointerDown({ type: 'down', pointerId: 1, position: padding })
+    manager.handlePointerUp({ type: 'up', pointerId: 1, position: padding })
+    expect(start()).toBe(0)
+    const grab = { x: layout.x + layout.width - 5, y: layout.y + 5 + 124 }
+    manager.handlePointerDown({ type: 'down', pointerId: 1, position: grab })
+    expect(start()).toBe(0)
+    const moved = { ...grab, y: grab.y + 16 }
+    manager.handlePointerMove({ type: 'move', pointerId: 1, position: moved })
+    expect(start()).toBe(1)
+    manager.handlePointerUp({ type: 'up', pointerId: 1, position: moved })
+    expect(editor.value).toBe('')
     editor.dispose()
   })
 
@@ -1730,27 +1988,28 @@ describe('RenderCodeEditor', () => {
         getCompletions: () => Array.from({ length: 12 }, (_, index) => ({ label: `item-${index}` })),
       },
     })
-    editor.layout({ minWidth: 0, maxWidth: 640, minHeight: 0, maxHeight: 420 }, false, { theme: ImGuiDarkTheme })
+    mountCompletionEditor(editor)
     await editor.triggerCompletion()
+    paintCompletionOverlay()
 
     const preventDefault = vi.fn()
     expect((editor as any).onEditorKeyDown({ key: 'End', preventDefault } as unknown as KeyboardEvent, {})).toBe(true)
     expect(editor.debugState().selectedCompletionLabel).toBe('item-11')
     expect((editor as any)._completionSession.debugState().visibleStart).toBe(4)
 
-    const rect = (editor as any)._completionPopupRect()
-    expect(editor.onWheel({
+    const rect = editor.debugState().completionPopup!
+    expect(PopupManager.instance.handleWheel({
       type: 'wheel',
       pointerId: 1,
       position: { x: rect.x + 20, y: rect.y + 20 },
       deltaX: 0,
-      deltaY: -40,
+      deltaY: -26,
     })).toBe(true)
     expect((editor as any)._completionSession.debugState().visibleStart).toBe(3)
-    expect((editor as any)._completionIndexAt({
-      x: rect.x + 20,
-      y: rect.y + COMPLETION_TEST_POPUP_PADDING + 1,
-    })).toBe(3)
+    const pointer = { pointerId: 1, position: { x: rect.x + 20, y: rect.y + COMPLETION_TEST_POPUP_PADDING + 1 } }
+    PopupManager.instance.handlePointerDown({ ...pointer, type: 'down' })
+    PopupManager.instance.handlePointerUp({ ...pointer, type: 'up' })
+    expect(editor.value).toBe('item-3')
     editor.dispose()
   })
 
@@ -1939,30 +2198,29 @@ describe('RenderCodeEditor', () => {
     editor.dispose()
   })
 
-  it('keeps the keyboard-selected completion visible in a bounded popup window', async () => {
+  it('fits visible rows to the window and keeps the selected item in view', async () => {
     const editor = new RenderCodeEditor({
       value: '',
       languageAdapter: {
         getCompletions: () => Array.from({ length: 10 }, (_, index) => ({ label: `item-${index}` })),
       },
     })
-    editor.layout(constraints, false, { theme: ImGuiDarkTheme })
+    mountCompletionEditor(editor, { width: 320, height: 120 }, { width: 320, height: 40 })
     await editor.triggerCompletion()
+    paintCompletionOverlay()
 
     for (let index = 0; index < 8; index += 1) editor.moveCompletionSelection(1)
-    const rect = (editor as any)._completionPopupRect()
+    paintCompletionOverlay()
+    const rect = editor.debugState().completionPopup!
 
     expect(editor.debugState().selectedCompletionLabel).toBe('item-8')
-    expect(rect).toMatchObject({ width: 312, height: 92, rowCount: 2, rowHeight: 40 })
+    expect(rect).toMatchObject({ width: 312, height: 80, rowCount: 2, rowHeight: 24 })
     expect(rect.x).toBeGreaterThanOrEqual(4)
     expect(rect.x + rect.width).toBeLessThanOrEqual(316)
     expect(rect.y).toBeGreaterThanOrEqual(4)
     expect(rect.y + rect.height).toBeLessThanOrEqual(116)
-    expect((editor as any)._completionVisibleStartIndex).toBe(7)
-    expect((editor as any)._completionIndexAt({
-      x: rect.x + 8,
-      y: rect.y + 6 + rect.rowHeight / 2,
-    })).toBe(7)
+    expect(rect.height).toBeGreaterThan(editor.size.height)
+    expect((editor as any)._completionSession.debugState().visibleStart).toBe(7)
 
     editor.dispose()
   })
@@ -2254,7 +2512,8 @@ describe('RenderCodeEditor', () => {
     expect(painted.hoverLines).toEqual([
       'users',
       'table main.users',
-      'id INTEGER PRIMARY KEY',
+      'id INTEGER PRIMARY K',
+      'EY',
       'name TEXT NOT NULL',
     ])
     expect(painted.hoverRect).not.toBeNull()
@@ -3455,6 +3714,525 @@ describe('editor write guards', () => {
     expect(await editor.triggerCompletion()).toEqual([])
     expect(editor.acceptSelectedCompletion()).toBe(false)
     expect(editor.value).toBe('abc')
+    editor.dispose()
+  })
+})
+
+describe('CodeEditor completion commit policies', () => {
+  it('extends the same cross-line selection with strict completions open or closed', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'before\nctx.ob\n}',
+      completionCommitPolicy: 'strict',
+      acceptSuggestionOnEnter: 'smart',
+      languageAdapter: { getCompletions: () => [{ label: 'object' }] },
+    })
+    editor.focusIn()
+    const start = { line: 1, column: 6 }
+    const input = inputElement()
+    const selectNextLine = () => input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ArrowDown', shiftKey: true, cancelable: true,
+    }))
+    editor.controller.setCursor(start)
+    selectNextLine()
+    const selection = editor.controller.selection
+    expect(selection).toEqual({ start, end: { line: 2, column: 1 } })
+
+    editor.controller.setCursor(start)
+    await editor.triggerCompletion(undefined, { activation: 'auto' })
+    expect(editor.completionVisible).toBe(true)
+    selectNextLine()
+    expect(editor.controller.selection).toEqual(selection)
+    expect(editor.completionVisible).toBe(false)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+    expect(editor.value).toBe('before\nctx.ob\n')
+    editor.dispose()
+  })
+
+  it('routes strict boundary navigation and modified arrows to the text editor', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'first line\nctx.ob + suffix\nlast line',
+      completionCommitPolicy: 'strict',
+      languageAdapter: { getCompletions: () => [{ label: 'object' }] },
+    })
+    editor.focusIn()
+    const start = { line: 1, column: 6 }
+    const cases = [
+      [{ key: 'Home' }, { line: 1, column: 0 }],
+      [{ key: 'End' }, { line: 1, column: 15 }],
+      [{ key: 'Home', ctrlKey: true }, { line: 0, column: 0 }],
+      [{ key: 'End', metaKey: true }, { line: 2, column: 9 }],
+      [{ key: 'ArrowUp', ctrlKey: true }, { line: 0, column: 6 }],
+      [{ key: 'ArrowDown', metaKey: true }, { line: 2, column: 6 }],
+      [{ key: 'ArrowDown', altKey: true }, { line: 2, column: 6 }],
+      [{ key: 'ArrowLeft', shiftKey: true }, { line: 1, column: 5 }],
+      [{ key: 'ArrowRight', shiftKey: true }, { line: 1, column: 7 }],
+    ] as const
+    for (const [key, position] of cases) {
+      editor.controller.setCursor(start)
+      await editor.triggerCompletion()
+      expect(editor.completionVisible).toBe(true)
+      inputElement().dispatchEvent(new KeyboardEvent('keydown', { ...key, cancelable: true }))
+      expect(editor.completionVisible, key.key).toBe(false)
+      expect(editor.controller.cursor, key.key).toEqual(position)
+      expect(editor.controller.hasSelection).toBe('shiftKey' in key)
+    }
+
+    editor.controller.setCursor(start)
+    await editor.triggerCompletion()
+    const expandSelection = vi.spyOn(editor, 'expandSelection').mockResolvedValue(null)
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ArrowRight', altKey: true, shiftKey: true, cancelable: true,
+    }))
+    expect(expandSelection).toHaveBeenCalledOnce()
+    expect(editor.controller.cursor).toEqual(start)
+    editor.dispose()
+  })
+
+  it('keeps legacy candidate navigation for modified arrows and Home/End', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'ctx.ob\nnext line',
+      languageAdapter: { getCompletions: () => [{ label: 'object' }, { label: 'observe' }] },
+    })
+    editor.focusIn()
+    const start = { line: 0, column: 6 }
+    editor.controller.setCursor(start)
+    await editor.triggerCompletion()
+    const input = inputElement()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, cancelable: true }))
+    expect(editor.debugState().selectedCompletionLabel).toBe('observe')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', cancelable: true }))
+    expect(editor.debugState().selectedCompletionLabel).toBe('object')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', ctrlKey: true, cancelable: true }))
+    expect(editor.debugState().selectedCompletionLabel).toBe('observe')
+    expect(editor.completionVisible).toBe(true)
+    expect(editor.controller.cursor).toEqual(start)
+    expect(editor.controller.hasSelection).toBe(false)
+    editor.dispose()
+  })
+
+  it.each([['page', 1], ['option', 2]] as const)('makes the expected requests when a legacy result includes a wider range for %s', async (label, requestCount) => {
+    const start = { line: 0, column: 4 }
+    const provider = vi.fn((_source: string, position: typeof start) => [
+      { label, range: { start, end: { ...position, column: position.column + 1 } } },
+      { label: 'object', range: { start, end: position } },
+    ])
+    const editor = new RenderCodeEditor({ value: 'ctx.X', languageAdapter: { getCompletions: provider } })
+    editor.controller.setCursor(start)
+    await editor.triggerCompletion()
+
+    editor.controller.insertText('o')
+    await Promise.resolve()
+    expect(provider).toHaveBeenCalledTimes(requestCount)
+    const expected = requestCount === 1 ? ['object'] : [label, 'object']
+    expect(editor.completionItems.map(item => item.label)).toEqual(expected)
+    expect(editor.acceptSelectedCompletion()).toBe(true)
+    expect(editor.value).toBe(requestCount === 1 ? 'ctx.objectX' : 'ctx.option')
+    expect(editor.controller.undo()).toBe(true)
+    expect(editor.value).toBe('ctx.oX')
+    expect(editor.controller.cursor).toEqual({ line: 0, column: 5 })
+    editor.dispose()
+  })
+
+  it.each(['strict', 'legacy'] as const)('uses the expected queries, punctuation and Undo with %s commits', async completionCommitPolicy => {
+    const provider = vi.fn((source: string) => {
+      const prefix = source.slice(source.lastIndexOf('.') + 1)
+      return ['object', 'page', 'row'].filter(label => label.startsWith(prefix))
+        .map(label => ({ label, commitCharacters: ['.', '('] }))
+    })
+    const editor = new RenderCodeEditor({
+      value: 'ctx',
+      completionCommitPolicy,
+      acceptSuggestionOnEnter: 'smart',
+      languageAdapter: { completionTriggerCharacters: ['.'], getCompletions: provider },
+    })
+    editor.layout(constraints, false, { theme: ImGuiDarkTheme })
+    editor.focusIn()
+    editor.revealPosition({ line: 0, column: 3 })
+    const input = inputElement()
+    const key = (key: string) => input.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }))
+    for (const character of '.ob') {
+      editor.controller.insertText(character)
+      await Promise.resolve()
+    }
+    expect(provider).toHaveBeenCalledTimes(completionCommitPolicy === 'strict' ? 3 : 1)
+    expect(editor.completionItems.map(item => item.label)).toEqual(['object'])
+    const cursor = editor.controller.cursor
+    key('Tab')
+    expect(editor.value).toBe('ctx.object')
+    expect(editor.controller.undo()).toBe(true)
+    expect(editor.value).toBe('ctx.ob')
+    expect(editor.controller.cursor).toEqual(cursor)
+
+    await editor.triggerCompletion()
+    if (key('.')) editor.controller.insertText('.')
+    expect(editor.value).toBe(completionCommitPolicy === 'strict' ? 'ctx.ob.' : 'ctx.object.')
+    expect(editor.controller.undo()).toBe(true)
+    expect(editor.value).toBe('ctx.ob')
+    editor.dispose()
+  })
+
+  it('revokes explicit Enter intent when legacy filtering changes the active item', async () => {
+    const provider = vi.fn(() => [{ label: 'alpha' }, { label: 'beta' }])
+    const editor = new RenderCodeEditor({
+      acceptSuggestionOnEnter: 'smart', languageAdapter: { getCompletions: provider },
+    })
+    editor.focusIn()
+    await editor.triggerCompletion()
+    editor.moveCompletionSelection(0)
+    editor.controller.insertText('b')
+    expect(editor.completionItems.map(item => item.label)).toEqual(['beta'])
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+    expect(editor.value).toBe('b\n')
+    expect(provider).toHaveBeenCalledTimes(1)
+    editor.dispose()
+  })
+
+  it('does not transfer smart Enter from a selected automatic item to its replacement', async () => {
+    const editor = new RenderCodeEditor({
+      acceptSuggestionOnEnter: 'smart',
+      languageAdapter: { getCompletions: () => [{ label: 'alpha' }, { label: 'beta' }] },
+    })
+    mountCompletionEditor(editor)
+    await editor.triggerCompletion(undefined, { activation: 'auto' })
+    editor.moveCompletionSelection(1)
+    expect(editor.debugState().selectedCompletionLabel).toBe('beta')
+    editor.controller.insertText('al')
+    expect(editor.debugState().selectedCompletionLabel).toBe('alpha')
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+    expect(editor.value).toBe('al\n')
+    editor.dispose()
+  })
+
+  it('requires a new explicit choice after a strict result refresh', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'ctx.',
+      completionCommitPolicy: 'strict',
+      acceptSuggestionOnEnter: 'smart',
+      languageAdapter: { getCompletions: () => [{ label: 'object' }] },
+    })
+    editor.focusIn()
+    editor.revealPosition({ line: 0, column: 4 })
+    await editor.triggerCompletion()
+    editor.moveCompletionSelection(0)
+    editor.controller.insertText('o')
+    await Promise.resolve()
+    expect(editor.completionVisible).toBe(true)
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+    expect(editor.value).toBe('ctx.o\n')
+    editor.dispose()
+  })
+
+  it.each(['strict', 'legacy'] as const)('rejects illegal ranges and selections with %s commits', async completionCommitPolicy => {
+    let range = { start: { line: 0, column: 0 }, end: { line: 0, column: 9 } }
+    const editor = new RenderCodeEditor({
+      value: 'ob', completionCommitPolicy,
+      languageAdapter: { getCompletions: () => [{ label: 'object', range }] },
+    })
+    editor.revealPosition({ line: 0, column: 2 })
+    await editor.triggerCompletion()
+    expect(editor.acceptSelectedCompletion()).toBe(false)
+    range = { start: { line: 0, column: 2 }, end: { line: 0, column: 0 } }
+    await editor.triggerCompletion()
+    expect(editor.acceptSelectedCompletion()).toBe(false)
+    range = { start: { line: 0, column: 0 }, end: { line: 0, column: 2 } }
+    await editor.triggerCompletion()
+    editor.controller.setSelection({ line: 0, column: 1 }, editor.controller.cursor)
+    const selection = editor.controller.selection
+    expect(editor.acceptSelectedCompletion()).toBe(false)
+    expect(editor.controller.selection).toEqual(selection)
+    expect(editor.value).toBe('ob')
+    expect(editor.controller.canUndo).toBe(false)
+    editor.dispose()
+  })
+
+  it('accepts only the strict pointer that releases the original candidate', async () => {
+    let items = [{ label: 'object', insertText: 'first' }, { label: 'object', insertText: 'second' }]
+    const editor = new RenderCodeEditor({
+      value: 'ob', completionCommitPolicy: 'strict', languageAdapter: { getCompletions: () => items },
+    })
+    mountCompletionEditor(editor)
+    editor.revealPosition({ line: 0, column: 2 })
+    await editor.triggerCompletion()
+    paintCompletionOverlay()
+    const rect = editor.debugState().completionPopup!
+    const manager = PopupManager.instance
+    const position = { x: rect.x + 14, y: rect.y + COMPLETION_TEST_POPUP_PADDING + 2 }
+    const pointer = { pointerId: 1, position, pointerType: 'mouse' as const }
+    const selection = editor.controller.selection
+    const down = () => manager.handlePointerDown({ ...pointer, type: 'down' })
+    const up = () => manager.handlePointerUp({ ...pointer, type: 'up' })
+
+    down()
+    expect(editor.value).toBe('ob')
+    manager.handlePointerUp({ ...pointer, pointerType: 'touch', type: 'up' })
+    expect(editor.value).toBe('ob')
+    items = [...items].reverse()
+    await editor.triggerCompletion()
+    up()
+    expect(editor.value).toBe('ob')
+
+    down()
+    manager.handleWheel({ ...pointer, type: 'wheel', deltaX: 0, deltaY: 40 })
+    up()
+    down()
+    manager.handlePointerCancel({ ...pointer, type: 'cancel' })
+    up()
+    down()
+    manager.handlePointerMove({ ...pointer, type: 'move', position: { ...position, x: position.x + 8 } })
+    up()
+    expect(editor.value).toBe('ob')
+    expect(editor.controller.selection).toEqual(selection)
+    expect(editor.controller.canUndo).toBe(false)
+
+    down()
+    up()
+    expect(editor.value).toBe('second')
+    expect(editor.controller.undo()).toBe(true)
+    expect(editor.controller.undo()).toBe(false)
+    expect(editor.controller.selection).toEqual(selection)
+    editor.dispose()
+  })
+
+  it.each([true, false])('gives composition Enter to IME and cancels pending requests with inline suggestions %s', async inlineSuggestions => {
+    let reply: ((items: CodeEditorCompletionItem[]) => void) | undefined
+    const editor = new RenderCodeEditor({
+      inlineSuggestions,
+      completionCommitPolicy: 'strict',
+      languageAdapter: { getCompletions: () => [{ label: 'object' }] },
+    })
+    editor.focusIn()
+    const input = inputElement()
+    await editor.triggerCompletion()
+    input.dispatchEvent(new CompositionEvent('compositionstart'))
+    expect(editor.completionVisible).toBe(false)
+    expect(editor.acceptSelectedCompletion()).toBe(false)
+    input.value = '中文'
+    input.setSelectionRange(2, 2)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true }))
+    input.dispatchEvent(new CompositionEvent('compositionend', { data: '中文' }))
+    expect(editor.value).toBe('中文')
+
+    editor.setLanguageAdapter({ getCompletions: () => new Promise(resolve => { reply = resolve }) })
+    const pending = editor.triggerCompletion()
+    input.dispatchEvent(new CompositionEvent('compositionstart'))
+    reply?.([{ label: 'stale' }])
+    await pending
+    expect(editor.completionVisible).toBe(false)
+    expect(editor.value).toBe('中文')
+    editor.dispose()
+  })
+})
+
+describe('Single-line expression editor', () => {
+  const end = { line: 0, column: 2 }
+  const key = (name: string, extra?: KeyboardEventInit) =>
+    inputElement().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...extra }))
+
+  it.each(['before paint', 'painted', 'without room'])('consumes Enter during a manual request (%s)', async presentation => {
+    let release!: (items: CodeEditorCompletionItem[]) => void
+    let signal: AbortSignal | undefined
+    const submit = vi.fn()
+    const editor = new RenderCodeEditor({
+      value: 'SU', singleLine: true, onSingleLineSubmit: submit,
+      languageAdapter: { getCompletions: (_source, _position, _context, request) => {
+        signal = request?.signal
+        return new Promise(resolve => { release = resolve })
+      } },
+    })
+    mountCompletionEditor(editor, { width: 900, height: presentation === 'without room' ? 36 : 520 })
+    editor.controller.setCursor(end)
+    const selection = editor.controller.selection
+    const pending = editor.triggerCompletion()
+    if (presentation !== 'before paint') paintCompletionOverlay()
+    expect(editor.completionStatusMessage).toBe('Loading suggestions…')
+    expect(!!editor.debugState().completionPopup).toBe(presentation === 'painted')
+    expect(signal?.aborted).toBe(false)
+    key('Enter')
+    expect(signal?.aborted).toBe(true)
+    release([{ label: 'SUM' }])
+    await pending
+    expect(submit).not.toHaveBeenCalled()
+    expect(editor.value).toBe('SU')
+    expect(editor.controller.selection).toEqual(selection)
+    expect(editor.controller.canUndo).toBe(false)
+    expect(editor.completionVisible).toBe(false)
+    expect(editor.completionStatusMessage).toBeUndefined()
+    editor.dispose()
+  })
+
+  it.each([{ ctrlKey: true }, { metaKey: true }])('consumes modified Enter in the single-line field (%o)', async modifiers => {
+    const submit = vi.fn()
+    const editor = new RenderCodeEditor({
+      value: 'SU', singleLine: true, completionCommitPolicy: 'strict', onSingleLineSubmit: submit,
+      languageAdapter: { getCompletions: () => [{ label: 'SUM' }] },
+    })
+    mountCompletionEditor(editor)
+    editor.controller.setCursor(end)
+    await editor.triggerCompletion(end, { activation: 'auto' })
+    expect(editor.completionVisible).toBe(true)
+    key('Enter', modifiers)
+    expect(editor.completionVisible).toBe(false)
+    key('Enter', modifiers)
+    expect(editor.value).toBe('SU')
+    expect(editor.controller.selection).toEqual({ start: end, end })
+    expect(editor.controller.canUndo).toBe(false)
+    expect(submit).not.toHaveBeenCalled()
+    editor.dispose()
+  })
+
+  it('reports rejected single-line edit batches without changing text, selection or history', async () => {
+    const selection = { start: { line: 0, column: 1 }, end }
+    const edits = [
+      { range: selection, newText: 'first\nsecond' },
+      { range: { start: end, end }, newText: 'M' },
+    ]
+    const editor = new RenderCodeEditor({
+      value: 'SU', singleLine: true,
+      languageAdapter: { formatDocument: () => edits, getRenameEdits: () => edits },
+    })
+    editor.controller.setSelection(selection.start, selection.end)
+    expect(await editor.formatDocument()).toBe(false)
+    expect(editor.applyCodeAction({ title: 'Example', kind: 'quickfix', edits })).toBe(false)
+    expect(await editor.renameSymbol('Example')).toEqual([])
+    expect(editor.value).toBe('SU')
+    expect(editor.controller.selection).toEqual(selection)
+    expect(editor.controller.canUndo).toBe(false)
+    editor.dispose()
+  })
+
+  it('routes updating, manual empty and failed states before a single host submit', async () => {
+    const requests: Array<{ resolve: (items: CodeEditorCompletionItem[]) => void; reject: (error: Error) => void }> = []
+    const submit = vi.fn()
+    const editor = new RenderCodeEditor({
+      value: 'SU', singleLine: true, onSingleLineSubmit: submit,
+      languageAdapter: { getCompletions: () => new Promise((resolve, reject) => requests.push({ resolve, reject })) },
+    })
+    mountCompletionEditor(editor)
+    editor.controller.setCursor(end)
+    const initial = editor.triggerCompletion()
+    requests[0]!.resolve([{ label: 'SUM' }])
+    await initial
+    editor.controller.insertText('M')
+    expect(editor.completionStatusMessage).toBe('Updating suggestions…')
+    key('Enter')
+    requests[1]!.resolve([{ label: 'SUMIF' }])
+    await Promise.resolve()
+    expect(editor.completionVisible).toBe(false)
+    const empty = editor.triggerCompletion()
+    requests[2]!.resolve([])
+    await empty
+    expect(editor.completionStatusMessage).toBe('No suggestions')
+    key('Enter')
+    const failure = editor.triggerCompletion()
+    requests[3]!.reject(new Error('unavailable'))
+    await failure
+    expect(editor.completionStatusMessage).toBe('Suggestions unavailable')
+    key('Enter')
+    expect(submit).not.toHaveBeenCalled()
+    expect(editor.value).toBe('SUM')
+    key('Enter')
+    key('Enter', { repeat: true })
+    expect(submit.mock.calls).toEqual([['SUM']])
+    expect(editor.value).toBe('SUM')
+    editor.dispose()
+  })
+
+  it('dismisses single-line completion on Escape before the modal can handle the key', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'SU', singleLine: true,
+      languageAdapter: { getCompletions: () => [] },
+    })
+    mountCompletionEditor(editor)
+    const dismissModal = vi.fn(() => true)
+    const scope = new FocusScope(FocusScopeType.Modal, dismissModal)
+    scope.setFocusRoots([editor])
+    scope.setFocusables([editor])
+    FocusManager.instance.pushScope(scope)
+    FocusManager.instance.setFocus(editor)
+    await editor.triggerCompletion()
+    expect(editor.completionStatusMessage).toBe('No suggestions')
+    key('Escape')
+    expect(editor.completionStatusMessage).toBeUndefined()
+    expect(dismissModal).not.toHaveBeenCalled()
+    expect(FocusManager.instance.current).toBe(editor)
+    editor.dispose()
+  })
+
+  it('reveals the end of a long expression before the next layout pass', () => {
+    const editor = new RenderCodeEditor({ value: 'SU', singleLine: true })
+    mountCompletionEditor(editor)
+    const expression = 'SUM(' + '123,'.repeat(145) + '1)'
+    editor.value = expression
+    key('End')
+    expect(editor.controller.cursor).toEqual({ line: 0, column: expression.length })
+    expect(editor.scrollX).toBeGreaterThan(0)
+    key('Home')
+    expect(editor.scrollX).toBe(0)
+    editor.dispose()
+  })
+
+  it('prioritizes Tab focus navigation over an explicitly selected suggestion', async () => {
+    const previous = new RenderTextBox({ value: 'Name' })
+    const editor = new RenderCodeEditor({
+      value: 'SU', singleLine: true,
+      languageAdapter: { getCompletions: () => [{ label: 'SUM' }, { label: 'SUMIF' }] },
+    })
+    const next = new RenderTextBox({ value: 'Notes' })
+    const form = new RenderStackPanel({ orientation: 'vertical' })
+    for (const child of [previous, editor, next]) form.addChild(child)
+    form.attach(new PipelineOwner({}, ImGuiDarkTheme))
+    form.layout({ ...constraints, maxHeight: 300 }, false, { theme: ImGuiDarkTheme })
+    FocusManager.instance.setRootResolver(() => [form])
+    FocusManager.instance.setFocus(editor)
+    editor.controller.setCursor(end)
+    await editor.triggerCompletion()
+    key('ArrowDown')
+    expect(editor.debugState().selectedCompletionLabel).toBe('SUMIF')
+    key('Tab')
+    expect(FocusManager.instance.current).toBe(next)
+    expect(editor.completionVisible).toBe(false)
+    key('Tab', { shiftKey: true })
+    expect(FocusManager.instance.current).toBe(editor)
+    key('Enter')
+    expect(editor.value).toBe('SU')
+    await editor.triggerCompletion()
+    key('ArrowDown')
+    key('Tab', { shiftKey: true })
+    expect(FocusManager.instance.current).toBe(previous)
+    expect(editor.value).toBe('SU')
+    expect(editor.controller.canUndo).toBe(false)
+    form.dispose()
+  })
+
+  it('does not submit on composition Enter and rejects multiline paste and edits atomically', () => {
+    const submit = vi.fn()
+    const rejected = vi.fn()
+    const editor = new RenderCodeEditor({
+      value: 'ABCD', singleLine: true, onSingleLineSubmit: submit, onMultilineInputRejected: rejected,
+    })
+    mountCompletionEditor(editor)
+    const selection = { start: { line: 0, column: 1 }, end: { line: 0, column: 3 } }
+    editor.controller.setSelection(selection.start, selection.end)
+    const input = inputElement()
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'first\r\nsecond' } })
+    input.dispatchEvent(paste)
+    expect(rejected).toHaveBeenCalledOnce()
+    editor.applyTextEdits([{ range: selection, newText: 'first\nsecond' }])
+    expect(editor.value).toBe('ABCD')
+    expect(editor.controller.selection).toEqual(selection)
+    expect(editor.controller.canUndo).toBe(false)
+
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    input.value = 'A中文D'
+    input.setSelectionRange(3, 3)
+    key('Enter')
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }))
+    expect(editor.value).toBe('A中文D')
+    expect(submit).not.toHaveBeenCalled()
+    expect(editor.controller.undo()).toBe(true)
+    expect(editor.value).toBe('ABCD')
+    expect(editor.controller.selection).toEqual(selection)
     editor.dispose()
   })
 })

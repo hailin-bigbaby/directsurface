@@ -2,10 +2,11 @@ import { expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 
-it('type-checks the updated grid, navigation, and inspector examples without host placeholders', () => {
+it('type-checks the updated grid, navigation, editor and inspector examples without host placeholders', () => {
   const cases = [
     ['docs/components/data/data-grid.md', 'maxRowHeight: 180'],
     ['docs/components/navigation/dock-workbench.md', 'function guardGridNavigation'],
+    ['docs/components/visualization/code-editor.md', 'const expression = new RenderCodeEditor'],
     ['docs/devtools.md', 'preserveState: true'],
   ] as const
   const sources = new Map<string, { text: string; document: string }>()

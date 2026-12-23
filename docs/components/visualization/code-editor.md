@@ -61,6 +61,10 @@ import {
 | --- | --- | --- |
 | `RenderCodeEditor` | class | 通用代码编辑器 render object。 |
 | `CodeEditorLanguageAdapter` | interface | 语言服务适配器。 |
+| `CodeEditorDiagnosticRequest` | interface | 诊断请求的取消信号和来源反馈接口。 |
+| `CodeEditorDiagnosticSourceStatus` | type | 每个分析来源的完成或失败状态。 |
+| `CodeEditorDiagnosticAnalysis` | interface | 当前分析阶段、版本、来源状态和问题数。 |
+| `CodeEditorCompletionPresentation` | interface | 同步返回的候选摘要、签名、说明及参数信息。 |
 | `CodeEditorDiagnostic` | type | 诊断信息。 |
 | `CodeEditorSemanticToken` | type | 语义高亮 token。 |
 | `CodeEditorTextEdit` | type | 文本编辑。 |
@@ -108,7 +112,7 @@ interface CodeEditorLanguageAdapter<
   completionWordPattern?: RegExp
   signatureTriggerCharacters?: readonly string[]
   signatureRetriggerCharacters?: readonly string[]
-  getDiagnostics?(source: string, context: TContext | undefined): MaybePromise<CodeEditorDiagnostic[]>
+  getDiagnostics?(source: string, context: TContext | undefined, request?: CodeEditorDiagnosticRequest): MaybePromise<CodeEditorDiagnostic[]>
   getSemanticTokens?(source: string, context: TContext | undefined): MaybePromise<CodeEditorSemanticToken[]>
   getCompletions?(
     source: string,
@@ -132,7 +136,7 @@ interface CodeEditorLanguageAdapter<
 }
 ```
 
-旧 Adapter 默认仍返回 `CodeEditorCompletionItem[]`，不需要修改。需要 CompletionList 的 Adapter 显式指定第二个泛型参数。Editor options 的 trigger、quick-suggestion character 和 word-pattern 分别覆盖 Adapter capability。
+已有适配器默认仍返回 `CodeEditorCompletionItem[]`，不需要修改。需要 CompletionList 的 Adapter 显式指定第二个泛型参数。Editor options 的 trigger、quick-suggestion character 和 word-pattern 分别覆盖 Adapter capability。
 
 当前版本已经接入：
 
@@ -170,6 +174,14 @@ interface CodeEditorLanguageAdapter<
 | `acceptSuggestionOnEnter` | `'on' \| 'off' \| 'smart' \| 'always' \| 'never' \| 'explicit'` | `'on'` | Enter 是否接受当前候选。`always` / `never` / `explicit` 分别是 `on` / `off` / `smart` 的兼容别名。 |
 | `hoverDelayMs` | `number` | `300` | 鼠标停留后触发 hover 的延迟。 |
 | `hoverCardCloseDelayMs` | `number` | `150` | pointer 在 token 与 HoverCard 之间移动时的关闭缓冲。 |
+| `singleLine` | `boolean` | `false` | 编辑单行表达式，Tab 在表单字段间移动。 |
+| `onSingleLineSubmit` | `(value: string) => void` | `undefined` | 没有补全会话时按 Enter 提交。 |
+| `tabNavigation` | `boolean` | `false` | 多行编辑器也可用 Tab 移动焦点。运行时可调用 `setTabNavigation()`。 |
+| `completionCommitPolicy` | `'legacy' \| 'strict'` | `'legacy'` | 严格模式续输后重新查询，鼠标在同一项按下和松开才确认。 |
+| `completionBoundary` | `'editor' \| 'viewport'` | `'viewport'` | 将候选和详情限制在编辑器内或当前窗口视口内。 |
+| `completionWidth` | `number` | `320` | 列表期望宽度为 240 至 560 像素，受可用空间限制。 |
+| `completionVisibleRows` | `number` | `8` | 列表期望显示 1 至 12 行。 |
+| `onDiagnosticAnalysisChange` | `(analysis: CodeEditorDiagnosticAnalysis) => void` | `undefined` | 跟踪分析过程和服务故障。 |
 | `onDiagnosticsChange` | `(diagnostics) => void` | `undefined` | 诊断更新回调。 |
 | `onSemanticTokensChange` | `(tokens) => void` | `undefined` | 语义 token 更新回调。 |
 | `onCompletionsChange` | `(items) => void` | `undefined` | 补全列表更新回调。 |
@@ -205,7 +217,9 @@ await editor.validateNow()
 editor.setDiagnostics(diagnostics)
 ```
 
-异步诊断会绑定内部版本号。旧请求返回时，如果文本已更新，结果会被忽略。
+文本或语言上下文更改时，编辑器会取消旧请求并清除旧诊断。适配器可以监听第三个参数的 `signal`，并通过 `reportSources()` 分别报告语法、语义等分析来源的状态。旧请求即使稍后返回，也不能覆盖当前结果。
+
+读取 `editor.diagnosticAnalysis` 可区分 `idle`、`analyzing`、`clean`、`problems`、`partial-failure` 和 `failed`。失败消息位于 `sources`，不会标记为第一行的代码错误。部分失败时保留成功来源的诊断。用 `editor.navigateDiagnostic('next')` 或 `editor.navigateDiagnostic('previous')` 定位问题。
 
 ## 语义高亮
 
@@ -243,6 +257,10 @@ CodeEditor 会将这些 token 转换为 PlainTextEditor 的行级 token provider
 ```ts
 interface CodeEditorCompletionItem {
   label: string
+  summary?: string
+  sourceLabel?: string
+  deprecated?: boolean
+  presentation?: () => CodeEditorCompletionPresentation
   filterText?: string
   kind?: CodeEditorCompletionKind
   insertText?: string
@@ -298,14 +316,36 @@ interface CodeEditorCompletionContext {
 - `ArrowDown` / `ArrowUp` 切换选中项。
 - `PageUp` / `PageDown`、`Home` / `End` 按页或边界移动。
 - 鼠标滚轮滚动大候选列表；弹窗默认绘制 8 行可见窗口。
-- `Tab` 在存在当前选中项时应用它。
+- 多行编辑默认用 `Tab` 应用当前选中项。启用 Tab 导航后，Tab 会关闭补全并移动焦点。
 - `acceptSuggestionOnEnter: 'on'` 是默认策略：候选列表打开时，`Enter` 应用当前高亮项。
-- `acceptSuggestionOnEnter: 'smart'` 仅在手动触发或用户导航过自动候选时接受；未导航的自动候选会在 `Enter` 时关闭并正常换行。`'off'` 始终关闭补全并正常换行。
+- `acceptSuggestionOnEnter: 'smart'` 只接受手动请求预选或用户明确选择的当前项。过滤后如果当前项改变，旧的选择意图失效，按 Enter 会关闭候选并正常换行。`'off'` 始终关闭补全并正常换行。
 - `Escape` 关闭补全。
-- 输入当前项 `commitCharacters` 中的字符，会应用补全并同时插入该字符。
+- 默认策略下，输入当前项 `commitCharacters` 中的字符会应用补全并插入该字符。严格策略下，标点按普通文本处理。
 - 上下文边界返回空前缀列表时会“软打开”：列表可见但不预选首项，Enter/Tab 不会被补全会话消费。方向键或继续输入前缀后才建立选中。
 
-补全弹层最多显示 8 项。项目更多时，方向键会自动滚动可视窗口，保证当前选中项始终可见；弹层宽高会限制在编辑器可交互边界内，窄小编辑器也不会产生组件外的不可点击项目。
+候选列表随光标定位，详情优先显示在列表侧边，空间不足时改为上下排列。按 F1 可进入详情并滚动，按 Esc 返回编辑器。被上层窗口遮挡的部分不会接收鼠标操作。编辑器失焦、祖先隐藏或按 Esc 取消请求后，迟到的结果不能重新打开补全。
+
+在 `presentation()` 中同步返回已缓存的 `summary` 和 `signature`，可附带 `documentation`、`parameters`、`returns` 和 `source`。绘制期间不要发起网络请求。
+
+### 单行表达式
+
+```ts
+import { RenderCodeEditor } from 'directsurface'
+
+const expression = new RenderCodeEditor({
+  singleLine: true,
+  completionCommitPolicy: 'strict',
+  languageAdapter: {
+    getCompletions: () => [
+      { label: 'SUM', detail: 'SUM(values)', documentation: '计算一组数值的总和。' },
+      { label: 'SUMIF', detail: 'SUMIF(values, condition)' },
+    ],
+  },
+  onSingleLineSubmit: value => console.log(value),
+})
+```
+
+单行模式下，Tab 和 Shift+Tab 始终在字段间移动。Enter 优先确认已明确选择的候选。等待请求、结果更新、空列表、服务失败或只有隐式预选时，Enter 关闭当前会话，不提交表单。仅在没有补全会话且可以编辑时，普通 Enter 才调用提交回调。
 
 应用规则：
 

@@ -2685,6 +2685,31 @@ describe('RuntimeHost', () => {
     }
   })
 
+  it('reports only visible higher windows as popup occluders', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const host = new RuntimeHost({ canvas, getViewportSize: () => ({ width: 800, height: 600 }) })
+    const main = new RenderWindow({ title: 'Main', chrome: 'none' })
+    const tool = new RenderWindow({ title: 'Tool', x: 250, y: 180, width: 300, height: 180 })
+    main.addOwnedWindow(tool)
+    host.initTheme(ImGuiDarkTheme)
+    host.runMainWindow(main)
+    const manager = PopupManager.instance
+    const popup = { hitTest: () => false, close: vi.fn() }
+    const front = { hitTest: () => false, close: vi.fn() }
+    try {
+      manager.open(popup, { anchorRoot: main })
+      manager.open(front, { anchorRoot: tool })
+      expect(manager.contextFor(popup).occludingWindows).toEqual([{ x: 250, y: 180, width: 300, height: 180 }])
+      expect(manager.contextFor(front).occludingWindows).toEqual([])
+      tool.visible = false
+      expect(manager.contextFor(popup).occludingWindows).toEqual([])
+    } finally {
+      host.dispose()
+    }
+  })
+
   it('uses the clipped floating window bounds as an explicit popup root viewport', () => {
     vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
     const canvas = document.createElement('canvas')

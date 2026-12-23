@@ -41,6 +41,7 @@ describe('RenderCodeEditorSignatureTooltipContent', () => {
       save: vi.fn(),
       restore: vi.fn(),
       fillText,
+      beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
       set fillStyle(_value: unknown) {},
       get fillStyle() { return '' },
       font: '',
@@ -52,6 +53,7 @@ describe('RenderCodeEditorSignatureTooltipContent', () => {
     content.paint({ ctx, theme: ImGuiDarkTheme } as PaintContext, { x: 0, y: 0 })
 
     expect(fillText.mock.calls.length).toBe(content.debugState().lines.length)
+    expect(ctx.stroke).toHaveBeenCalledOnce()
     expect(ctx.fillRect).toBeUndefined()
     expect(ctx.strokeRect).toBeUndefined()
   })

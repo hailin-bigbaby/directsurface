@@ -119,6 +119,8 @@ logEditor.goToLine(1)
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
+| `singleLine` | `boolean` | `false` | 只允许一行，默认隐藏行号和缩进引导线，关闭折叠，长文本可横向滚动。 |
+| `onMultilineInputRejected` | `() => void` | `undefined` | 交互输入或粘贴包含换行时通知宿主，原文保持不变。 |
 | `controller` | `PlainTextEditorController` | 自动创建 | 外部控制器。传入后 editor 不拥有 controller。 |
 | `value` | `string` | `''` | 初始文本。未传 controller 时用于创建默认 controller。 |
 | `language` | `string` | `'plain'` | 初始语言。支持 plain、json/jsonc、javascript/js/jsx、shell/sh/bash/zsh、log/logs/logfile。 |
@@ -135,6 +137,8 @@ logEditor.goToLine(1)
 | `onDocumentChange` | `(change) => void` | `undefined` | 文档变化后触发，提供 revision、document 和局部编辑结果。大文件优先使用。 |
 
 如果同时传 `controller` 和 `onChange` / `onDocumentChange`，构造函数会把回调写到传入的 controller 上。
+
+单行模式下，Tab 和 Shift+Tab 移动焦点。若传入外部控制器，在创建 `PlainTextEditorController` 时也要设置 `singleLine: true`，且初始文档只能有一行。可以通过 `controller.acceptsText(text)` 在写入前检查文本。
 
 ## Controller 构造参数
 

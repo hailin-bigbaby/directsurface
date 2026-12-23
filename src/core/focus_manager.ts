@@ -262,7 +262,7 @@ export class FocusManager {
   private _rootResolver?: () => RenderObject[]
   private _canFocusInHost?: (target: RenderObject) => boolean
   private _activeRoot?: RenderObject
-  private readonly _auxiliaryRoots = new Map<RenderObject, number>()
+  private readonly _auxiliaryRoots = new Map<RenderObject, { order: number; scope: FocusScope; owner?: RenderObject }>()
   private _previousNonAuxiliaryFocus: Focusable | null = null
   private _inputModality: FocusInputModality = 'keyboard'
   private readonly _transitionGuards = new Set<{ root: RenderObject; guard: FocusTransitionGuard }>()
@@ -354,22 +354,32 @@ export class FocusManager {
     this.input.invalidate('window')
   }
 
-  registerAuxiliaryRoot(root: RenderObject, options: { order: number }): AuxiliaryFocusRootRegistration {
-    this._auxiliaryRoots.set(root, options.order)
+  registerAuxiliaryRoot(root: RenderObject, options: { order: number; owner?: RenderObject }): AuxiliaryFocusRootRegistration {
+    const modal = this._activeModalScope()
+    const scope = modal && options.owner && this._isFocusableWithinRoots(options.owner, modal.focusRoots)
+      ? modal : this._defaultScope
+    const registration = { order: options.order, scope, owner: options.owner }
+    this._auxiliaryRoots.set(root, registration)
     let disposed = false
     return {
       updateOrder: order => {
         if (disposed || !this._auxiliaryRoots.has(root)) return
-        this._auxiliaryRoots.set(root, order)
+        registration.order = order
       },
       dispose: (disposeOptions = {}) => {
         if (disposed) return
         disposed = true
-        const current = this._defaultScope.current
+        const current = scope.current
         const containedCurrent = current ? this._isWithinRoot(current, root) : false
         this._auxiliaryRoots.delete(root)
+        if (containedCurrent) scope.clearFocus()
+        if (scope !== this._defaultScope) {
+          for (const widget of [...scope.focusables]) {
+            if (this._isWithinRoot(widget, root)) scope.remove(widget)
+          }
+          return
+        }
         if (!containedCurrent) return
-        this._defaultScope.clearFocus()
         const restore = this._previousNonAuxiliaryFocus
         this._previousNonAuxiliaryFocus = null
         if (disposeOptions.restoreFocus === false) return
@@ -382,9 +392,7 @@ export class FocusManager {
   }
 
   canFocusAuxiliaryRoot(root: RenderObject): boolean {
-    return this._activeScope === this._defaultScope &&
-      this._auxiliaryRoots.has(root) &&
-      root.visible
+    return root.visible && this._withAuxiliaryRoots(this._activeScope, [])?.includes(root) === true
   }
 
   get activeRoot(): RenderObject | undefined {
@@ -430,7 +438,8 @@ export class FocusManager {
         return
       }
       if (scope.type === FocusScopeType.Modal) {
-        if (this._isFocusableWithinRoots(widget, scope.focusRoots)) {
+        const roots = this._withAuxiliaryRoots(scope, scope.focusRoots) ?? []
+        if (this._isFocusableWithinRoots(widget, roots)) {
           scope.add(widget)
           this._setFocusInScope(scope, widget)
         }
@@ -770,17 +779,12 @@ export class FocusManager {
   }
 
   private _rootsForScope(scope: FocusScope): readonly RenderObject[] | undefined {
-    if (scope.focusRoots.length > 0) return scope.focusRoots
     const resolvedRoots = this._rootResolver?.()
-    let roots: readonly RenderObject[] | undefined = resolvedRoots
-    if (scope === this._defaultScope && this._activeRoot) {
+    let roots: readonly RenderObject[] | undefined = scope.focusRoots.length > 0 ? scope.focusRoots : resolvedRoots
+    if (scope.focusRoots.length === 0 && scope === this._defaultScope && this._activeRoot) {
       if (!resolvedRoots || resolvedRoots.includes(this._activeRoot)) roots = [this._activeRoot]
     }
-    if (scope !== this._defaultScope || this._auxiliaryRoots.size === 0) return roots
-    const auxiliary = [...this._auxiliaryRoots.entries()]
-      .sort((left, right) => right[1] - left[1])
-      .map(([root]) => root)
-    return [...(roots ?? []), ...auxiliary]
+    return this._withAuxiliaryRoots(scope, roots)
   }
 
   private _setFocusInScope(scope: FocusScope, widget: Focusable): void {
@@ -866,10 +870,18 @@ export class FocusManager {
   }
 
   private _activityRootsForScope(scope: FocusScope): readonly RenderObject[] | undefined {
-    if (scope.focusRoots.length > 0) return scope.focusRoots
-    const roots = this._rootResolver?.()
-    if (scope !== this._defaultScope || this._auxiliaryRoots.size === 0) return roots
-    return [...(roots ?? []), ...this._auxiliaryRoots.keys()]
+    const roots = scope.focusRoots.length > 0 ? scope.focusRoots : this._rootResolver?.()
+    return this._withAuxiliaryRoots(scope, roots)
+  }
+
+  private _withAuxiliaryRoots(scope: FocusScope, roots?: readonly RenderObject[]): readonly RenderObject[] | undefined {
+    if (this._auxiliaryRoots.size === 0) return roots
+    const auxiliary = [...this._auxiliaryRoots]
+      .filter(([, entry]) => entry.scope === scope && (scope.type !== FocusScopeType.Modal ||
+        (entry.owner && this._isFocusableWithinRoots(entry.owner, scope.focusRoots))))
+      .sort((left, right) => right[1].order - left[1].order)
+      .map(([root]) => root)
+    return auxiliary.length ? [...(roots ?? []), ...auxiliary] : roots
   }
 
   private _auxiliaryRootFor(node: RenderObject): RenderObject | undefined {

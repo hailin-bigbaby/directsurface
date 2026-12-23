@@ -1583,10 +1583,16 @@ export class RuntimeHost {
     const viewport = anchorRoot instanceof RenderWindow
       ? this._popupViewportForWindow(anchorRoot)
       : this._contentViewport()
+    const roots = this.dispatcher.getRoots()
+    const anchorIndex = anchorRoot ? roots.indexOf(anchorRoot) : -1
+    const occludingWindows = anchorIndex < 0 ? undefined : roots.slice(anchorIndex + 1)
+      .filter((root): root is RenderWindow => root instanceof RenderWindow && root.visible)
+      .map(window => ({ x: window.windowX, y: window.windowY, width: window.windowWidth, height: window.windowHeight }))
     return {
       theme: this.pipelineOwner.theme,
       animationClock: this.animationClock,
       viewport: { x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height, dpr: this.dpr },
+      occludingWindows,
       setCursor: cursor => {
         this.canvas.style.cursor = cursor || 'default'
       },

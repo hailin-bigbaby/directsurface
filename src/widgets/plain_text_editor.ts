@@ -81,6 +81,8 @@ export interface RenderPlainTextEditorOptions {
   controller?: PlainTextEditorController
   value?: string
   language?: string
+  singleLine?: boolean
+  onMultilineInputRejected?: () => void
   readonly?: boolean
   showLineNumbers?: boolean
   folding?: boolean
@@ -137,6 +139,8 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   static override debugTypeName = 'RenderPlainTextEditor'
   readonly controller: PlainTextEditorController
   readonly ownsController: boolean
+  private readonly _onMultilineInputRejected?: () => void
+  get singleLine(): boolean { return this.controller.singleLine }
   readonly lineWidthCache = new Map<number, LineWidthCacheEntry>()
 
   readonly textInput = new TextInputController({ source: this, onInvalidate: () => this._invalidateCaret() })
@@ -208,18 +212,23 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     this.controller = options.controller ?? new PlainTextEditorController({
       value: options.value,
       language: options.language,
+      singleLine: options.singleLine,
       onChange: options.onChange,
       onDocumentChange: options.onDocumentChange,
     })
+    if (options.singleLine !== undefined && options.singleLine !== this.controller.singleLine) {
+      throw new Error('The editor and its supplied controller must use the same line mode.')
+    }
+    this._onMultilineInputRejected = options.onMultilineInputRejected
     this.ownsController = !options.controller
     if (options.controller && options.onChange) options.controller.onChange = options.onChange
     if (options.controller && options.onDocumentChange) options.controller.onDocumentChange = options.onDocumentChange
     if (options.language) this.controller.setLanguage(options.language)
     this._readonly = options.readonly ?? false
     this._appearance = options.appearance ?? 'framed'
-    this.showLineNumbers = options.showLineNumbers ?? true
-    this.folding = options.folding ?? true
-    this.showIndentGuides = options.showIndentGuides ?? true
+    this.showLineNumbers = options.showLineNumbers ?? !this.singleLine
+    this.folding = !this.singleLine && (options.folding ?? true)
+    this.showIndentGuides = options.showIndentGuides ?? !this.singleLine
     this.tabSize = Math.max(1, Math.floor(options.tabSize ?? 4))
     this.fontSize = options.fontSize
     this.fontFamily = options.fontFamily
@@ -465,9 +474,13 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   }
 
   performLayout(constraints: BoxConstraints, _context: LayoutContext): void {
+    const height = this.singleLine
+      ? Math.min(constraints.maxHeight, Math.max(constraints.minHeight,
+        this._lineHeight() + deriveScrollbarStyle(_context.theme).gutterSize))
+      : constraints.maxHeight === Infinity ? DEFAULT_HEIGHT : constraints.maxHeight
     this.size = {
       width: constraints.maxWidth === Infinity ? DEFAULT_WIDTH : constraints.maxWidth,
-      height: constraints.maxHeight === Infinity ? DEFAULT_HEIGHT : constraints.maxHeight,
+      height,
     }
     if (_context.pass === 'measure') return
     this._syncContentWidth()
@@ -828,7 +841,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     const { context, dl, x, y, gutterWidth, lineHeight, fontSize, fontFamily, logicalLine } = options
     const centerY = y + lineHeight / 2
     if (this.showLineNumbers) {
-      dl.fillText(String(logicalLine + 1), x + gutterWidth - 12, centerY, context.theme.textSecondary, fontSize, fontFamily, 'right', 'middle')
+      dl.fillText(String(logicalLine + 1), x + gutterWidth - 12, centerY, logicalLine === this.controller.cursor.line && this._focused ? context.theme.textPrimary : context.theme.textSecondary, Math.max(12, fontSize - 2), fontFamily, 'right', 'middle')
     }
   }
 
@@ -1204,11 +1217,12 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     const deferComposerFocus = this._deferComposerFocusOnStart
     this._deferComposerFocusOnStart = false
     const cursor = this.controller.cursor
+    const selection = this.controller.selection
     this.editSession.start({
       initialValue: this.controller.document.getLine(this.controller.cursor.line),
       initialSelection: {
-        start: cursor.column,
-        end: cursor.column,
+        start: this.singleLine ? selection.start.column : cursor.column,
+        end: this.singleLine ? selection.end.column : cursor.column,
         cursorPos: cursor.column,
         syncComposer: true,
       },
@@ -1217,6 +1231,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
       refreshOnStart: deferComposerFocus ? false : true,
       onInput: (lineValue, session) => {
         if (this.textInput.composing || this._discardStaleComposerValue(session)) return
+        if (this._rejectMultilineInput(lineValue)) return
         this._runComposerMutation(() => {
           const scrollToCursor = this._isCursorVisibleInViewport()
           this.textInput.syncSelectionFromComposer({ ignoreComposing: true })
@@ -1233,7 +1248,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
         }
         this._runComposerMutation(() => {
           this._ensureComposerSynced()
-          if (this._prepareSelectionReplacement()) {
+          if (!this.singleLine && this._prepareSelectionReplacement()) {
             session.refresh({ syncComposer: true, resetBlink: true })
           }
           this.onEditorCompositionStart()
@@ -1244,6 +1259,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
       },
       onCompositionEnd: (lineValue, session) => {
         if (this._discardStaleComposerValue(session)) return
+        if (this._rejectMultilineInput(lineValue)) return
         this._runComposerMutation(() => {
           const scrollToCursor = this._isCursorVisibleInViewport()
           this.textInput.syncSelectionFromComposer()
@@ -1261,6 +1277,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
         }
         this._runComposerMutation(() => {
           const text = this._clipboardText(event)
+          if (this._rejectMultilineInput(text)) return
           if (text.length === 0) {
             this._syncComposer()
             return
@@ -1300,10 +1317,15 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   onKeyDown(event: KeyboardEvent): boolean {
     if (this._isCompositionKey(event)) return false
     if (this._handleUndoRedoKey(event)) return true
-    if (event.key !== 'Tab') return false
+    const singleLineAction = this.singleLine && (event.key === 'Enter' || event.key === 'Escape')
+    if (event.key !== 'Tab' && !singleLineAction) return false
     this._ensureComposerSynced()
     if (this._runComposerMutation(() => this.onEditorKeyDown(event, this._keyboardSessionApi()))) {
       this.editSession.refresh({ syncComposer: true, resetBlink: true })
+      return true
+    }
+    if (singleLineAction && event.key === 'Enter') {
+      event.preventDefault()
       return true
     }
     return this._handleIndentKey(event)
@@ -1361,7 +1383,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     }
     if (event.key === 'Enter') {
       event.preventDefault()
-      if (!this.readonly) this.controller.insertNewline()
+      if (!this.readonly && !this.singleLine) this.controller.insertNewline()
       this._afterDocumentChanged()
       session.refresh({ syncComposer: true, resetBlink: true })
       return
@@ -1401,7 +1423,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
       session.refresh({ syncComposer: true, resetBlink: true })
       return
     }
-    if (this._isPrintableInputKey(event) && this._prepareSelectionReplacement()) {
+    if (!this.singleLine && this._isPrintableInputKey(event) && this._prepareSelectionReplacement()) {
       session.refresh({ syncComposer: true, resetBlink: true })
     }
   }
@@ -1410,10 +1432,10 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     return this.textInput.composing || isImeCompositionKey(event)
   }
 
-  protected get tabNavigates(): boolean { return this.readonly }
+  protected get tabNavigates(): boolean { return this.singleLine || this.readonly }
 
   private _handleIndentKey(event: KeyboardEvent): boolean {
-    if (event.key !== 'Tab') return false
+    if (event.key !== 'Tab' || this.tabNavigates) return false
     if (event.ctrlKey || event.metaKey || event.altKey || this.readonly) return false
     event.preventDefault()
     const changed = event.shiftKey
@@ -1632,6 +1654,13 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
       ?? ''
   }
 
+  private _rejectMultilineInput(value: string): boolean {
+    if (this.controller.acceptsText(value)) return false
+    this._syncComposer()
+    this._onMultilineInputRejected?.()
+    return true
+  }
+
   private _syncComposer(): void {
     const cursor = this.controller.cursor
     this.textInput.setComposerLineMode(this.controller.document.getLine(cursor.line), cursor.column)
@@ -1707,6 +1736,9 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   }
 
   private _scrollToCursor(): void {
+    if (this.singleLine && this._extentDocumentVersion !== this.controller.document.version) {
+      this._syncContentWidth()
+    }
     const visibleLine = this.controller.toVisibleLine(this.controller.cursor.line)
     if (visibleLine === null) return
     const lineHeight = this._lineHeight()
@@ -1999,6 +2031,8 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
 
   private _tokenColor(type: string, context: PaintContext, syntax: ThemeSyntaxTokens): Color {
     const theme = context.theme
+    if (type === 'function') return syntax.function
+    if (type === 'type') return syntax.type
     if (type === 'property') return theme.textAccent
     if (type === 'string') return syntax.string
     if (type === 'number') return syntax.number
@@ -2161,7 +2195,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     return this.fontFamily ?? resolveThemeTypography(theme).monoFontFamily
   }
 
-  private _lineHeight(context?: PaintContext): number {
+  protected _lineHeight(context?: PaintContext): number {
     return this.lineHeight ?? Math.ceil(this._fontSize(context) * 1.55)
   }
 
@@ -2173,7 +2207,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
 
   private _clearInteractionState(): void {
     this._selectionAutoScroll.stop()
-    if (typeof window !== 'undefined' && FocusManager.instance.current === this) {
+    if (FocusManager.available && FocusManager.instance.current === this) {
       FocusManager.instance.clearFocusOf(this)
     } else if (this._focused) {
       this._blur()

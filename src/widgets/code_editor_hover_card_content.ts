@@ -15,6 +15,7 @@ import type {
 
 export interface RenderCodeEditorHoverCardContentOptions {
   hover: CodeEditorHover
+  signatureHeader?: boolean
   onLinkClick?: (link: CodeEditorHoverLink) => void
   onFocusChange?: (focused: boolean) => void
   onRequestClose?: () => void
@@ -49,6 +50,7 @@ export class RenderCodeEditorHoverCardContent extends RenderMarkdownViewer {
       contentId,
       linksByInternalHref,
       options.onLinkClick !== undefined,
+      options.signatureHeader ?? false,
     )
     super({
       document,
@@ -146,8 +148,9 @@ function hoverToMarkdownDocument(
   contentId: number,
   linksByInternalHref: Map<string, CodeEditorHoverLink>,
   interactiveLinks: boolean,
+  signatureHeader: boolean,
 ): MarkdownDocument {
-  const blocks: MarkdownBlock[] = [{
+  const blocks: MarkdownBlock[] = signatureHeader && hover.type ? [] : [{
     type: 'heading',
     depth: 4,
     raw: hover.label,
@@ -162,6 +165,7 @@ function hoverToMarkdownDocument(
     })
   }
   for (const section of hover.sections ?? []) {
+    if (signatureHeader && (section === hover.sections?.[0] || section.kind === 'reference')) blocks.push({ type: 'thematicBreak' })
     blocks.push(...hoverSectionBlocks(section))
   }
   if (hover.links?.length) {

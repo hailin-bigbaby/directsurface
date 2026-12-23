@@ -8,7 +8,7 @@ import type {
 } from './code_editor'
 import { comparePositions, type TextPosition, type TextRange } from './plain_text_document'
 
-export type CodeEditorCompletionSessionState = 'idle' | 'loading' | 'open' | 'closed'
+export type CodeEditorCompletionSessionState = 'idle' | 'loading' | 'updating' | 'open' | 'empty' | 'failed' | 'closed'
 export type CodeEditorCompletionUpdate = 'filtered' | 'requery' | 'closed'
 export type CompletionSelectionPolicy = 'preselect-first' | 'defer-selection'
 
@@ -22,6 +22,7 @@ export interface CodeEditorCompletionRequestHandle {
   invocationReason?: CodeEditorCompletionInvocationReason
   selectionPolicy: CompletionSelectionPolicy
   signal: AbortSignal
+  retainManualOutcome?: boolean
 }
 
 export interface CodeEditorCompletionOpenOptions {
@@ -29,6 +30,7 @@ export interface CodeEditorCompletionOpenOptions {
   currentPrefix: string
   defaultValidFor: RegExp
   selectionPolicy?: CompletionSelectionPolicy
+  failed?: boolean
 }
 
 export interface CodeEditorCompletionSessionDebugState {
@@ -53,7 +55,7 @@ interface IndexedCompletionItem {
 }
 
 const DEFAULT_VISIBLE_COUNT = 8
-const DEFAULT_EMERGENCY_ITEM_LIMIT = 1000
+const DEFAULT_EMERGENCY_ITEM_LIMIT = 10_000
 
 export class CodeEditorCompletionSession {
   state: CodeEditorCompletionSessionState = 'idle'
@@ -77,6 +79,7 @@ export class CodeEditorCompletionSession {
   private abortController?: AbortController
   private providerItems: CodeEditorCompletionItem[] = []
   private filteredItems: CodeEditorCompletionItem[] = []
+  private confirmedItem?: CodeEditorCompletionItem
 
   constructor(
     public visibleCount = DEFAULT_VISIBLE_COUNT,
@@ -93,8 +96,9 @@ export class CodeEditorCompletionSession {
     triggerCharacter?: string
     invocationReason?: CodeEditorCompletionInvocationReason
     selectionPolicy?: CompletionSelectionPolicy
+    retainManualOutcome?: boolean
   }): CodeEditorCompletionRequestHandle {
-    this.abortController?.abort()
+    this.close()
     this.abortController = new AbortController()
     this.requestSeq += 1
     this.documentVersion = options.documentVersion
@@ -105,7 +109,7 @@ export class CodeEditorCompletionSession {
     this.invocationReason = options.invocationReason
     const selectionPolicy = options.selectionPolicy ?? 'preselect-first'
     this.selectionPolicy = selectionPolicy
-    this.state = 'loading'
+    this.state = options.retainManualOutcome && options.triggerKind === 'incomplete' ? 'updating' : 'loading'
     return {
       requestSeq: this.requestSeq,
       documentVersion: options.documentVersion,
@@ -116,6 +120,7 @@ export class CodeEditorCompletionSession {
       invocationReason: options.invocationReason,
       selectionPolicy,
       signal: this.abortController.signal,
+      retainManualOutcome: options.retainManualOutcome,
     }
   }
 
@@ -154,7 +159,11 @@ export class CodeEditorCompletionSession {
     // filtered locally for complete sessions.
     this.filteredItems = [...this.providerItems]
     this.selectedIndex = this.filteredItems.length > 0 && selectionPolicy === 'preselect-first' ? 0 : -1
-    this.state = this.filteredItems.length > 0 ? 'open' : 'closed'
+    this.confirmedItem = handle.activation === 'manual' && (!handle.retainManualOutcome || handle.triggerKind !== 'incomplete')
+      ? this.currentItem : undefined
+    this.state = this.filteredItems.length > 0 ? 'open'
+      : handle.retainManualOutcome && handle.activation === 'manual' ? options.failed ? 'failed' : 'empty'
+        : 'closed'
     return true
   }
 
@@ -179,6 +188,10 @@ export class CodeEditorCompletionSession {
     this.selectedIndex = this.filteredItems.length > 0
       ? Math.min(Math.max(0, this.selectedIndex), this.filteredItems.length - 1)
       : -1
+    if (this.confirmedItem !== this.currentItem) {
+      this.confirmedItem = undefined
+      this.selectionTouched = false
+    }
     this.ensureSelectionVisible()
     if (this.filteredItems.length === 0) {
       this.state = 'closed'
@@ -202,6 +215,7 @@ export class CodeEditorCompletionSession {
     this.selectionPolicy = 'preselect-first'
     this.selectedIndex = -1
     this.selectionTouched = false
+    this.confirmedItem = undefined
     this.visibleStart = 0
   }
 
@@ -213,6 +227,18 @@ export class CodeEditorCompletionSession {
     return this.selectedIndex >= 0 ? this.filteredItems[this.selectedIndex] : undefined
   }
 
+  get hasConfirmationIntent(): boolean {
+    return this.confirmedItem !== undefined && this.confirmedItem === this.currentItem
+  }
+
+  get pending(): boolean { return this.state === 'loading' || this.state === 'updating' }
+
+  get active(): boolean { return this.state !== 'idle' && this.state !== 'closed' }
+
+  itemAt(index: number): CodeEditorCompletionItem | undefined {
+    return this.filteredItems[index]
+  }
+
   visibleItems(): readonly CodeEditorCompletionItem[] {
     return this.filteredItems.slice(this.visibleStart, this.visibleStart + this.visibleCount)
   }
@@ -220,11 +246,10 @@ export class CodeEditorCompletionSession {
   moveSelection(delta: number): boolean {
     if (this.filteredItems.length === 0) return false
     const count = this.filteredItems.length
-    if (this.selectedIndex < 0) this.selectedIndex = delta < 0 ? count - 1 : 0
-    else this.selectedIndex = (this.selectedIndex + delta + count) % count
-    this.selectionTouched = true
-    this.ensureSelectionVisible()
-    return true
+    const index = this.selectedIndex < 0
+      ? (delta < 0 ? count - 1 : 0)
+      : ((this.selectedIndex + delta) % count + count) % count
+    return this.setSelectedIndex(index)
   }
 
   moveSelectionPage(deltaPages: number): boolean {
@@ -240,7 +265,10 @@ export class CodeEditorCompletionSession {
   setSelectedIndex(index: number, touched = true): boolean {
     if (this.filteredItems.length === 0) return false
     this.selectedIndex = Math.max(0, Math.min(this.filteredItems.length - 1, Math.floor(index)))
-    if (touched) this.selectionTouched = true
+    if (touched) {
+      this.selectionTouched = true
+      this.confirmedItem = this.currentItem
+    }
     this.ensureSelectionVisible()
     return true
   }
