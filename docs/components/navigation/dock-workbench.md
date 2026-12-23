@@ -329,6 +329,24 @@ left、right 和 bottom tool region 的 splitter 可以直接拖拽调整。调�
 
 ## Tab 右键命令
 
+文档可以通过 `tabCommands` 在内置命令上方添加菜单。每次打开菜单时调用一次，适合根据文档当前状态调整命令。子菜单和顶层菜单都将原始 key 传给 `execute`。自定义命令即使和内置命令同名，也不会触发内置操作。
+
+```ts
+import type { DockDocumentDefinition } from 'directsurface'
+
+function documentActions(archive: () => void): DockDocumentDefinition['tabCommands'] {
+  return () => ({
+    items: [{ key: 'archive', label: '归档草稿' }],
+    execute(key) {
+      if (key === 'archive') archive()
+    },
+  })
+}
+```
+
+将 `documentActions(archive)` 作为 `manager.openDocument` 的 `tabCommands` 选项。重新打开同一个文档时，省略该选项保留原配置，显式传入 `undefined` 可以移除自定义命令。
+
+
 tab 右键菜单提供基础工作台命令：
 
 | 命令 | 行为 |

@@ -709,3 +709,19 @@ describe('item-based overflow contract', () => {
     layout(toolbar, 2000); expect(toolbar.itemRect((toolbar as any)._keyboardItemId)).not.toBeNull(); toolbar.dispose()
   })
 })
+
+it('limits both the main strip and overflow to quick access commands', () => {
+  const toolbar = new RenderToolbar({
+    quickAccessIds: new Set(['open', 'save']),
+    groups: [{ id: 'file', slot: 'leading', items: ['open', 'hidden', 'save'].map(id =>
+      ({ id, kind: 'button' as const, label: id })) }],
+  })
+  for (const maxWidth of [500, 42]) {
+    toolbar.layout({ minWidth: 0, maxWidth, minHeight: 0, maxHeight: 40 }, false, { theme: ImGuiDarkTheme })
+    const state = toolbar.debugState()
+    expect(state.visibleItemIds).not.toContain('hidden')
+    expect(state.overflowItemIds).not.toContain('hidden')
+    expect(maxWidth === 500 ? state.visibleItemIds : state.overflowItemIds).toEqual(['open', 'save'])
+  }
+  toolbar.dispose()
+})

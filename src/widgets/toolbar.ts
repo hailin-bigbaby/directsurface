@@ -169,12 +169,22 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   readonly preservesCurrentFocusOnPointerDown: boolean
   private readonly _onActionRequest?: (id: string, source: ToolbarActionSource) => boolean
 
-  constructor(options?: { groups?: ToolbarGroup[]; disabled?: boolean; preserveFocusOnPointerDown?: boolean; onActionRequest?: (id: string, source: ToolbarActionSource) => boolean }) {
+  /** Limit the strip and its overflow to shortcuts when a menu presents the full command groups. */
+  private readonly _quickAccessIds?: ReadonlySet<string>
+
+  constructor(options?: {
+    quickAccessIds?: ReadonlySet<string>
+    groups?: ToolbarGroup[]
+    disabled?: boolean
+    preserveFocusOnPointerDown?: boolean
+    onActionRequest?: (id: string, source: ToolbarActionSource) => boolean
+  }) {
     super({ disabled: options?.disabled ?? false })
     this._disabled = options?.disabled ?? false
     this.preservesCurrentFocusOnPointerDown = options?.preserveFocusOnPointerDown ?? false
     this._onActionRequest = options?.onActionRequest
     this._reportActionSource = !!options?.onActionRequest || this.preservesCurrentFocusOnPointerDown
+    this._quickAccessIds = options?.quickAccessIds && new Set(options.quickAccessIds)
     if (options?.groups) this._groups = [...options.groups]
   }
 
@@ -518,7 +528,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       .filter(group => group.slot === slot && group.visible !== false)
       .map(group => {
         const items = group.items
-          .filter(item => item.visible !== false)
+          .filter(item => this._isItemVisible(item))
           .map(item => ({ item, width: this._measureItem(item, context, style) }))
         const visibleItems = items.filter(entry => entry.width > 0)
         const width = visibleItems.reduce((total, entry, index) => total + entry.width + (index > 0 ? style.itemSpacing : 0), 0)
@@ -955,9 +965,13 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     this.markNeedsPaint()
   }
 
+  private _isItemVisible(item: ToolbarItem): boolean {
+    return item.visible !== false && (!this._quickAccessIds || this._quickAccessIds.has(item.id))
+  }
+
   private _currentItem(id: string): ToolbarItem | undefined {
     const item = this._groups.filter(g => g.visible !== false).flatMap(g => g.items).find(i => i.id === id)
-    return item && item.visible !== false && !item.disabled ? item : undefined
+    return item && this._isItemVisible(item) && !item.disabled ? item : undefined
   }
 
   private _menuSpecForLayout(layout: ToolbarItemLayout): { items: ContextMenuEntry[]; onSelect: (key: string, source?: ToolbarActionSource) => void } | null {
@@ -1062,7 +1076,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
 
   private _syncInteractiveStateAfterGroupChange(): void {
     const visibleIds = new Set(
-      this._groups.flatMap(group => group.items.filter(item => item.visible !== false).map(item => item.id)),
+      this._groups.filter(group => group.visible !== false).flatMap(group => group.items.filter(item => this._isItemVisible(item)).map(item => item.id)),
     )
     if (!visibleIds.has(this._hoveredItemId)) {
       if (this._hoveredItemId) TooltipService.currentOrNull?.hide()

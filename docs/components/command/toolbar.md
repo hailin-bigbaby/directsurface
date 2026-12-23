@@ -65,6 +65,7 @@ const toolbar = new RenderToolbar({
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
+| `quickAccessIds` | `ReadonlySet<string>` | `undefined` | 只在工具栏及其溢出菜单展示集合内的条目。构造时复制集合。省略时显示所有可见条目，空集合隐藏全部条目。 |
 | `groups` | `ToolbarGroup[]` | `[]` | 初始工具栏分组。 |
 
 ```ts

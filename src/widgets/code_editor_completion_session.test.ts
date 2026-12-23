@@ -53,7 +53,7 @@ describe('CodeEditorCompletionSession', () => {
     })
     expect(session.validFor?.global).toBe(false)
     expect(session.validFor?.sticky).toBe(false)
-    expect(session.updatePrefix('sel', { line: 0, column: 3 })).toBe('filtered')
+    expect(session.updatePrefix('sel', { start: cursorRange.end, end: { line: 0, column: 3 } })).toBe('filtered')
     expect(session.items.map(item => item.label)).toEqual(['SELECT'])
     expect(session.items[0]?.range).toEqual({
       start: { line: 0, column: 0 },
@@ -155,6 +155,16 @@ describe('CodeEditorCompletionSession', () => {
     expect(up.currentItem?.label).toBe('item-2')
   })
 
+  it('requests new candidates when an insertion would overwrite a suffix', () => {
+    const session = new CodeEditorCompletionSession()
+    const request = begin(session)
+    const range = { start: { line: 0, column: 0 }, end: { line: 0, column: 4 } }
+    session.applyResult(request, [{ label: 'select', range }], openOptions('s'))
+    const insertion = { start: cursorRange.end, end: { line: 0, column: 2 } }
+    expect(session.updatePrefix('se', insertion)).toBe('requery')
+    expect(session.currentItem?.range).toEqual(range)
+  })
+
   it('preselects the first local match after typing into a deferred session', () => {
     const session = new CodeEditorCompletionSession()
     const request = session.beginRequest({
@@ -170,7 +180,7 @@ describe('CodeEditorCompletionSession', () => {
       defaultValidFor: /^[a-z]*$/i,
     })
 
-    expect(session.updatePrefix('u', { line: 0, column: 2 })).toBe('filtered')
+    expect(session.updatePrefix('u', { start: cursorRange.end, end: { line: 0, column: 2 } })).toBe('filtered')
     expect(session.currentItem?.label).toBe('users')
     expect(session.debugState()).toMatchObject({ selectedIndex: 0, currentPrefix: 'u' })
   })

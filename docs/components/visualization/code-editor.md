@@ -309,8 +309,9 @@ interface CodeEditorCompletionContext {
 
 应用规则：
 
-- 如果 completion item 提供 `range`，替换该 range。
-- 如果没有 `range`，在当前光标处插入 `insertText || label`。
+- 优先使用候选自身的 `range`，其次使用列表的共享范围。两者均省略时，沿用候选列表中首个有效范围，或替换当前光标前的单词前缀。
+- 范围的两个端点必须在文档内且顺序正确。请求位置和确认时的光标都必须落在范围内，允许位于右端点。空范围用于插入文本。
+- 组合输入期间不接受补全。前缀编辑无法安全延长替换范围时，编辑器重新请求候选。
 - 补全结果绑定当前 source version，旧异步结果不会覆盖新文本。
 
 常用 API：
@@ -469,7 +470,7 @@ formatDocument: (source: string) => [
 ]
 ```
 
-CodeEditor 应用多个 edit 时会从后往前执行，避免前一个 edit 改变后续 range。
+CodeEditor 从后往前应用多个 edit，避免前一个 edit 改变后续 range。`applyTextEdits()` 返回是否实际写入。切换为只读会取消尚未完成的格式化和重命名请求，即使随后恢复编辑也不会写入旧结果。被取消的 `formatDocument()` 返回 `false`，`renameSymbol()` 返回空数组。
 
 ```ts
 await editor.formatDocument()

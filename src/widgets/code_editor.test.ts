@@ -3406,3 +3406,55 @@ describe('CodeEditor live inlay hints', () => {
     editor.dispose()
   })
 })
+
+describe('editor write guards', () => {
+  it.each(['formatText', 'formatEdits', 'rename'])('rejects %s after switching to readonly', async mode => {
+    const edits = [{ range: { start: { line: 0, column: 0 }, end: { line: 0, column: 2 } }, newText: 'xy' }]
+    const editor = new RenderCodeEditor({
+      value: 'ab',
+      languageAdapter: {
+        formatDocument: async () => mode === 'formatText' ? 'xy' : edits,
+        getRenameEdits: async () => edits,
+      },
+    })
+    const pending = mode === 'rename' ? editor.renameSymbol('xy') : editor.formatDocument()
+    editor.readonly = true
+    if (mode === 'formatEdits') editor.readonly = false
+    expect(await pending).toEqual(mode === 'rename' ? [] : false)
+    expect(editor.value).toBe('ab')
+    editor.dispose()
+  })
+
+  it('rejects unrelated, reversed and out-of-bounds completion ranges without losing valid candidates', async () => {
+    const candidate = (start: number, end: number) => ({
+      label: 'apple', range: { start: { line: 0, column: start }, end: { line: 0, column: end } },
+    })
+    const editor = new RenderCodeEditor({
+      value: 'abcde',
+      languageAdapter: { getCompletions: () => [
+        candidate(3, 5), candidate(2, 0), candidate(1, 400), candidate(-1, 1), candidate(0, 1),
+      ] },
+    })
+    editor.layout(constraints)
+    editor.controller.setCursor({ line: 0, column: 1 })
+    editor.focusIn()
+    expect(await editor.triggerCompletion()).toMatchObject([candidate(0, 1)])
+    expect(editor.acceptSelectedCompletion()).toBe(true)
+    expect(editor.value).toBe('applebcde')
+    editor.dispose()
+  })
+
+  it('rejects a whole list with an invalid shared range', async () => {
+    const editor = new RenderCodeEditor({
+      value: 'abc',
+      languageAdapter: { getCompletions: () => ({
+        items: [{ label: 'abc' }],
+        range: { start: { line: 0, column: 0 }, end: { line: 1, column: 0 } },
+      }) },
+    })
+    expect(await editor.triggerCompletion()).toEqual([])
+    expect(editor.acceptSelectedCompletion()).toBe(false)
+    expect(editor.value).toBe('abc')
+    editor.dispose()
+  })
+})

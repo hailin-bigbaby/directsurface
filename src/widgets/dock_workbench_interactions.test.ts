@@ -2960,3 +2960,25 @@ it('does not reuse an outside-dismiss press for a new pointer sequence', () => {
   expect(stopUp).not.toHaveBeenCalled()
   workbench.dispose(); manager.dispose()
 })
+
+it('keeps nested document commands separate from built-in tab actions', () => {
+  const manager = new DockWorkbenchManager()
+  const view = new RenderDockWorkbench({ manager })
+  const execute = vi.fn()
+  manager.openDocument({
+    itemId: 'draft', title: 'Draft', content: new TestWorkbenchBox(),
+    tabCommands: () => ({ items: [{ key: 'file', label: 'File', items: [{ key: 'close', label: 'Archive' }] }], execute }),
+  })
+  view.layout({ minWidth: 640, maxWidth: 640, minHeight: 400, maxHeight: 400 })
+  const pane = (view as any)._groupViews.values().next().value
+  pane._showTabContextMenu('draft', { x: 20, y: 20 })
+  const popup = pane._tabContextMenu
+  const archive = popup._items[0].items[0]
+  expect(archive.key).not.toBe('close')
+  expect(popup._items.some((entry: any) => entry.key === 'close')).toBe(true)
+  popup._onSelect(archive.key)
+  expect(execute).toHaveBeenCalledWith('close')
+  expect(manager.hasItem('draft')).toBe(true)
+  view.dispose()
+  manager.dispose()
+})

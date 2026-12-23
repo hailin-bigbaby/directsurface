@@ -6,7 +6,7 @@ import type {
   CodeEditorCompletionResult,
   CodeEditorCompletionTriggerKind,
 } from './code_editor'
-import { normalizeRange, type TextPosition, type TextRange } from './plain_text_document'
+import { comparePositions, type TextPosition, type TextRange } from './plain_text_document'
 
 export type CodeEditorCompletionSessionState = 'idle' | 'loading' | 'open' | 'closed'
 export type CodeEditorCompletionUpdate = 'filtered' | 'requery' | 'closed'
@@ -158,29 +158,24 @@ export class CodeEditorCompletionSession {
     return true
   }
 
-  updatePrefix(prefix: string, rangeEnd?: TextPosition): CodeEditorCompletionUpdate {
+  updatePrefix(prefix: string, insertion?: TextRange): CodeEditorCompletionUpdate {
     if (this.state !== 'open') return 'closed'
     if (!matchesPattern(this.validFor, prefix)) {
       this.close()
       return 'closed'
     }
-    if (prefix.length < this.basePrefix.length || !startsWithFolded(prefix, this.basePrefix)) {
+    if (prefix.length < this.currentPrefix.length || !startsWithFolded(prefix, this.currentPrefix)) {
       this.currentPrefix = prefix
       return 'requery'
-    }
-    if (
-      rangeEnd &&
-      prefix.length >= this.currentPrefix.length &&
-      startsWithFolded(prefix, this.currentPrefix)
-    ) {
-      this.advanceTrackedRangeEnd(rangeEnd)
     }
     if (this.isIncomplete) {
       this.currentPrefix = prefix
       return 'requery'
     }
+    const matches = filterCompletionItems(this.providerItems, prefix)
+    if (insertion && matches.length > 0 && !this.advanceTrackedRanges(matches, insertion)) return 'requery'
     this.currentPrefix = prefix
-    this.filteredItems = filterCompletionItems(this.providerItems, prefix)
+    this.filteredItems = matches
     this.selectedIndex = this.filteredItems.length > 0
       ? Math.min(Math.max(0, this.selectedIndex), this.filteredItems.length - 1)
       : -1
@@ -304,21 +299,16 @@ export class CodeEditorCompletionSession {
     this.visibleStart = Math.max(0, Math.min(maxStart, this.visibleStart))
   }
 
-  private advanceTrackedRangeEnd(nextEnd: TextPosition): void {
+  private advanceTrackedRanges(items: CodeEditorCompletionItem[], insertion: TextRange): boolean {
     const range = this.range
-    if (!range || nextEnd.line !== range.end.line || nextEnd.column < range.end.column) return
-    const previousEnd = range.end
-    this.range = {
-      start: { ...range.start },
-      end: { ...nextEnd },
+    if (!range || comparePositions(range.start, insertion.start) > 0 ||
+      items.some(item => !item.range || !positionsEqual(item.range.end, insertion.start) ||
+        comparePositions(item.range.start, insertion.start) > 0)) return false
+    this.range = { ...range, end: { ...insertion.end } }
+    for (const item of items) {
+      item.range = { start: item.range!.start, end: { ...insertion.end } }
     }
-    for (const item of this.providerItems) {
-      if (!item.range || !positionsEqual(item.range.end, previousEnd)) continue
-      item.range = {
-        start: { ...item.range.start },
-        end: { ...nextEnd },
-      }
-    }
+    return true
   }
 }
 
@@ -395,9 +385,8 @@ function normalizePattern(pattern: RegExp): RegExp {
 }
 
 function cloneRange(range: TextRange): TextRange {
-  const normalized = normalizeRange(range.start, range.end)
   return {
-    start: { ...normalized.start },
-    end: { ...normalized.end },
+    start: { ...range.start },
+    end: { ...range.end },
   }
 }

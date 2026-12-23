@@ -507,8 +507,12 @@ export class RenderCodeEditor<TContext = unknown>
   override get readonly(): boolean { return super.readonly }
 
   override set readonly(value: boolean) {
-    if (value && this._inlineSuggestions) this.closeCompletion()
+    if (value && !super.readonly) {
+      this._formatRequestSeq++
+      this._renameRequestSeq++
+    }
     super.readonly = value
+    if (value) this.closeCompletion()
   }
 
   /** The exact suffix of the selected candidate; never part of value or selection. */
@@ -679,7 +683,8 @@ export class RenderCodeEditor<TContext = unknown>
     },
   ): Promise<CodeEditorCompletionItem[]> {
     const adapter = this._languageAdapter
-    if (!adapter?.getCompletions) {
+    if (!adapter?.getCompletions || this.readonly || this.textInput.composing || this._disposed ||
+        !isValidDocumentPosition(position, this.controller.document)) {
       this.closeCompletion()
       return []
     }
@@ -831,19 +836,25 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   acceptSelectedCompletion(options: { commitCharacter?: string } = {}): boolean {
-    if (!this.completionVisible || this.readonly) return false
-    const item = this._completionSession.currentItem
-    if (!item) return false
+    const session = this._completionSession
+    const item = session.currentItem
+    const range = item?.range
     const cursor = this.controller.cursor
-    const range = item.range ?? { start: cursor, end: cursor }
+    if (!this.completionVisible || !item || !range || this.readonly || this._disposed ||
+        this.textInput.composing || this.controller.hasSelection ||
+        session.documentVersion !== this.controller.document.version ||
+        session.languageContextVersion !== this._completionContextVersion ||
+        !this._completionCursorPosition || !this._validCompletionRange(range, this._completionCursorPosition) ||
+        !this._validCompletionRange(range, cursor)) return false
     const insertedText = (item.insertText ?? item.label) + (options.commitCharacter ?? '')
     const shouldTriggerAfterAccept = insertedText.length > 0 &&
       this._completionTriggerCharacters.includes(insertedText[insertedText.length - 1]!)
     this._suppressNextCompletionTrigger = true
-    this.applyTextEdits([{
-      range,
-      newText: insertedText,
-    }])
+    try {
+      this.applyTextEdits([{ range, newText: insertedText }])
+    } finally {
+      this._suppressNextCompletionTrigger = false
+    }
     this.closeCompletion()
     if (shouldTriggerAfterAccept) {
       const triggerCharacter = insertedText[insertedText.length - 1]!
@@ -867,7 +878,7 @@ export class RenderCodeEditor<TContext = unknown>
     } catch {
       return false
     }
-    if (requestSeq !== this._formatRequestSeq || version !== this._languageFeatureVersion || this._disposed) return false
+    if (requestSeq !== this._formatRequestSeq || version !== this._languageFeatureVersion || this._disposed || this.readonly) return false
     if (typeof result === 'string') {
       const changed = this.controller.replaceAllText(result, 'format')
       if (!changed) return false
@@ -875,9 +886,7 @@ export class RenderCodeEditor<TContext = unknown>
       this.markNeedsPaint()
       return true
     }
-    if (result.length === 0) return false
-    this.applyTextEdits(result)
-    return true
+    return this.applyTextEdits(result)
   }
 
   async triggerCodeActions(diagnostic?: CodeEditorDiagnostic): Promise<CodeEditorCodeAction[]> {
@@ -896,9 +905,7 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   applyCodeAction(action: CodeEditorCodeAction): boolean {
-    if (this.readonly || action.edits.length === 0) return false
-    this.applyTextEdits(action.edits)
-    return true
+    return this.applyTextEdits(action.edits)
   }
 
   async goToDefinition(position: TextPosition = this.controller.cursor): Promise<CodeEditorLocation | null> {
@@ -962,10 +969,9 @@ export class RenderCodeEditor<TContext = unknown>
     } catch {
       edits = []
     }
-    if (requestSeq !== this._renameRequestSeq || version !== this._languageFeatureVersion || this._disposed || edits.length === 0) return []
+    if (requestSeq !== this._renameRequestSeq || version !== this._languageFeatureVersion || this._disposed || this.readonly || edits.length === 0) return []
     const normalized = normalizeTextEdits(edits)
-    this.applyTextEdits(normalized)
-    return normalized
+    return this.applyTextEdits(normalized) ? normalized : []
   }
 
   async expandSelection(position: TextPosition = this.controller.cursor): Promise<CodeEditorSelectionRange | null> {
@@ -1008,15 +1014,18 @@ export class RenderCodeEditor<TContext = unknown>
     return next
   }
 
-  applyTextEdits(edits: CodeEditorTextEdit[]): void {
-    if (this.readonly || edits.length === 0) return
+  applyTextEdits(edits: CodeEditorTextEdit[]): boolean {
+    if (this.readonly || edits.length === 0) return false
     const sorted = normalizeTextEdits(edits)
       .sort((left, right) => comparePositionDesc(left.range.start, right.range.start))
-    this.controller.runEditTransaction('apply-edits', () => {
+    const changed = this.controller.runEditTransaction('apply-edits', () => {
       for (const edit of sorted) this.controller.replaceRange(edit.range, edit.newText)
     })
-    this.lineWidthCache.clear()
-    this.markNeedsPaint()
+    if (changed) {
+      this.lineWidthCache.clear()
+      this.markNeedsPaint()
+    }
+    return changed
   }
 
   override get scrollX(): number {
@@ -1295,7 +1304,7 @@ export class RenderCodeEditor<TContext = unknown>
     super.dispose()
   }
 
-  private _handleDocumentChange(_change: PlainTextEditorChange): void {
+  private _handleDocumentChange(change: PlainTextEditorChange): void {
     this._contextMenuRequestSeq++
     this._refreshLanguageFeatures({ debounceDiagnostics: true })
     this.closeHover()
@@ -1305,7 +1314,7 @@ export class RenderCodeEditor<TContext = unknown>
       this.closeCompletion()
       return
     }
-    if (this.textInput.composing || this.readonly || !this._languageAdapter?.getCompletions) {
+    if (!change.result || this.textInput.composing || this.readonly || !this._languageAdapter?.getCompletions) {
       this.closeCompletion()
       return
     }
@@ -1334,11 +1343,19 @@ export class RenderCodeEditor<TContext = unknown>
         this.closeCompletion()
         return
       }
+      const previous = this._completionCursorPosition
+      const { oldRange, newRange } = change.result
+      const insertion = previous && positionsEqual(oldRange.start, previous) &&
+        positionsEqual(oldRange.end, previous) && positionsEqual(newRange.end, cursor) &&
+        previous.line === cursor.line && previous.column < cursor.column &&
+        [...change.document.getText(newRange)].every(value => this._isCompletionWordCharacter(value))
       const prefix = this._completionPrefixAt(cursor)
-      const update = this._completionSession.updatePrefix(prefix, cursor)
+      const update = insertion ? this._completionSession.updatePrefix(prefix, newRange) : 'requery'
       this._completionCursorPosition = { ...cursor }
-      if (update === 'filtered') this._publishCompletionSession()
-      else if (update === 'requery') {
+      if (update === 'filtered') {
+        this._completionSession.documentVersion = change.document.version
+        this._publishCompletionSession()
+      } else if (update === 'requery') {
         const invocationReason = this._completionSession.invocationReason
         void this._requestCompletion(cursor, {
           activation: this._completionSession.activation,
@@ -1597,7 +1614,7 @@ export class RenderCodeEditor<TContext = unknown>
   }
 
   protected override onEditorCompositionStart(): void {
-    if (this._inlineSuggestions) this.closeCompletion()
+    this.closeCompletion()
     this.closeHover()
     this.closeSignatureHelp()
   }
@@ -1650,9 +1667,20 @@ export class RenderCodeEditor<TContext = unknown>
     result: CodeEditorCompletionResult,
     position: TextPosition,
   ): void {
-    const fallbackRange = this._completionFallbackRange(result, position)
+    const items = Array.isArray(result) ? result : result.items
+    const shared = Array.isArray(result) ? undefined : result.range
+    const validItems = items.filter(item => {
+      const range = item.range ?? shared
+      return !range || this._validCompletionRange(range, position)
+    })
+    const filtered = Array.isArray(result) ? validItems : {
+      ...result,
+      items: validItems,
+      range: shared && this._validCompletionRange(shared, position) ? shared : undefined,
+    }
+    const fallbackRange = this._completionFallbackRange(filtered, position)
     const currentPrefix = textBetweenPositions(this.controller.document, fallbackRange.start, position)
-    const opened = this._completionSession.applyResult(handle, result, {
+    const opened = this._completionSession.applyResult(handle, filtered, {
       fallbackRange,
       currentPrefix,
       defaultValidFor: completionValidFor(this._completionWordPattern),
@@ -1777,6 +1805,12 @@ export class RenderCodeEditor<TContext = unknown>
     if (!this._signatureHelpTimer) return
     clearTimeout(this._signatureHelpTimer)
     this._signatureHelpTimer = null
+  }
+
+  private _validCompletionRange(range: TextRange, cursor: TextPosition): boolean {
+    const document = this.controller.document
+    return isValidDocumentPosition(range.start, document) && isValidDocumentPosition(range.end, document) &&
+      comparePositionAsc(range.start, cursor) <= 0 && comparePositionAsc(cursor, range.end) <= 0
   }
 
   private _completionFallbackRange(
@@ -2490,6 +2524,11 @@ function rangesEqual(left: TextRange, right: TextRange): boolean {
 function comparePositionAsc(left: TextPosition, right: TextPosition): number {
   if (left.line !== right.line) return left.line - right.line
   return left.column - right.column
+}
+
+function isValidDocumentPosition(position: TextPosition, document: TextDocumentModel): boolean {
+  return !!position && Number.isInteger(position.line) && position.line >= 0 && position.line < document.lineCount &&
+    Number.isInteger(position.column) && position.column >= 0 && position.column <= document.getLineLength(position.line)
 }
 
 function rangeLength(range: TextRange): number {

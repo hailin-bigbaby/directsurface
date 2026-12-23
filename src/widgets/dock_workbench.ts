@@ -20,6 +20,7 @@ import type { PaintContext } from '../rendering/paint_context'
 import type { Color } from '../theme/theme'
 import {
   deriveDockWorkbenchStyle,
+  deriveTabsStyle,
   resolveBgColor,
   resolveTextColor,
   type DockWorkbenchStyleTokens,
@@ -217,6 +218,7 @@ export interface DockDocumentDefinition {
   dirty?: boolean
   tooltip?: string
   icon?: IconName
+  tabCommands?: () => { items: ContextMenuEntry[]; execute: (key: string) => void }
   beforeClose?: () => boolean | Promise<boolean>
   context?: AppContextRegistry
   contextValues?: Exclude<AppContextInitialValues, AppContextRegistry>
@@ -256,6 +258,7 @@ export interface DockItemRecord {
   dirty: boolean
   tooltip?: string
   icon?: IconName
+  tabCommands?: DockDocumentDefinition['tabCommands']
   beforeClose?: () => boolean | Promise<boolean>
   context: TabbedDocumentContext
   floatable: boolean
@@ -1850,6 +1853,7 @@ export class DockWorkbenchManager {
     if (existing) {
       // Veto the whole reopen before mutating the existing document.
       if (!this._canActivate(existing)) return
+      if ('tabCommands' in definition) existing.tabCommands = definition.tabCommands
       const changed = patchDocumentMetadata(existing, definition)
       if (changed) {
         const floatingGroup = this._findFloatingGroupContaining(existing.window)
@@ -1900,6 +1904,7 @@ export class DockWorkbenchManager {
       dirty: definition.dirty ?? false,
       tooltip: definition.tooltip,
       icon: definition.icon,
+      tabCommands: 'tabCommands' in definition ? definition.tabCommands : undefined,
       beforeClose: definition.beforeClose,
       context: runtime.context,
       floatable: definition.floatable,
@@ -2939,12 +2944,17 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
 
   performPaint(context: PaintContext, offset: Offset): void {
     const style = deriveDockWorkbenchStyle(context.theme)
+    const tabsStyle = deriveTabsStyle(context.theme)
     const dl = new DrawList(context)
     const bodyY = offset.y + this.tabs.size.height
     const bodyHeight = Math.max(0, this.size.height - this.tabs.size.height)
     const active = this._isActivePane()
-    const headerBg = active ? context.theme.surfaceWindowTitleActive : context.theme.surfaceWindowTitle
-    const border = active ? context.theme.focusBorder : context.theme.borderSubtle
+    const headerBg = tabsStyle.barBg
+    const border = active
+      ? context.theme.contrastMode === 'high'
+        ? context.theme.focusBorder
+        : { ...context.theme.focusBorder, a: Math.min(context.theme.focusBorder.a, 0.45) }
+      : context.theme.borderSubtle
     const borderWidth = 1
     dl.fillRect(offset.x, offset.y, this.size.width, this.tabs.size.height, headerBg, 0)
     const actionWidth = Math.max(this.headerActionWidth, this._canPinToAutoHide() ? style.headerActionWidth : 0)
@@ -2954,12 +2964,12 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
         offset.y,
         actionWidth,
         this.tabs.size.height,
-        context.theme.surfaceWindowTitle,
+        headerBg,
         0,
       )
     }
     dl.fillRect(offset.x, bodyY, this.size.width, bodyHeight, context.theme.surfaceContent, 0)
-    dl.line(offset.x, bodyY + 0.5, offset.x + this.size.width, bodyY + 0.5, border, borderWidth)
+    dl.line(offset.x, bodyY + 0.5, offset.x + this.size.width, bodyY + 0.5, context.theme.borderSubtle, borderWidth)
     this.paintContentChildren(context, offset)
     this._paintPinButton(context, offset)
     new DrawList(context).strokeRect(offset.x, offset.y, this.size.width, this.size.height, border, borderWidth, 0)
@@ -3120,10 +3130,25 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
   private _showTabContextMenu(itemId: string, position: Offset): boolean {
     if (!this._manager.hasItem(itemId)) return false
     this._dismissTabContextMenu()
+    const extra = this._manager.getItem(itemId)?.tabCommands?.()
+    // Each menu gets its own keys so a nested command can also be named "close".
+    const commandKeys = new Map<string, string>()
+    const bindCommand = (entry: ContextMenuEntry): ContextMenuEntry => {
+      if (entry.separator) return entry
+      const key = `document-action-${commandKeys.size}`
+      commandKeys.set(key, entry.key)
+      return { ...entry, key, items: entry.items?.map(bindCommand) }
+    }
+    const standard = this._tabContextMenuItems(itemId)
     const menu = new MenuPopup({
-      items: this._tabContextMenuItems(itemId),
+      items: extra?.items.length ? [...extra.items.map(bindCommand), { separator: true }, ...standard] : standard,
       onSelect: key => {
         this._dismissTabContextMenu()
+        const command = commandKeys.get(key)
+        if (extra && command !== undefined) {
+          extra.execute(command)
+          return
+        }
         void this._handleTabContextMenuAction(itemId, key as DockWorkbenchContextMenuAction, position)
       },
       position: () => ({ ...position }),

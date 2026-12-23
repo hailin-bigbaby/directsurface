@@ -4,6 +4,10 @@
 
 ## 0.6.0
 
+- Keep composition keystrokes with the IME, discard pending format and rename results on read-only transitions, and validate completion ranges before editing.
+- Support per-document tab commands and a quick-access subset for toolbars and overflow menus.
+- Reuse the numeric text collator for DataGrid sorting and filter choices.
+
 - Restore dialog cleanup on failed mounting, keep text sessions bound to their original input port, and play popup entrance animations in the browser.
 - Honor numeric step bases and optional clearing in PropertyGrid. Keep fold markers in a dedicated lane and align the caret after indentation.
 - Add tree connector and row styles, optional selection on context menu, and theme-aware focus and switch feedback. Reserve a separate resize area below popup grids.

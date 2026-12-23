@@ -1293,11 +1293,16 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
 
   protected onEditorCompositionStart(): void {}
 
+  shouldIgnoreKeyDown(event: KeyboardEvent): boolean {
+    return this._isCompositionKey(event)
+  }
+
   onKeyDown(event: KeyboardEvent): boolean {
+    if (this._isCompositionKey(event)) return false
     if (this._handleUndoRedoKey(event)) return true
     if (event.key !== 'Tab') return false
     this._ensureComposerSynced()
-    if (this.onEditorKeyDown(event, this._keyboardSessionApi())) {
+    if (this._runComposerMutation(() => this.onEditorKeyDown(event, this._keyboardSessionApi()))) {
       this.editSession.refresh({ syncComposer: true, resetBlink: true })
       return true
     }
@@ -1305,6 +1310,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   }
 
   private _handleKeyDown(event: KeyboardEvent, session: TextEditSessionApi): void {
+    if (this._isCompositionKey(event)) return
     this._ensureComposerSynced()
     if (this.onEditorKeyDown(event, session)) {
       session.refresh({ syncComposer: true, resetBlink: true })

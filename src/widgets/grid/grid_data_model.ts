@@ -104,6 +104,8 @@ type MutableGridFilterValue = {
 }
 
 const MAX_DISTINCT_FILTER_VALUES_CACHE_ENTRIES = 2
+// Passing options to localeCompare can construct a collator on every comparison.
+const compareGridText = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 
 export class GridDataModel<T extends Record<string, any> = any> {
   readonly lookupValues: GridLookupValueResolver<T>
@@ -857,10 +859,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
       return a < b ? -1 : 1
     }
     if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b)
-    return String(a).localeCompare(String(b), undefined, {
-      numeric: true,
-      sensitivity: 'base',
-    })
+    return compareGridText(String(a), String(b))
   }
 
   groupPathKeyForRow(row: T): string | null {
@@ -996,10 +995,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
       const compared = this.compareValues(left.value, right.value)
       if (compared !== 0) return compared
     }
-    return left.text.localeCompare(right.text, undefined, {
-      numeric: true,
-      sensitivity: 'base',
-    })
+    return compareGridText(left.text, right.text)
   }
 
   private quickFilterCellText(

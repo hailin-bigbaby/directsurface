@@ -2000,3 +2000,27 @@ it('paints background range decorations without turning them into diagnostic und
  const painted=createPaintContext(),fills:string[]=[];vi.mocked(painted.context.ctx.fillRect).mockImplementation(()=>{fills.push(painted.context.ctx.fillStyle as string)});editor.layout(constraints,false,{theme:ImGuiDarkTheme});editor.performPaint(painted.context,{x:0,y:0})
  expect(fills).toContain(colorToCSS({...ImGuiDarkTheme.textAccent,a:.14}));expect(painted.strokeStyles).not.toContain(colorToCSS(ImGuiDarkTheme.textAccent));expect(editor.value).toBe('abc');editor.dispose()
 })
+
+it.each(['Enter', 'Tab', 'Backspace', 'Escape'])('lets the IME handle %s before committing text', key => {
+  const editor = new RenderPlainTextEditor({ value: 'ab' })
+  editor.layout(constraints)
+  editor.controller.setCursor({ line: 0, column: 1 })
+  editor.focusIn()
+  const input = inputElement()
+  const send = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    input.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(editor.value).toBe('ab')
+    expect(editor.isFocused).toBe(true)
+  }
+  send({ keyCode: 229 })
+  input.dispatchEvent(new CompositionEvent('compositionstart'))
+  send({ isComposing: true })
+  send({})
+  input.value = 'a中b'
+  input.setSelectionRange(2, 2)
+  input.dispatchEvent(new CompositionEvent('compositionend', { data: '中' }))
+  expect(editor.value).toBe('a中b')
+  editor.dispose()
+})
