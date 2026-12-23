@@ -4,6 +4,8 @@
 
 ## 0.6.0
 
+- **Breaking** – Subclasses overriding `RenderCodeEditor.applyTextEdits()` must return a boolean. The [migration guide](docs/migration-0.6.md) also covers diagnostics, smart Enter and read-only transitions.
+- Recover duplicate document query fields on the next committed navigation while preserving unrelated URL parameters and history state.
 - Add typed URI routes, optional query-field binding and document parameter updates. The example restores sample tasks and docked workspace tabs from shared links. See [Document links](docs/document-navigation.md).
 
 - Add single-line expressions, strict completion commits and keyboard navigation between the editor and its completion details.

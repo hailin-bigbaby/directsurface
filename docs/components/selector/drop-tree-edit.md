@@ -4,9 +4,9 @@
 
 > **通用布局能力**：`RenderDropTreeEdit` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；下拉树的 popup 尺寸和内部 padding 不属于普通盒模型。详见[组件通用布局属性](../common-layout-properties.md)。
 
-DirectSurface UI 的树形单选下拉公共类名是 `RenderDropTreeEdit`。它用于从树形数据中选择一个节点，常见于Team目录、模板分类、组织结构、项目分类、权限菜单等层级字典。
+DirectSurface UI 的树形单选下拉公共类名是 `RenderDropTreeEdit`。它用于从树形数据中选择一个节点，常见于团队目录、模板分类、组织结构、项目分类、权限菜单等层级字典。
 
-`DropTreeEdit` 默认 `searchable: true`，直接在字段内输入搜索，下面只显示树形候选，不再显示第二个搜索框。真实输入焦点留在字段，树维护独立的逻辑导航Priority亮；设置 `searchable: false` 保留原来的纯树选择方式。popup 内部复用 `RenderTreeView` 的展开折叠、节点选择和滚动。
+`DropTreeEdit` 默认 `searchable: true`，直接在字段内输入搜索，下面只显示树形候选，不再显示第二个搜索框。真实输入焦点留在字段，树维护独立的逻辑导航高亮；设置 `searchable: false` 保留原来的纯树选择方式。popup 内部复用 `RenderTreeView` 的展开折叠、节点选择和滚动。
 
 ## API 总览
 
@@ -68,11 +68,11 @@ import { RenderDropTreeEdit, type TreeNode } from 'directsurface'
 const departmentRoots: TreeNode<{ py?: string }>[] = [
   {
     key: 'dept-internal',
-    label: 'Team group A',
+    label: '产品团队',
     selectable: false,
     children: [
-      { key: 'dept-design', label: 'TeamAlpha', data: { py: 'xnk' } },
-      { key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } },
+      { key: 'dept-design', label: '设计组', data: { py: 'sjz' } },
+      { key: 'dept-support', label: '支持组', data: { py: 'zcz' } },
     ],
   },
 ]
@@ -84,7 +84,7 @@ const departmentTreeState = {
 
 const departmentTree = new RenderDropTreeEdit({
   roots: departmentRoots,
-  placeholder: '选择Team',
+  placeholder: '选择团队',
   searchable: true,
   clearable: true,
   queryTextBuilder: node => [node.key, node.label, node.data?.py ?? ''],
@@ -159,7 +159,7 @@ const templateRoots: TreeNode<{ categoryCode: string }>[] = [
 | `placeholder` | `string` | `'请选择...'` | 未选中时显示的提示文本。 |
 | `onChange` | `(value: string, node: TreeNode<T> \| null) => void` | `undefined` | 选中或清除时触发。清除时 `node` 为 `null`。 |
 | `searchable` | `boolean` | `true` | 是否在字段内编辑查询文本；默认开启。`false` 时不创建字段输入会话，使用原有纯树选择方式。 |
-| `maxVisibleItems` | `number` | `8` | popup 树最多按多少个可见节点计算自然Priority度。 |
+| `maxVisibleItems` | `number` | `8` | popup 树最多按多少个可见节点计算自然高度。 |
 | `readonly` | `boolean` | `false` | 只读。不可聚焦、不可打开、不可清除，显示锁图标。 |
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可打开、不可清除。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单状态。可选 `'default'`、`'success'`、`'warning'`、`'error'`。 |
@@ -285,15 +285,15 @@ if (treeState.popupVisible) {
 const searchableDepartmentRoots: TreeNode<{ py?: string }>[] = [
   {
     key: 'dept-internal',
-    label: 'Team group A',
-    children: [{ key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } }],
+    label: '产品团队',
+    children: [{ key: 'dept-support', label: '支持组', data: { py: 'zcz' } }],
   },
 ]
 const queryProcessor = defaultDropTreeEditQueryProcessor<{ py?: string }>(
   node => [node.key, node.label, node.data?.py ?? ''],
 )
 const filteredRoots = queryProcessor({
-  query: 'hxk',
+  query: 'zcz',
   roots: searchableDepartmentRoots,
   selectedValue: '',
 })
@@ -317,9 +317,9 @@ state.filteredDepartmentCount = filteredRoots.length
 const customDepartmentRoots: TreeNode<{ py: string }>[] = [
   {
     key: 'dept-internal',
-    label: 'Team group A',
+    label: '产品团队',
     data: { py: 'nkxt' },
-    children: [{ key: 'dept-support', label: 'TeamDevice', data: { py: 'hxk' } }],
+    children: [{ key: 'dept-support', label: '支持组', data: { py: 'zcz' } }],
   },
 ]
 const customTree = new RenderDropTreeEdit<{ py: string }>({
@@ -380,19 +380,19 @@ const resolverTree = new RenderDropTreeEdit({
 | --- | --- |
 | 点击可搜索字段文本区域 | 获得输入焦点并展开候选；首次聚焦全选已选名称，再次点击定位光标、返回文本编辑态。 |
 | 双击文本 / 横向拖选 | 保留选词和选区；横向拖选参与手势竞争，纵向手势让给滚动容器。 |
-| 点击字段箭Alpha | 展开或收起候选；收起时取消查询并恢复已选名称。 |
+| 点击字段箭头 | 展开或收起候选；收起时取消查询并恢复已选名称。 |
 | 点击纯选择字段主体 | 按原方式展开或收起树 popup。 |
 | 点击可选节点 | 提交节点 key，关闭旧候选后执行回调。 |
 | 点击不可选分类或展开图标 | 只展开或折叠，不提交；可搜索模式下输入焦点留在字段。 |
 | 滚轮 / 拖动树滚动条 | 滚动候选，不切换字段输入会话。 |
 | 点击清除按钮 | 清空提交值、取消查询并保持字段焦点。 |
-| 外部失焦 | 取消查询、关闭自有候选，恢复已选名称，不自动提交Priority亮节点。 |
+| 外部失焦 | 取消查询、关闭自有候选，恢复已选名称，不自动提交高亮节点。 |
 
 ## 键盘行为
 
 ### 可搜索模式（默认）
 
-真实输入焦点始终在字段。文本编辑态与树候选导航态通过是否存在逻辑导航 key 区分；导航Priority亮不是已提交值。已有选中节点可能保持选中色，但搜索本身不创建 Enter 提交目标。
+真实输入焦点始终在字段。文本编辑态与树候选导航态通过是否存在逻辑导航 key 区分；导航高亮不是已提交值。已有选中节点可能保持选中色，但搜索本身不创建 Enter 提交目标。
 
 | 按键 / 操作 | 行为 |
 | --- | --- |
@@ -438,8 +438,8 @@ const resolverTree = new RenderDropTreeEdit({
 const clearableDepartmentRoots: TreeNode[] = [
   {
     key: 'dept-internal',
-    label: 'Team group A',
-    children: [{ key: 'dept-design', label: 'TeamAlpha' }],
+    label: '产品团队',
+    children: [{ key: 'dept-design', label: '设计组' }],
   },
 ]
 const clearableTree = new RenderDropTreeEdit({
@@ -457,7 +457,7 @@ const clearableTree = new RenderDropTreeEdit({
 
 | 状态 | 可聚焦 | 可打开 popup | 可清除 | 视觉 |
 | --- | --- | --- | --- | --- |
-| 正常 | 是 | 是 | 取决于 `clearable` | 箭Alpha图标。 |
+| 正常 | 是 | 是 | 取决于 `clearable` | 箭头图标。 |
 | `readonly` | 否 | 否 | 否 | 只读底色和锁图标。 |
 | `disabled` | 否 | 否 | 否 | 禁用文本和禁用边框。 |
 
@@ -491,12 +491,12 @@ if (!dynamicTree.debugState().displayText) {
 
 ## Popup 布局
 
-popup 宽Priority规则：
+popup 宽高规则：
 
 - 宽度不小于 260，也不小于触发字段宽度。
 - 宽度不会超出视口左右 8px 内边距。
-- 可搜索字段的 popup 不含搜索框；Priority度按树可见节点数和主题 padding 计算。独立旧 popup 调用方继续使用原有搜索框配置。
-- `maxVisibleItems` 参与自然Priority度计算。
+- 可搜索字段的 popup 不含搜索框；高度按树可见节点数和主题 padding 计算。独立旧 popup 调用方继续使用原有搜索框配置。
+- `maxVisibleItems` 参与自然高度计算。
 - 下方空间不足时，当前实现会把 popup 限制在视口内，而不是强制翻到上方。
 
 大树滚动和可见行处理由内部 `RenderTreeView` 承担。树数据非常大时，应配合业务查询或懒加载，避免一次性把全量深树放进 popup。
@@ -517,15 +517,15 @@ popup 宽Priority规则：
 const requiredDepartmentRoots: TreeNode<{ py?: string }>[] = [
   {
     key: 'dept-internal',
-    label: 'Team group A',
-    children: [{ key: 'dept-design', label: 'TeamAlpha', data: { py: 'xnk' } }],
+    label: '产品团队',
+    children: [{ key: 'dept-design', label: '设计组', data: { py: 'sjz' } }],
   },
 ]
 const requiredDepartmentTree = new RenderDropTreeEdit({
   roots: requiredDepartmentRoots,
   value: state.departmentId,
-  placeholder: '选择Team',
-  prefixText: 'Team',
+  placeholder: '选择团队',
+  prefixText: '团队',
   clearable: true,
   status: state.departmentId ? 'default' : 'error',
   expandedKeysOnOpen: ['dept-internal'],

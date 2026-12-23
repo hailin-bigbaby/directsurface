@@ -4,7 +4,7 @@
 
 > **通用布局能力**：`RenderLookupEdit` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；查询 popup 的 viewport 尺寸不属于组件外部盒模型。详见[组件通用布局属性](../common-layout-properties.md)。
 
-DirectSurface UI 的查询选择组件公共类名是 `RenderLookupEdit`。它用于从多列候选数据中检索并选择一个值，常见于Catalog、Product、采购项目、人员、Team、物资等复杂字典。
+DirectSurface UI 的查询选择组件公共类名是 `RenderLookupEdit`。它支持在多列数据中检索并选择一个值，适合商品目录、采购项目和人员等场景。
 
 `LookupEdit` 在字段内直接输入关键字，下方 popup 只展示多列候选网格，不再显示第二个搜索框。字段支持光标定位、文本选区、复制粘贴、横向滚动和中文输入；popup 支持键盘导航、鼠标选择、滚动和右下角拖拽调整尺寸。
 
@@ -44,7 +44,7 @@ import {
 
 ## 何时使用
 
-- 候选项需要显示多列信息，例如编码、名称、规格、Team。
+- 候选项需要显示多列信息，例如编码、名称、规格、团队。
 - 候选项较多，需要输入关键字过滤。
 - 选择结果是一个稳定值，但显示时需要 label 和附加 meta。
 - 业务需要自定义查询规则、远程搜索、拼音码搜索或排序。
@@ -94,7 +94,7 @@ const catalogLookup = new RenderLookupEdit({
   queryKeys: ['code', 'name', 'sku', 'py'],
   searchable: true,
   clearable: true,
-  placeholder: '输入关键字检索Catalog',
+  placeholder: '输入关键字检索目录',
   onChange: (value, row) => {
     catalogState.catalogCode = value
     catalogState.catalogName = row?.name ?? ''
@@ -110,7 +110,7 @@ const catalogLookup = new RenderLookupEdit({
 | `LookupEditColumn` | popup 表格列定义。 | 描述候选表格列 key、标题和宽度。 |
 | `LookupEditQueryProcessor<T>` | 自定义查询函数。 | 接收查询上下文，返回过滤后的 rows。 |
 | `defaultLookupQueryProcessor()` | 默认查询函数。 | 按 queryKeys 做精确、前缀、包含匹配并排序。 |
-| `LookupEditDebugState` | 调试状态。 | 用于测试和Catalog当前 popup、query、显示文本和过滤数量。 |
+| `LookupEditDebugState` | 调试状态。 | 用于查看弹层、查询文本、显示值和过滤后的行数。 |
 
 内部 popup 基于框架的表格浮层实现，但 `DropdownGridPopup` 不是当前 public API 的直接文档入口。业务优先使用 `RenderLookupEdit`，除非后续框架明确暴露更底层的 popup API。
 
@@ -143,7 +143,7 @@ const productColumns: LookupEditColumn[] = [
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `key` | `string` | 是 | 行对象字段名。 |
-| `title` | `string` | 是 | popup 表Alpha标题。 |
+| `title` | `string` | 是 | popup 表头文字。 |
 | `width` | `number` | 否 | 固定列宽。不传时作为弹性列参与剩余宽度分配。 |
 
 列的 `key` 不要求都参与查询；实际查询字段由 `queryKeys` 或默认查询键决定。
@@ -169,8 +169,8 @@ const productColumns: LookupEditColumn[] = [
 | `prefixText` | `string` | `''` | 输入区域左侧固定文本。 |
 | `suffixText` | `string` | `''` | 输入区域右侧固定文本。 |
 | `clearable` | `boolean` | `false` | 有值、非禁用、非只读时显示清除按钮；不可搜索模式下也允许 Backspace/Delete 清除。可搜索模式下删除键只编辑查询词。 |
-| `metaKey` | `string` | `undefined` | 已选行附加显示字段，例如 SKU、规格、Team。 |
-| `metaFormatter` | `(row: T) => string` | `undefined` | 自定义附加显示文本。优先级Priority于 `metaKey`。 |
+| `metaKey` | `string` | `undefined` | 已选行附加显示字段，例如 SKU、规格、团队。 |
+| `metaFormatter` | `(row: T) => string` | `undefined` | 自定义附加显示文本。优先级高于 `metaKey`。 |
 | `queryKeys` | `string[]` | 自动推导 | 默认查询字段。未传时使用 `valueKey`、`labelKey`、`metaKey`、所有列 key 去重后的列表。 |
 | `queryProcessor` | `LookupEditQueryProcessor<T>` | `defaultLookupQueryProcessor` | 自定义查询函数。可用于远程结果、拼音搜索、业务排序等。 |
 
@@ -242,7 +242,7 @@ const productLookup = new RenderLookupEdit<ProductLookupRow>({
 | `focusIn()` | `void` | 进入焦点。通常由 `FocusManager` 调用。 |
 | `focusOut()` | `void` | 退出焦点。通常由 `FocusManager` 调用。 |
 | `refreshLookup()` | `void` | 重建当前实例的值索引并重绘；同一 `rows` 数组保持相同长度但原地替换候选内容后调用。popup 已打开时会沿用当前 query 重新计算结果。 |
-| `debugState()` | `LookupEditDebugState` | 返回当前 popup、query、显示文本、过滤数等Catalog信息。 |
+| `debugState()` | `LookupEditDebugState` | 返回当前 popup、query、显示文本、过滤数等调试信息。 |
 | `dispose()` | `void` | 清理 query 展示、释放 popup、注销焦点、清理 hover 和文本区域监听器。 |
 | `addTextPointerEventListener(type, listener, options?)` | `() => void` | 注册文本区域独立的单击或双击监听，返回取消函数。详见下文。 |
 | `removeTextPointerEventListener(type, listener, options?)` | `void` | 按事件类型、监听函数和 capture 移除文本区域监听。 |
@@ -348,15 +348,15 @@ interface EmployeeRow {
 }
 
 const employeeRows: EmployeeRow[] = [
-  { id: 'E001', name: '李安然', dept: 'TeamAlpha', py: 'lar' },
-  { id: 'E002', name: '王明', dept: 'TeamDevice', py: 'wm' },
+  { id: 'E001', name: '李安然', dept: '设计组', py: 'lar' },
+  { id: 'E002', name: '王明', dept: '支持组', py: 'wm' },
 ]
 
 const employeeLookup = new RenderLookupEdit<EmployeeRow>({
   columns: [
     { key: 'id', title: '工号', width: 80 },
     { key: 'name', title: '姓名' },
-    { key: 'dept', title: 'Team', width: 120 },
+    { key: 'dept', title: '团队', width: 120 },
   ],
   rows: employeeRows,
   valueKey: 'id',
@@ -389,7 +389,7 @@ const employeeLookup = new RenderLookupEdit<EmployeeRow>({
 | --- | --- |
 | 点击可搜索字段主体 | 获得焦点并展开候选；首次聚焦选中已选名称全文，再次点击定位光标，不关闭候选。 |
 | 拖动文本 / 双击单词 | 选择查询文本。横向拖选参与手势竞争，纵向手势让给滚动容器。 |
-| 点击右侧箭Alpha | 展开或收起候选；收起时放弃未提交的查询。 |
+| 点击右侧箭头 | 展开或收起候选；收起时放弃未提交的查询。 |
 | 点击不可搜索字段主体 | 展开或收起候选。 |
 | 点击清除按钮 | 清空 `value`，触发 `onChange('', null)`，字段保持焦点。 |
 | 点击 popup 行 | 提交该行，`value = row[valueKey]`，关闭 popup 后触发 `onChange(value, row)`。 |
@@ -401,7 +401,7 @@ popup 中的表格是只读候选表格，不支持在 lookup popup 内编辑单
 
 ## 文本区域单击和双击监听
 
-`addTextPointerEventListener()` 只监听可搜索且非只读、非禁用字段的文本编辑区域，包括其中的空白。下拉箭Alpha、清除按钮、前后缀、已选值的 meta 和 helper 文本不触发这些监听。它不创建独立的 TextBox 子组件，事件的 `target` / `currentTarget` 仍是当前 `RenderLookupEdit`。
+`addTextPointerEventListener()` 只监听可搜索且非只读、非禁用字段的文本编辑区域，包括其中的空白。下拉箭头、清除按钮、前后缀、已选值的 meta 和 helper 文本不触发这些监听。它不创建独立的 TextBox 子组件，事件的 `target` / `currentTarget` 仍是当前 `RenderLookupEdit`。
 
 ```ts
 import { RenderLookupEdit, type LookupEditTextPointerEventType } from 'directsurface'
@@ -427,7 +427,7 @@ lookup.removeTextPointerEventListener('dblclick', doubleClick)
 
 - `type` 为 `'pointeractivate' | 'dblclick'`，与框架指针事件系统一致；单击不使用 DOM 的 `'click'` 名称。
 - `listener` 类型为 `PointerEventListener`，接收 `RoutedPointerEvent`；`options` 支持 `capture` 和 `once`。相同类型、函数及 capture 的重复注册只保留一份。
-- `once` 仅由匹配的文本事件消耗，箭Alpha或清除按钮点击不会消耗它；取消函数可重复调用，组件销毁时自动清理。
+- `once` 仅由匹配的文本事件消耗，箭头或清除按钮点击不会消耗它；取消函数可重复调用，组件销毁时自动清理。
 - 单击在有效按下、抬起后触发；拖选、手势竞争失败、取消或抬起到其他区域不触发。按下后字段自身或祖先隐藏、失焦或 detach 会使旧按下失效；即使抬起前重新显示或恢复焦点，也不会触发旧点击或消耗 `once`。新的点击从单击重新计数。双击按文本区域的逻辑命中身份计数，第二次单击后触发一次 `dblclick`，所以一次双击通常也产生两次 `pointeractivate`。
 - 监听不会替换默认编辑行为：单击仍定位光标，双击仍选词。`dblclick` 监听先于默认选词，调用 `preventDefault()` 可取消选词；`stopPropagation()` 只停止该事件传播。单击通知发生在按下阶段的光标定位之后，不能撤销已经完成的定位；需要控制按下行为时使用组件原有的 `addPointerEventListener('pointerdown', ...)`。
 - 组件级 `addPointerEventListener()` 继续用于监听整个字段；文本区域监听不包含候选网格的行点击。
@@ -491,7 +491,7 @@ const clearableLookup = new RenderLookupEdit({
 
 | 状态 | 可聚焦 | 可打开 popup | 可清除 | 视觉 |
 | --- | --- | --- | --- | --- |
-| 正常 | 是 | 是 | 取决于 `clearable` | 箭Alpha图标。 |
+| 正常 | 是 | 是 | 取决于 `clearable` | 箭头图标。 |
 | `readonly` | 否 | 否 | 否 | 只读底色和锁图标。 |
 | `disabled` | 否 | 否 | 否 | 禁用文本和禁用边框。 |
 

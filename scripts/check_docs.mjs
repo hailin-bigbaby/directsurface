@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import ts from 'typescript'
+import { checkDocumentationText } from './documentation_text.mjs'
 
 const root = process.cwd()
 const packageName = JSON.parse(readFileSync('package.json', 'utf8')).name
@@ -15,6 +16,8 @@ function markdownFiles(directory) {
 }
 const documentation = [
   'README.md',
+  'README.zh-CN.md',
+  'CHANGELOG.md',
   'CONTRIBUTING.md',
   'examples/basic-app/README.md',
   'examples/procurement-workbench/README.md',
@@ -22,6 +25,7 @@ const documentation = [
 ]
 for (const path of documentation) {
   const source = readFileSync(path, 'utf8')
+  checkDocumentationText(path, source)
   const prose = source.replace(/```[\s\S]*?```/g, '')
   if (source.includes(':::demo')) throw new Error(`Unresolved demo marker in ${path}`)
   for (const [, target] of prose.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {

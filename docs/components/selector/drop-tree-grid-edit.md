@@ -6,7 +6,7 @@
 
 DirectSurface UI 的树表单选下拉公共类名是 `RenderDropTreeGridEdit`。它用于从树形数据中选择一个节点，同时在 popup 中用多列表格展示节点的编码、分类、规格、拼音码等字段。
 
-`DropTreeGridEdit` 适合“有层级，又需要多列信息”的目录选择。触发字段负责表单布局、已选 label、meta 文本、焦点、只读禁用和清除；`searchable: true` 时直接在字段内输入搜索，下方 popup 只显示表Alpha和树表候选；内部组合 `RenderTreeGrid`，保留列信息、展开折叠、滚动和右下角拖拽调整尺寸。
+`DropTreeGridEdit` 适合“有层级，又需要多列信息”的目录选择。触发字段负责表单布局、已选 label、meta 文本、焦点、只读禁用和清除；`searchable: true` 时直接在字段内输入搜索，下方 popup 只显示表头和树表候选；内部组合 `RenderTreeGrid`，保留列信息、展开折叠、滚动和右下角拖拽调整尺寸。
 
 ## API 总览
 
@@ -51,7 +51,7 @@ import {
 
 - 候选项是树形目录，并且节点需要多列字段。
 - 只能选择一个节点。
-- 需要同时查看名称、编码、分类、执行Team、规格等字段。
+- 需要同时查看名称、编码、分类、执行团队、规格等字段。
 - 需要输入关键字过滤树表。
 - 需要 popup 初始展开到当前选中路径，或按业务指定展开节点。
 
@@ -195,11 +195,11 @@ const catalogColumns: GridColumnDef<CatalogColumnRow>[] = [
 | `labelKey` | `keyof T & string` | 必填 | 触发字段主显示文本字段。 |
 | `value` | `string` | `''` | 当前选中节点 key。 |
 | `metaKey` | `keyof T & string` | `undefined` | 已选节点附加显示字段，例如编码、规格。 |
-| `metaFormatter` | `(node: TreeGridNode<T>) => string` | `undefined` | 自定义附加显示文本。优先级Priority于 `metaKey`。 |
+| `metaFormatter` | `(node: TreeGridNode<T>) => string` | `undefined` | 自定义附加显示文本。优先级高于 `metaKey`。 |
 | `placeholder` | `string` | `'请选择...'` | 未选中时显示的提示文本。 |
 | `onChange` | `(value: string, node: TreeGridNode<T> \| null) => void` | `undefined` | 选中或清除时触发。清除时 `node` 为 `null`。 |
 | `searchable` | `boolean` | `true` | 是否在字段内输入关键字查询；popup 不再单独显示搜索框。`false` 保留纯选择模式。 |
-| `maxVisibleItems` | `number` | `8` | popup 树表最多按多少个可见节点计算自然Priority度。 |
+| `maxVisibleItems` | `number` | `8` | popup 树表最多按多少个可见节点计算自然高度。 |
 | `readonly` | `boolean` | `false` | 只读。不可聚焦、不可打开、不可清除，显示锁图标。 |
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可打开、不可清除。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单状态。可选 `'default'`、`'success'`、`'warning'`、`'error'`。 |
@@ -234,7 +234,7 @@ const catalogTreeGrid = new RenderDropTreeGridEdit<CatalogTreeGridRow>({
   treeColumnKey: 'name',
   labelKey: 'name',
   metaKey: 'code',
-  placeholder: '检索Catalog',
+  placeholder: '检索目录',
   searchable: true,
   maxVisibleItems: 8,
   clearable: true,
@@ -465,13 +465,13 @@ const resolverTreeGrid = new RenderDropTreeGridEdit<ResolverTreeGridRow>({
 | 操作 | 行为 |
 | --- | --- |
 | 点击字段文本 | 可搜索模式获得焦点、定位光标并打开 popup；再次点击保留 popup，支持拖选和双击选词。纯选择模式切换 popup 开关。 |
-| 点击下拉箭Alpha | 切换 popup 开关；关闭时取消 query 并恢复已选 label。 |
+| 点击下拉箭头 | 切换 popup 开关；关闭时取消 query 并恢复已选 label。 |
 | 点击清除按钮 | 清空 `value`，触发 `onChange('', null)`，字段保持焦点。 |
 | 点击可选树表行 | 提交该节点，触发 `onChange(node.key, node)` 并关闭 popup。 |
 | 点击 `selectable: false` 节点 | 不提交，popup 保持当前状态。 |
 | 点击展开图标 | 展开或折叠该节点。 |
 | 在 popup 树表区域滚轮 | 滚动树表。 |
-| 拖动右下角 resize grip | 调整 popup 面板宽度和Priority度。 |
+| 拖动右下角 resize grip | 调整 popup 面板宽度和高度。 |
 
 ## 键盘行为
 
@@ -552,7 +552,7 @@ const clearableTreeGrid = new RenderDropTreeGridEdit<ClearableTreeGridRow>({
 
 | 状态 | 可聚焦 | 可打开 popup | 可清除 | 视觉 |
 | --- | --- | --- | --- | --- |
-| 正常 | 是 | 是 | 取决于 `clearable` | 箭Alpha图标。 |
+| 正常 | 是 | 是 | 取决于 `clearable` | 箭头图标。 |
 | `readonly` | 否 | 否 | 否 | 只读底色和锁图标。 |
 | `disabled` | 否 | 否 | 否 | 禁用文本和禁用边框。 |
 
@@ -628,7 +628,7 @@ if (!dynamicTreeGrid.debugState().displayText) {
 
 ## Popup 布局和尺寸
 
-popup 宽Priority规则：
+popup 宽高规则：
 
 - 最小宽度不小于触发字段宽度。
 - 最小宽度不小于 280。
@@ -636,9 +636,9 @@ popup 宽Priority规则：
 - 未设置 `width` 的列按剩余宽度弹性分配，最小 80。
 - 如果可见树表行数超过 `maxVisibleItems`，会保留滚动条宽度。
 - 下方空间不足时会尝试显示到触发字段上方。
-- 右下角 resize grip 可调整 popup 宽Priority。
+- 右下角 resize grip 可调整 popup 宽高。
 
-`maxVisibleItems` 控制自然Priority度，但用户调整过 popup 尺寸后，浮层会使用当前 override 尺寸。
+`maxVisibleItems` 控制自然高度，但用户调整过 popup 尺寸后，浮层会使用当前 override 尺寸。
 
 ## 生命周期
 

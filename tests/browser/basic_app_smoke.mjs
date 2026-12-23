@@ -65,6 +65,14 @@ async function backgroundRed(page) {
   return page.evaluate(() => document.querySelector('canvas#app')?.getContext('2d')?.getImageData(500, 20, 1, 1).data[0])
 }
 
+// Freeze Date only. Keep animation frames and timers running in real time.
+const sampleDay = new Date('2026-12-23T12:00:00Z')
+async function openSample(browser, width, height, day = sampleDay) {
+  const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1, timezoneId: 'UTC' })
+  await page.clock.setFixedTime(day)
+  return page
+}
+
 let browser
 try {
   let ready = false
@@ -76,7 +84,7 @@ try {
   if (!ready) throw new Error(`Showcase server did not start: ${serverOutput}`)
 
   browser = await chromium.launch({ headless: true })
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
+  const page = await openSample(browser, 1280, 720)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   const dockIs = value => page.waitForFunction(expected =>
@@ -88,6 +96,15 @@ try {
   await dockIs(null)
   assert.equal(new URL(page.url()).searchParams.get('keep'), '1')
   assert.equal(new URL(page.url()).hash, '#sample')
+
+  await page.goto(url + '?keep=1&dock=/tasks/DS-101&dock=/tasks/DS-102#sample', { waitUntil: 'networkidle' })
+  assert.equal(new URL(page.url()).searchParams.getAll('dock').length, 2)
+  await page.mouse.click(...geometry.canvasWorkspaceTab)
+  await dockIs('/workspace/items')
+  const repaired = new URL(page.url())
+  assert.deepEqual(repaired.searchParams.getAll('dock'), ['/workspace/items'])
+  assert.equal(repaired.searchParams.get('keep'), '1')
+  assert.equal(repaired.hash, '#sample')
 
   await page.goto(url + '?dock=/workspace/trend', { waitUntil: 'networkidle' })
   await page.mouse.click(885, 296) // Inspector, beside Trend in the right-hand group.
@@ -180,8 +197,21 @@ try {
   assert.deepEqual(errors, [])
   await page.close()
 
+  // On January 2 the first three Atlas tasks fall in December.
+  const january = await openSample(browser, 1280, 720, new Date('2027-01-02T12:00:00Z'))
+  january.on('pageerror', error => errors.push(error.message))
+  await january.goto(url, { waitUntil: 'networkidle' })
+  const januaryTotal = await hash(january, totalArea)
+  await january.mouse.click(...geometry.projectAtlas)
+  await expectCanvasChange(january, totalArea, januaryTotal)
+  await january.mouse.move(1170, 620)
+  for (let index = 0; index < 10; index++) await january.mouse.wheel(0, 500)
+  await january.mouse.click(...geometry.firstTask)
+  await january.waitForFunction(() => new URL(location.href).searchParams.get('dock') === '/tasks/DS-104')
+  await january.close()
+
   for (const width of [768, 390]) {
-    const responsive = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1 })
+    const responsive = await openSample(browser, width, 760)
     responsive.on('pageerror', error => errors.push(error.message))
     await responsive.goto(url, { waitUntil: 'networkidle' })
     await responsive.waitForFunction(() => document.querySelector('canvas#app')?.width >= 300)

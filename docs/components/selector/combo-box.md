@@ -127,7 +127,7 @@ const selectableDepartments: DropdownOption[] = [
 const departmentDropdown = new RenderComboBox({
   options: selectableDepartments,
   value: '',
-  placeholder: '选择Team',
+  placeholder: '选择团队',
   searchable: true,
   maxVisibleItems: 6,
   clearable: true,
@@ -176,14 +176,14 @@ const departmentDropdown = new RenderComboBox({
 | --- | --- |
 | 点击可搜索字段文本区域 | 获得焦点并展开列表；首次聚焦选中已选名称全文，再次点击定位光标，不关闭列表。 |
 | 双击文本 / 拖选 | 可搜索时保留选词、选区和横向滚动；横向拖选参与手势竞争，纵向手势让给滚动容器。 |
-| 点击可搜索字段箭Alpha | 展开或收起候选；收起时放弃查询并恢复已选名称。 |
+| 点击可搜索字段箭头 | 展开或收起候选；收起时放弃查询并恢复已选名称。 |
 | 点击纯选择字段主体 | 获得焦点并展开候选；已展开时关闭。 |
 | 点击清除按钮 | 清空 `value`，触发 `onChange('', null)`，字段保持焦点。 |
 | 点击候选项 | 提交该项并关闭候选，触发 `onChange(value, option)`；禁用项不可提交。 |
 | 再次选择已选候选项 | 不自动清除；清除使用字段清除按钮或纯选择模式的删除键。 |
 | hover 长文本候选项 | 如果文本被截断，显示完整 `label` tooltip。 |
 | 滚轮 / 拖动列表滚动条 | 滚动候选，保留字段输入焦点。 |
-| 点击外部并失焦 | 可搜索字段关闭候选、取消查询并恢复原值，不自动提交Priority亮项。 |
+| 点击外部并失焦 | 可搜索字段关闭候选、取消查询并恢复原值，不自动提交高亮项。 |
 
 `DropdownPopup` 独立用法支持“再次点击已选项清除”的 `clearable` 行为；标准 `RenderComboBox` 不启用该行为，其清除入口仍在字段上。
 
@@ -195,12 +195,12 @@ const departmentDropdown = new RenderComboBox({
 | --- | --- |
 | 输入 / 粘贴 / Space | 在字段内编辑查询并展开列表，按 `label` 做不区分大小写的包含匹配，保留候选原顺序。 |
 | Enter / ArrowDown（列表关闭时） | 打开候选。 |
-| ArrowDown / ArrowUp（列表打开时） | 循环移动Priority亮，跳过禁用项，滚动到可见位置；焦点留在字段。 |
-| Enter（列表打开时） | 提交有效Priority亮项；过滤后优先Priority亮仍匹配且可用的已选项，否则Priority亮首个可选项。无匹配项时只消费 Enter，不提交或触发表单导航。 |
+| ArrowDown / ArrowUp（列表打开时） | 循环移动高亮，跳过禁用项，滚动到可见位置；焦点留在字段。 |
+| Enter（列表打开时） | 提交有效高亮项；过滤后优先高亮仍匹配且可用的已选项，否则高亮首个可选项。无匹配项时只消费 Enter，不提交或触发表单导航。 |
 | Left / Right、Home / End、文本选择和剪贴板快捷键 | 保留普通单行编辑行为，不导航列表。 |
 | Backspace / Delete | 只编辑查询词，不清空已提交的 `value`。 |
 | Escape | 关闭列表、取消查询、恢复已选名称，不改变 `value`。 |
-| Tab / Shift+Tab | 取消查询并关闭列表，然后正常移动焦点，不提交Priority亮项。 |
+| Tab / Shift+Tab | 取消查询并关闭列表，然后正常移动焦点，不提交高亮项。 |
 
 查询文本与提交值分开保存。输入、删除、粘贴本身不触发 `onChange`；只有选择或显式清除才通知值变化。查询删空时显示全部候选，保留原值；没有匹配项时保留输入并显示“无匹配项”。需要清空值时使用清除按钮。
 
@@ -213,7 +213,7 @@ const departmentDropdown = new RenderComboBox({
 | Enter / Space / ArrowDown（列表关闭时） | 打开候选。 |
 | ArrowDown / ArrowUp（列表打开时） | 循环导航，跳过禁用项。 |
 | Home / End（列表打开时） | 跳到首个或最后一个可选项。 |
-| 字符（列表打开时） | 跳到下一个以该字符开Alpha的候选项。 |
+| 字符（列表打开时） | 跳到下一个以该字符开头的候选项。 |
 | Enter（列表打开时） | 选择当前键盘行或 hover 行。 |
 | Escape | 关闭列表。 |
 | Backspace / Delete（列表关闭时） | `clearable` 且有值时清空，触发 `onChange('', null)`。 |
@@ -287,7 +287,7 @@ const catalogDropdown = new RenderComboBox({
 - 搜索内容和候选项 `label` 都转为小写后比较。
 - 使用 `label.includes(query)`，不是前缀匹配。
 - 搜索为空时恢复全部候选项。
-- 搜索后重新计算Priority亮并滚动到可见位置：优先保留仍匹配的可用已选项，否则Priority亮首个可选项。
+- 搜索后重新计算高亮并滚动到可见位置：优先保留仍匹配的可用已选项，否则高亮首个可选项。
 
 字段中的查询只是过滤条件，不会变成 `value`。自由文本录入使用 TextBox；需要多列候选时使用 LookupEdit，它同样要求选择后才提交。
 
@@ -379,15 +379,15 @@ popup.open({
 | --- | --- | --- |
 | `open(options)` | `void` | 打开 popup。已打开时会先关闭旧 popup。 |
 | `close()` | `void` | 关闭当前 popup。 |
-| `updateOptions(options, selectedValue?, activation?)` | `void` | 刷新候选。`activation` 可选 `{ activate?: boolean }`；显式传 `true` 允许宿主直接用 Enter 提交当前Priority亮，否则保留已有正文宿主的显式导航规则。 |
-| `debugState()` | `{ filteredOptions; keyboardIndex; scrollOffset; searchText; searchable; clearable }` | 返回调试状态，供测试和Catalog使用。 |
+| `updateOptions(options, selectedValue?, activation?)` | `void` | 刷新候选。`activation` 可选 `{ activate?: boolean }`；显式传 `true` 允许宿主直接用 Enter 提交当前高亮，否则保留已有正文宿主的显式导航规则。 |
+| `debugState()` | `{ filteredOptions; keyboardIndex; scrollOffset; searchText; searchable; clearable }` | 返回调试状态，供测试和调试使用。 |
 | `dispose()` | `void` | 关闭 popup、释放搜索输入和回调引用。 |
 
 `DropdownPopup` 的 `clearable` 行为和 `RenderComboBox` 不同：popup 的 `clearable` 表示“再次点击当前已选项清除”；字段的 `clearable` 表示“触发字段显示清除按钮”。
 
 ## Popup 定位和生命周期
 
-`RenderComboBox` 实现了 `GET_POPUP_ANCHOR_RECT`，popup 会使用字段主体作为定位锚点。字段下方空间不足时，popup 会尝试显示到字段上方；如果视口Priority度不足，则减少可见行数并启用内部滚动。
+`RenderComboBox` 实现了 `GET_POPUP_ANCHOR_RECT`，popup 会使用字段主体作为定位锚点。字段下方空间不足时，popup 会尝试显示到字段上方；如果视口高度不足，则减少可见行数并启用内部滚动。
 
 生命周期规则：
 
@@ -435,7 +435,7 @@ const requiredStatusDropdown = new RenderComboBox({
 ComboBox 的视觉来自主题派生 token：
 
 - `deriveTextInputStyle()`：触发字段背景、边框、placeholder、helper、清除按钮。
-- `deriveDropdownStyle()`：popup 行Priority、选项文本、hover/selected 背景、箭Alpha和分割线。
+- `deriveDropdownStyle()`：popup 行高、选项文本、hover/selected 背景、箭头和分割线。
 - `derivePopupStyle()`：popup 外壳 padding、边框、阴影。
 - `deriveScrollbarStyle()`：popup 内滚动条轨道和滑块。
 - `deriveTreeStyle().panelBg`：popup 面板背景。
@@ -491,4 +491,4 @@ ComboBox 是枚举选择组件，不是输入组件。搜索文本只用于过�
 
 已有框架窗口通常直接使用无参构造。独立Canvas宿主可传入 `new DropdownPopup({ context: () => popupContext, repaint: () => requestPaint() })`，提供自己的viewport／主题及重绘调度；宿主负责调用paint和指针／键盘接口、验证来源目标、恢复输入焦点，以及销毁弹层。它不安装或覆盖全局PopupManager的context provider。宿主传给候选组件的坐标必须与该viewport同一坐标系，避免重复应用正文zoom或DPR。
 
-`debugState()`另外提供`layout`、`itemHeight`与`contentY`，供Catalog实际候选几何，不作为候选值或文档数据保存。
+`debugState()`另外提供`layout`、`itemHeight`与`contentY`，可用于调试候选项的实际位置和尺寸，无需保存到文档。

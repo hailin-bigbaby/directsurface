@@ -213,6 +213,51 @@ describe('optional browser URI binding', () => {
     expect(new URL(window.location.href).searchParams.getAll('dock')).toHaveLength(2)
     expect(f.request).not.toHaveBeenCalled()
   })
+  it.each(['navigate', 'project', 'clear'] as const)('repairs duplicate fields on %s only after a commit', async action => {
+    const f = fixture()
+    window.history.replaceState({ external: 'kept' }, '', '/?audit=1&dock=/docs/A&dock=/docs/B#anchor')
+    const initial = window.location.href
+    expect((await f.b.start()).status).toBe('failed')
+    f.request.mockResolvedValueOnce({ status: 'cancelled' })
+    expect((await f.b.navigate('/docs/C')).status).toBe('cancelled')
+    f.set({ kind: 'retain' })
+    await tick()
+    expect(window.location.href).toBe(initial)
+
+    if (action === 'navigate') {
+      expect((await f.b.navigate('/docs/D')).status).toBe('committed')
+    } else {
+      f.set(action === 'clear' ? { kind: 'clear' } : { kind: 'location', location: location('D') })
+      await tick()
+    }
+    const url = new URL(window.location.href)
+    expect(url.searchParams.getAll('dock')).toEqual(action === 'clear' ? [] : ['/docs/D'])
+    expect(url.searchParams.get('audit')).toBe('1')
+    expect(url.hash).toBe('#anchor')
+    expect(window.history.state).toEqual({ external: 'kept' })
+    f.set({ kind: 'location', location: location('E') })
+    await tick()
+    expect(f.uri()).toBe('/docs/E')
+  })
+
+  it('never overwrites an address on an unrelated read failure', async () => {
+    const address = createQueryUriAddress({ key: 'dock', window })
+    const replace = vi.spyOn(address, 'replace')
+    const error = new Error('unavailable')
+    vi.spyOn(address, 'read').mockImplementation(() => { throw error })
+    const binding = new BrowserUriBinding<Location>({
+      resolver, address, host: {
+        readCurrent: () => ({ kind: 'retain' }),
+        subscribeCommitted: () => () => {},
+        request: async target => ({ status: 'committed', location: target }),
+      },
+    })
+    bindings.push(binding)
+    expect(await binding.start()).toEqual({ status: 'failed', error })
+    expect(await binding.navigate('/docs/B')).toEqual({ status: 'failed', error })
+    expect(replace).not.toHaveBeenCalled()
+  })
+
   it('preserves invalid startup URI, rejects duplicate ownership, and releases the field', async () => {
     const f = fixture('/unknown')
     expect((await f.b.start()).status).toBe('failed')

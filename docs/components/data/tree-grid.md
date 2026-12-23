@@ -1,12 +1,12 @@
 # TreeGrid 树表
 
-> **通用布局能力**：`TreeGridOptions` 继承 `RenderBoxOptions`，树表可直接配置 `width`、`height`、min/max、`margin` 和槽位对齐；原有独立Priority度状态已经移除。详见[组件通用布局属性](../common-layout-properties.md)。
+> **通用布局能力**：`TreeGridOptions` 继承 `RenderBoxOptions`，树表可直接配置 `width`、`height`、min/max、`margin` 和槽位对齐；高度由 `RenderBox` 统一管理。详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderTreeGrid` 用于展示树形层级数据，并在每个节点上呈现多列字段。它处在 [TreeView](./tree-view.md) 和 [DataGrid](./data-grid.md) 之间：既有树的展开折叠、节点选择、勾选半选，也有表格的列宽、排序、过滤、编辑、复制和虚拟滚动。
 
 ## 何时使用
 
-- 目录、Team、模板、项目、权限、菜单等分层数据需要多列展示。
+- 目录、团队、模板、项目、权限、菜单等分层数据需要多列展示。
 - 节点需要展开折叠，同时每行有编码、状态、类型、备注等字段。
 - 节点需要单选或复选，并且父子节点要呈现半选状态。
 - 树节点需要支持单元格编辑、下拉编辑、日期编辑或树表下拉编辑。
@@ -103,22 +103,22 @@ const treeGrid = new RenderTreeGrid<TemplateRow>({
 | --- | --- | --- | --- |
 | `columns` | `GridColumnDef<T>[]` | 必填 | 表格列定义。字段结构和 [DataGrid](./data-grid.md) 一致。 |
 | `roots` | `TreeGridNode<T>[]` | 必填 | 根节点数组。 |
-| `treeColumnKey` | `keyof T & string` | 必填 | 展开箭Alpha、缩进、复选框、图标和主文本所在列。 |
+| `treeColumnKey` | `keyof T & string` | 必填 | 展开箭头、缩进、复选框、图标和主文本所在列。 |
 | `focusMode` | `'self' \| 'owner'` | `'self'` | 默认树表接收真实焦点；`owner` 用于由外部输入框持有焦点的只读候选树表。 |
 | `selectionMode` | `'single' \| 'check'` | `'single'` | 选择模式。`single` 为单选，`check` 为复选。 |
-| `checkedKeys` | `readonly string[]` | `undefined` | 受控或初始化勾选 key。优先级Priority于 `defaultCheckedKeys`。 |
+| `checkedKeys` | `readonly string[]` | `undefined` | 受控或初始化勾选 key。优先级高于 `defaultCheckedKeys`。 |
 | `defaultCheckedKeys` | `readonly string[]` | `[]` | 非受控初始勾选 key。 |
 | `defaultExpandedKeys` | `readonly string[]` | `[]` | 初始展开节点 key。 |
 | `defaultExpandAll` | `boolean` | `false` | 是否初始展开所有有子节点的节点。 |
-| `rowHeight` | `number` | viewport 默认值 | 行Priority。 |
-| `headerHeight` | `number` | viewport 默认值 | 表AlphaPriority度。 |
+| `rowHeight` | `number` | viewport 默认值 | 行高。 |
+| `headerHeight` | `number` | viewport 默认值 | 表头高度。 |
 | `width` / `height` | `number` | `undefined` | 来自 `RenderBoxOptions` 的期望尺寸。 |
 | `minWidth` / `maxWidth` | `number` | `undefined` | 水平方向尺寸边界。 |
 | `minHeight` / `maxHeight` | `number` | `undefined` | 垂直方向尺寸边界。 |
 | `margin` | `EdgeInsetsInput` | `0` | 组件外部留白。 |
 | `horizontalAlignment` / `verticalAlignment` | `BoxAlignment` | `undefined` | 组件在父布局槽位中的对齐方式。 |
 | `reserveScrollbars` | `boolean` | viewport 默认值 | 是否预留滚动条空间。 |
-| `sortable` | `boolean` | `true` | 是否允许点击表Alpha排序。 |
+| `sortable` | `boolean` | `true` | 是否允许点击表头排序。 |
 | `resizableColumns` | `boolean` | `true` | 是否允许拖拽列宽。 |
 | `editable` | `boolean` | `false` | 是否允许单元格编辑。列仍需满足可编辑条件。 |
 | `cellTextOverflow` | `'clip' \| 'ellipsis'` | `'ellipsis'` | 单元格文本溢出策略。 |
@@ -141,7 +141,7 @@ const treeGrid = new RenderTreeGrid<TemplateRow>({
 | --- | --- | --- | --- |
 | `key` | `string` | 必填 | 节点唯一 key。展开、选择、勾选、定位都依赖它。 |
 | `row` | `T` | 必填 | 节点绑定的行数据。列的 `key` 从 `row` 取值。 |
-| `children` | `TreeGridNode<T>[]` | `undefined` | 子节点。存在子节点时显示展开箭Alpha。 |
+| `children` | `TreeGridNode<T>[]` | `undefined` | 子节点。存在子节点时显示展开箭头。 |
 | `icon` | `string` | `undefined` | 节点图标。内置 `IconName` 使用统一 icon painter，其他字符串保留 emoji 或单字符回退。 |
 | `selectable` | `boolean` | `true` | 是否允许单选选中。`false` 时点击有子节点的行会优先展开折叠。 |
 | `checkable` | `boolean` | `true` | 是否允许复选。`false` 时复选模式下不会切换该节点。 |
@@ -165,7 +165,7 @@ TreeGrid 也支持 `editor: GridColumnEditorDef` 覆盖默认编辑器。编辑�
 
 TreeGrid 的特殊点：
 
-- `treeColumnKey` 对应的列会绘制缩进、展开箭Alpha、复选框和图标。
+- `treeColumnKey` 对应的列会绘制缩进、展开箭头、复选框和图标。
 - 其他列按普通 DataGrid 单元格绘制。
 - 固定列、列宽、文本溢出、编辑器类型都沿用 DataGrid 的列语义。
 - `time` 列的 `precision` 同时约束显示、提交、排序和过滤文本。分钟精度会先去掉秒，再参与这些操作。
@@ -391,8 +391,8 @@ TreeGrid 复用 DataGrid 的列编辑能力：
 
 ## 状态表现
 
-- 展开节点显示展开箭Alpha。
-- 折叠节点显示折叠箭Alpha。
+- 展开节点显示展开箭头。
+- 折叠节点显示折叠箭头。
 - hover 行显示 hover 背景。
 - selected 行显示选中背景。
 - focused 行和 focused cell 会有焦点表现。
@@ -433,4 +433,4 @@ TreeGrid 复用 DataGrid 的列编辑能力：
 
 ## 边框与内容绘制
 
-外边框在内容和滚动条之后统一绘制，交替行、悬停、选中和编辑背景限制在边框内侧。内部网格按真实行列边界只绘制一次，横向滚动不会把被裁剪的单元格边缘当作新列线。左右固定区域的分界统一覆盖表Alpha和表体，单元格自定义边框、焦点与编辑提示在普通网格之上保留。状态边框限定在单元格的可见范围内；可见宽度不足以容纳边框内缩时不绘制轮廓，避免覆盖相邻列。
+外边框在内容和滚动条之后统一绘制，交替行、悬停、选中和编辑背景限制在边框内侧。内部网格按真实行列边界只绘制一次，横向滚动不会把被裁剪的单元格边缘当作新列线。左右固定区域的分界统一覆盖表头和表体，单元格自定义边框、焦点与编辑提示在普通网格之上保留。状态边框限定在单元格的可见范围内；可见宽度不足以容纳边框内缩时不绘制轮廓，避免覆盖相邻列。

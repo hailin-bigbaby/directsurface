@@ -4,7 +4,7 @@
 
 > **通用布局能力**：`RenderDropCheckTreeEdit` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；下拉 popup 的面板尺寸使用选择器浮层配置。详见[组件通用布局属性](../common-layout-properties.md)。
 
-`RenderDropCheckTreeEdit` 是“触发输入框 + popup check tree”的组合控件。它用于从树形数据中选择多个叶子节点，例如多Team范围、多目录授权、多分类过滤。
+`RenderDropCheckTreeEdit` 是“触发输入框 + popup check tree”的组合控件。它用于从树形数据中选择多个叶子节点，例如多个团队、多目录授权、多分类过滤。
 
 控件内部复用 [TreeView](../data/tree-view.md) 的 `selectionMode: 'check'` 行为。字段负责展示摘要、字段内搜索、已选计数和清除按钮；popup 只展示候选树，负责展开折叠、checkbox 勾选和滚动。`searchable: false` 保留纯选择模式。
 
@@ -73,10 +73,10 @@ import { RenderDropCheckTreeEdit, type TreeNode } from 'directsurface'
 const departmentCheckRoots: TreeNode[] = [
   {
     key: 'internal',
-    label: 'Team group A',
+    label: '产品团队',
     children: [
-      { key: 'design', label: 'TeamAlpha' },
-      { key: 'support', label: 'TeamDevice' },
+      { key: 'design', label: '设计组' },
+      { key: 'support', label: '支持组' },
     ],
   },
 ]
@@ -89,7 +89,7 @@ const checkTreeState = {
 const field = new RenderDropCheckTreeEdit({
   roots: departmentCheckRoots,
   checkedKeys: checkTreeState.keys,
-  placeholder: '选择适用Team范围',
+  placeholder: '选择适用团队',
   clearable: true,
   onChange: (checkedKeys, nodes) => {
     checkTreeState.keys = checkedKeys
@@ -146,7 +146,7 @@ interface TreeNode<T = any> {
 | `placeholder` | `string` | `'请选择...'` | 未选择时的提示文本。 |
 | `onChange` | `(checkedKeys, nodes) => void` | `undefined` | 勾选变化和清除时触发。 |
 | `searchable` | `boolean` | `true` | 是否直接在字段内搜索；popup 不再显示单独搜索框。 |
-| `maxVisibleItems` | `number` | `8` | popup 中最多按多少个可见树节点计算Priority度。 |
+| `maxVisibleItems` | `number` | `8` | popup 中最多按多少个可见树节点计算高度。 |
 | `readonly` | `boolean` | `false` | 只读。不能聚焦、不能打开 popup、不能清除。 |
 | `disabled` | `boolean` | `false` | 禁用。不能交互。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单字段状态。 |
@@ -199,7 +199,7 @@ interface TreeNode<T = any> {
 - 点击父节点 checkbox 会切换其下所有可勾选目标叶子。
 - 父节点根据当前候选范围的子节点状态自动显示全选或半选；未搜索时使用完整树范围。
 - `checkable: false` 的节点本身不作为勾选目标，但其可勾选子孙仍参与父子联动。
-- 勾选父节点不会自动展开折叠节点，也不会改变 popup Priority度。
+- 勾选父节点不会自动展开折叠节点，也不会改变 popup 高度。
 
 如果父节点只是分组，建议显式设置：
 
@@ -207,10 +207,10 @@ interface TreeNode<T = any> {
 const roots: TreeNode[] = [
   {
     key: 'support-group',
-    label: 'Team group C',
+    label: '运营团队',
     checkable: false,
     children: [
-      { key: 'lab', label: 'TeamInspection' },
+      { key: 'lab', label: '质检组' },
       { key: 'graphics', label: '设计组' },
     ],
   },
@@ -225,23 +225,23 @@ const roots: TreeNode[] = [
 | --- | --- |
 | 字段文本 | 可搜索模式进入搜索并打开 popup；再次点击定位光标，支持拖选和双击选词，不关闭 popup。纯选择模式保留开关行为。 |
 | 已选计数 | 搜索时在字段右侧显示“已选 N 项”，不参与文本编辑；悬停显示完整已选名称，无法解析的 key 使用 key 本身。宽度不足时裁剪计数并优先保留输入空间。 |
-| 下拉箭Alpha | 切换 popup 开关。关闭时取消搜索并恢复摘要。 |
+| 下拉箭头 | 切换 popup 开关。关闭时取消搜索并恢复摘要。 |
 | 清除按钮 | 清空全部 checked keys，取消 query，触发 `onChange([], [])`；tooltip 为“清空全部选择”。 |
-| 节点展开箭Alpha | 只展开或折叠，不勾选。 |
+| 节点展开箭头 | 只展开或折叠，不勾选。 |
 | 节点 checkbox | 即时切换勾选，保留查询、popup 和字段焦点，方便连续选择。 |
 | 节点 label | 保持 TreeView 的行交互，不等同于 checkbox 点击。 |
 | popup 外部点击 | 结束查询、关闭 popup；已生效的勾选不会撤销。 |
 
 ## 摘要与字段内搜索
 
-未搜索时沿用 `summaryBuilder` / `maxSummaryItems` 的摘要，例如“TeamAlpha、TeamDevice +1”。进入搜索时，原生输入值为空，空字段显示“搜索…”；已有摘要不会被复制成查询文本。正在搜索时，左侧只编辑 query，右侧只读计数反映完整已选集合。
+未搜索时沿用 `summaryBuilder` / `maxSummaryItems` 的摘要，例如“设计组、支持组 +1”。进入搜索时，原生输入值为空，空字段显示“搜索…”；已有摘要不会被复制成查询文本。正在搜索时，左侧只编辑 query，右侧只读计数反映完整已选集合。
 
 ```text
-普通状态：[ TeamAlpha、TeamDevice +1                 ▾ ]
+普通状态：[ 设计组、支持组 +1                 ▾ ]
 搜索状态：[ 质检│                 已选 3 项   ▾ ]
 ```
 
-Escape、Tab、下拉箭Alpha关闭或失焦会取消查询并恢复摘要。字段仍聚焦时，下一次输入会重新进入搜索；删除或粘贴只编辑 query，不取消已选项。清空所有选择应使用清除按钮或显式赋值。
+Escape、Tab、下拉箭头关闭或失焦会取消查询并恢复摘要。字段仍聚焦时，下一次输入会重新进入搜索；删除或粘贴只编辑 query，不取消已选项。清空所有选择应使用清除按钮或显式赋值。
 
 ## 搜索
 
@@ -291,7 +291,7 @@ const field = new RenderDropCheckTreeEdit({
 
 完整 `checkedKeys` 独立于过滤树保存。一次勾选仅替换当前结果中合法勾选目标的状态，不覆盖过滤外或暂时无法解析的已选 key。父节点的全选/半选和递归勾选只针对当前过滤结果中的目标；清空查询后恢复完整树的状态。
 
-例如，已选“TeamAlpha”，搜索“Device吸”并勾选“TeamDevice”，最终值仍包含这两项；取消搜索结果里的勾选不会取消被过滤隐藏的“TeamAlpha”。
+例如，已选“设计组”，搜索“支持”并勾选“支持组”，最终值仍包含这两项；取消搜索结果里的勾选不会取消被过滤隐藏的“设计组”。
 
 合法目标按原始完整 roots 的 TreeView 勾选规则计算。过滤裁掉子节点后，原来的父节点不会因此被当成叶子提交；只命中父节点名称而没有可勾选后代的结果保留为分组，不能作为新叶子值提交。自定义 `queryProcessor` 返回的未知 key 也不会作为新的勾选目标；远程结果应先更新完整 `roots`。回调的 `nodes` 从完整当前 roots 解析，而不是返回投影克隆节点。
 
@@ -328,8 +328,8 @@ const field = new RenderDropCheckTreeEdit({
 
 默认摘要使用已勾选节点 label：
 
-- 勾选数量小于等于 `maxSummaryItems`：显示全部，例如 `TeamAlpha、TeamDevice`。
-- 勾选数量超出上限：显示前 N 项加数量，例如 `TeamAlpha、TeamDevice +1`。
+- 勾选数量小于等于 `maxSummaryItems`：显示全部，例如 `设计组、支持组`。
+- 勾选数量超出上限：显示前 N 项加数量，例如 `设计组、支持组 +1`。
 
 自定义摘要：
 
@@ -375,14 +375,14 @@ popup 宽度：
 panelW = clamp(max(280, anchorWidth), viewportWidth - 16)
 ```
 
-popup Priority度：
+popup 高度：
 
 - 按 TreeView 可见节点数计算。
 - 可见节点数最多为 `maxVisibleItems`。
 - 搜索模式也不占用独立搜索框行。
 - 位置会限制在 viewport 8px inset 内。
 
-当节点数量超过可见Priority度时，内部 TreeView 自己处理滚动和滚动条。popup 内滚轮会被消费，即使当前树没有溢出，也不会把滚动传递到底层页面。
+当节点总高度超过可见区域时，内部 TreeView 自己处理滚动和滚动条。popup 内滚轮会被消费，即使当前树没有溢出，也不会把滚动传递到底层页面。
 
 ## 状态、只读和禁用
 
@@ -416,7 +416,7 @@ const debug = field.debugState()
 | `filteredCount` | popup 打开时为过滤树节点数；关闭时为完整树节点数。 |
 | `expandedKeys` | popup 当前展开 key。 |
 
-`debugState()` 适合测试和Catalog，不应作为业务数据源。
+`debugState()` 适合测试和调试，不应作为业务数据源。
 
 ## 生命周期
 
@@ -447,7 +447,7 @@ const debug = field.debugState()
 
 ### 为什么勾选父节点后没有展开？
 
-这是预期行为。父节点 checkbox 会切换子孙可勾选目标，但不会改变展开状态，也不会改变折叠区域Priority度。
+这是预期行为。父节点 checkbox 会切换子孙可勾选目标，但不会改变展开状态，也不会改变折叠区域高度。
 
 ### checkedKeys 为什么只包含叶子？
 

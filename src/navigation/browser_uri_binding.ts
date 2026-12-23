@@ -131,11 +131,20 @@ export class BrowserUriBinding<L> {
     // A committed notification may still be waiting behind an async navigation.
     // Read that projection instead of rolling back to an older address write.
     if (this.projectionDirty) this.project()
-    else this.write(this.lastUri)
+    else this.write(this.lastUri, 'rollback')
   }
 
-  private write(uri: string | null): void {
-    if (this.options.address.read() !== uri) this.options.address.replace(uri)
+  private write(uri: string | null, reason: 'commit' | 'rollback' = 'commit'): void {
+    const { address } = this.options
+    let current: string | null | undefined
+    try {
+      current = address.read()
+    } catch (error) {
+      // Only a committed projection can replace ambiguous query values.
+      if (!(error instanceof DuplicateQueryFieldError)) throw error
+      if (reason === 'rollback') return
+    }
+    if (current !== uri) address.replace(uri)
     this.lastUri = uri
   }
 
@@ -209,6 +218,8 @@ export class BrowserUriBinding<L> {
   }
 }
 
+class DuplicateQueryFieldError extends Error {}
+
 const addressOwners = new WeakMap<Window, Set<string>>()
 /** No listeners, global History patches, or module-load access to window. */
 export function createQueryUriAddress(options: { key: string; window?: Window }): UriAddressPort {
@@ -233,7 +244,7 @@ export function createQueryUriAddress(options: { key: string; window?: Window })
     },
     read() {
       const values = new URL(target.location.href).searchParams.getAll(options.key)
-      if (values.length > 1) throw new Error('Duplicate URI address field')
+      if (values.length > 1) throw new DuplicateQueryFieldError('Duplicate URI address field')
       return values[0] ?? null
     },
     replace(uri) {
