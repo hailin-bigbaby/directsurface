@@ -30,7 +30,9 @@ content.addChild(new RenderText('你好，DirectSurface！', { role: 'title' }))
 const mainWindow = new RenderWindow({ title: '示例', chrome: 'none' })
 mainWindow.setChildren([new RenderPage({ child: content })])
 const host = Application.mount('#app').run(mainWindow, { theme: ImGuiLightTheme })
-window.addEventListener('pagehide', () => host.dispose(), { once: true })
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) host.dispose()
+})
 ```
 
 完整的 Canvas 尺寸设置和生命周期说明见[快速开始](docs/getting-started.md)。本包仅提供 ESM 入口。

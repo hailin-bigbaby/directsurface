@@ -501,7 +501,17 @@ export class RuntimeHost {
       this._disposables.add(() => query?.removeEventListener?.('change', watch))
     }
     this._disposables.listen(window, 'contextmenu', event => this._handleWindowContextMenu(event), { capture: true })
-    this._disposables.listen(window, 'beforeunload', () => this.dispose())
+    // A cancelled navigation never reaches pagehide. Cached pages keep their live tree.
+    this._disposables.listen(window, 'pagehide', event => {
+      if (!event.persisted) this.dispose()
+    })
+    this._disposables.listen(window, 'pageshow', event => {
+      if (!event.persisted) return
+      syncAnimationVisibility()
+      this.resize()
+      this.markAllLayersDirty()
+      this.scheduleLayout('page-restored')
+    })
   }
 
   get canvasWidth(): number {

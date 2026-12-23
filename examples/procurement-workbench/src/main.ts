@@ -46,9 +46,16 @@ async function start(mode: 'opfs' | 'memory' = 'opfs'): Promise<void> {
   const unload = (event: BeforeUnloadEvent) => { if (app.hasUnsaved || view.hasUncommittedInput()) { event.preventDefault(); event.returnValue = '' } }
   window.addEventListener('beforeunload', unload)
   const oldCleanup = cleanup
-  if (oldCleanup) cleanup = () => { window.removeEventListener('resize', resize); window.removeEventListener('beforeunload', unload); oldCleanup() }
+  if (oldCleanup) cleanup = () => {
+    window.removeEventListener('resize', resize)
+    window.removeEventListener('keyup', editingKeyUp)
+    window.removeEventListener('beforeunload', unload)
+    oldCleanup()
+  }
 }
 function showFailure(error: unknown): void { bootstrap.hidden = false; bootstrap.textContent = `启动失败：${String(error)}`; cleanup?.() }
-window.addEventListener('pagehide', () => cleanup?.(), { once: true })
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) cleanup?.()
+})
 if (import.meta.hot) import.meta.hot.dispose(() => cleanup?.())
 void start().catch(showFailure)

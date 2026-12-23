@@ -355,5 +355,7 @@ function createApp(): AppHost {
 
 let host: AppHost | undefined
 void loadDirectSurfaceFonts().then(() => { host = createApp() })
-window.addEventListener('pagehide', () => host?.dispose(), { once: true })
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) host?.dispose()
+})
 import.meta.hot?.dispose(() => host?.dispose())

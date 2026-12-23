@@ -1062,13 +1062,41 @@ describe('RuntimeHost', () => {
     })
 
     expect(addSpy).toHaveBeenCalledWith('resize', expect.any(Function), undefined)
-    expect(addSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function), undefined)
+    expect(addSpy).toHaveBeenCalledWith('pagehide', expect.any(Function), undefined)
+    expect(addSpy).toHaveBeenCalledWith('pageshow', expect.any(Function), undefined)
 
     host.dispose()
-    window.dispatchEvent(new Event('beforeunload'))
 
     expect(removeSpy).toHaveBeenCalledWith('resize', expect.any(Function), undefined)
-    expect(removeSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function), undefined)
+    expect(removeSpy).toHaveBeenCalledWith('pagehide', expect.any(Function), undefined)
+    expect(removeSpy).toHaveBeenCalledWith('pageshow', expect.any(Function), undefined)
+  })
+
+  it('keeps the tree across cancelled exits and page cache restores until final pagehide', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const host = new RuntimeHost({ canvas, getViewportSize: () => ({ width: 640, height: 480 }) })
+    const main = new RenderWindow({ title: 'Draft' })
+    const release = vi.fn()
+    main.manage(release)
+    host.runMainWindow(main)
+    const layout = vi.spyOn(host, 'scheduleLayout')
+    try {
+      window.addEventListener('beforeunload', event => event.preventDefault(), { once: true })
+      expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+      expect(main.disposed).toBe(false)
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+      expect(host.getRoots()).toContain(main)
+      expect(release).not.toHaveBeenCalled()
+      expect(layout).toHaveBeenCalledWith('page-restored')
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))
+      expect(main.disposed).toBe(true)
+    } finally {
+      host.dispose()
+    }
+    expect(release).toHaveBeenCalledOnce()
   })
 
   it('proxies render root management through the runtime', () => {

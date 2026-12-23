@@ -4060,7 +4060,7 @@ describe('Single-line expression editor', () => {
     editor.dispose()
   })
 
-  it.each([{ ctrlKey: true }, { metaKey: true }])('consumes modified Enter in the single-line field (%o)', async modifiers => {
+  it.each([{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }])('consumes modified Enter in the single-line field (%o)', async modifiers => {
     const submit = vi.fn()
     const editor = new RenderCodeEditor({
       value: 'SU', singleLine: true, completionCommitPolicy: 'strict', onSingleLineSubmit: submit,
@@ -4070,6 +4070,10 @@ describe('Single-line expression editor', () => {
     editor.controller.setCursor(end)
     await editor.triggerCompletion(end, { activation: 'auto' })
     expect(editor.completionVisible).toBe(true)
+    key('Enter', modifiers)
+    expect(editor.completionVisible).toBe(false)
+    await editor.triggerCompletion(end)
+    expect(editor.debugState().selectedCompletionLabel).toBe('SUM')
     key('Enter', modifiers)
     expect(editor.completionVisible).toBe(false)
     key('Enter', modifiers)

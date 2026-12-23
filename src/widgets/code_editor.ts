@@ -1733,7 +1733,7 @@ export class RenderCodeEditor<TContext = unknown>
       }
       if (event.key === 'Enter' && !event.altKey) {
         event.preventDefault()
-        const modified = event.ctrlKey || event.metaKey
+        const modified = event.shiftKey || event.ctrlKey || event.metaKey
         if (this._completionSession.active) {
           if (!modified && this._completionSession.hasConfirmationIntent && this.acceptSelectedCompletion()) return true
           this.closeCompletion()

@@ -22,6 +22,11 @@ if (Object.entries(lock.packages).some(([path, value]) =>
     value.resolved.startsWith('file:') || isAbsolute(value.resolved)
   )
 )) throw new Error('Package lock contains a local or workspace dependency')
+for (const [path, pkg] of Object.entries(lock.packages)) {
+  if (pkg.resolved && new URL(pkg.resolved).origin !== 'https://registry.npmjs.org') {
+    throw new Error(`Unexpected registry for ${path}`)
+  }
+}
 const notices = readFileSync('THIRD_PARTY_NOTICES.md', 'utf8')
 for (const owner of ['Microsoft Corporation', 'Project Nayuki']) {
   if (!notices.includes(owner)) throw new Error(`Missing third-party notice: ${owner}`)

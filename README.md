@@ -46,7 +46,9 @@ content.addChild(new RenderText('Hello, DirectSurface!', { role: 'title' }))
 const mainWindow = new RenderWindow({ title: 'Hello', chrome: 'none' })
 mainWindow.setChildren([new RenderPage({ child: content })])
 const host = Application.mount('#app').run(mainWindow, { theme: ImGuiLightTheme })
-window.addEventListener('pagehide', () => host.dispose(), { once: true })
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) host.dispose()
+})
 ```
 
 The [getting-started guide](docs/getting-started.md) covers mounting and cleanup. The [component catalog](docs/components.md) lists public exports; the [detailed guides](docs/components/README.md) describe their use.

@@ -4,6 +4,8 @@
 
 ## 0.6.0
 
+- Keep drafts and the window tree alive when navigation is cancelled or the browser caches the page. Refresh layout on restoration.
+- Preserve the startup address on cancelled navigation until the first commit. In single-line editors, Shift+Enter no longer accepts suggestions or submits the field.
 - **Breaking** – Subclasses overriding `RenderCodeEditor.applyTextEdits()` must return a boolean. The [migration guide](docs/migration-0.6.md) also covers diagnostics, smart Enter and read-only transitions.
 - Recover duplicate document query fields on the next committed navigation while preserving unrelated URL parameters and history state.
 - Add typed URI routes, optional query-field binding and document parameter updates. The example restores sample tasks and docked workspace tabs from shared links. See [Document links](docs/document-navigation.md).

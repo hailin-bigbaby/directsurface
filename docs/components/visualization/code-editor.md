@@ -345,7 +345,7 @@ const expression = new RenderCodeEditor({
 })
 ```
 
-单行模式下，Tab 和 Shift+Tab 始终在字段间移动。Enter 优先确认已明确选择的候选。等待请求、结果更新、空列表、服务失败或只有隐式预选时，Enter 关闭当前会话，不提交表单。仅在没有补全会话且可以编辑时，普通 Enter 才调用提交回调。
+单行模式下，Tab 和 Shift+Tab 始终在字段间移动。Enter 优先确认已明确选择的候选。等待请求、结果更新、空列表、服务失败或只有隐式预选时，Enter 关闭当前会话，不提交表单。只有在没有补全会话且可以编辑时，普通 Enter 才调用提交回调。Shift+Enter、Ctrl+Enter 和 Meta+Enter 不会提交表单或接受候选。
 
 应用规则：
 

@@ -44,6 +44,41 @@ async function clickControl(page: Page, key: string) {
   }, key)
   await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2)
 }
+test('cancelling a reload preserves the draft, keyboard editing and tab navigation', async ({ page }) => {
+  await boot(page, `cancel-reload-${Date.now()}`)
+  const [first, second] = await page.evaluate(() => {
+    const t = (window as any).__PROCUREMENT__
+    const a = t.app.create(['r5']); t.showDocument(a)
+    const b = t.app.create(['r1']); t.showDocument(b)
+    t.app.changeLine(b.draft.id, b.draft.lines[0].id, { quantity: '2' })
+    return [a.draft.id, b.draft.id]
+  })
+  await clickTab(page, second)
+  const confirmation = page.waitForEvent('dialog')
+  await page.evaluate(() => { setTimeout(() => location.reload(), 0) })
+  const dialog = await confirmation
+  expect(dialog.type()).toBe('beforeunload')
+  await dialog.dismiss()
+  const active = () => page.evaluate(() => (window as any).__PROCUREMENT__.manager.activeItemId)
+  expect(await active()).toBe(second)
+  await clickTab(page, first)
+  await expect.poll(active).toBe(first)
+  await clickTab(page, second)
+  await expect.poll(active).toBe(second)
+  expect(await page.evaluate(id => {
+    const t = (window as any).__PROCUREMENT__
+    return t.app.documents.get(id).draft.lines[0].quantity
+  }, second)).toBe('2')
+  expect(await page.evaluate(id => (window as any).__PROCUREMENT__.documents.get(id).grid.beginEdit(0, 'quantity'), second)).toBe(true)
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.insertText('3')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Escape')
+  await clickControl(page, 'save')
+  await expect.poll(() => page.evaluate(id =>
+    (window as any).__PROCUREMENT__.app.documents.get(id).record?.draft.lines[0].quantity, second)).toBe('3')
+})
+
 test('real keyboard editing, invalid mouse tab activation, IME guard, close confirmation and submit modal', async ({ page }) => {
   await boot(page, `edit-${Date.now()}`)
   const ids = await page.evaluate(() => {

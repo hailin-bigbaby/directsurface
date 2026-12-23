@@ -43,7 +43,8 @@ export class BrowserUriBinding<L> {
   private pending?: UriNavigationTask<L>
   private projectionDirty = false
   private queued = false
-  private lastUri: string | null = null
+  // undefined = no committed address yet; null = an explicit clear.
+  private lastUri: string | null | undefined
   private startup?: Promise<UriNavigationResult<L> | { status: 'idle' }>
 
   constructor(private readonly options: {
@@ -131,7 +132,7 @@ export class BrowserUriBinding<L> {
     // A committed notification may still be waiting behind an async navigation.
     // Read that projection instead of rolling back to an older address write.
     if (this.projectionDirty) this.project()
-    else this.write(this.lastUri, 'rollback')
+    else if (this.lastUri !== undefined) this.write(this.lastUri, 'rollback')
   }
 
   private write(uri: string | null, reason: 'commit' | 'rollback' = 'commit'): void {

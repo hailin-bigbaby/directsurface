@@ -45,7 +45,7 @@ if (target.status === 'matched') {
 
 ## Connect a window
 
-The [runnable binding](../examples/basic-app/src/workspace_navigation.ts) uses `BrowserUriBinding` with `createQueryUriAddress({ key: 'dock' })`. Each window can have one live binding per query key. Create it after the host is ready and call `start()` once. With no field, the binding projects the current view. A malformed or duplicate startup field returns a failed result and preserves the address. The next successful navigation or independent user commit replaces duplicate values with one canonical value. A committed clear removes all values for that key. Cancelling a request leaves the duplicate field intact.
+The [runnable binding](../examples/basic-app/src/workspace_navigation.ts) uses `BrowserUriBinding` with `createQueryUriAddress({ key: 'dock' })`. Each window can have one live binding per query key. Create it after the host is ready and call `start()` once. With no field, the binding projects the current view. A malformed or duplicate startup field returns a failed result and preserves the address. The next successful navigation or independent user commit replaces duplicate values with one canonical value. A committed clear removes all values for that key. Until a location or an explicit clear has been committed, cancelling or failing a request preserves the original address, including unknown routes and duplicate fields.
 
 | Host method | Responsibility |
 | --- | --- |
