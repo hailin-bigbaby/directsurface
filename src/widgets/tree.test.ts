@@ -359,6 +359,21 @@ describe('RenderTreeView virtualization and scrolling', () => {
     expect(painted.textStyles).toContain(colorToCSS(s.labelTokenText.string))
   })
 
+  it('resolves tokenized labels against the selected and hovered row', () => {
+    const tree = new RenderTreeView({
+      roots: [{ key: 'root', label: 'error', labelTokens: [{ text: 'error', kind: 'error' }] }],
+    })
+    try {
+      layout(tree, 180, 80)
+      tree.selectedKey = 'root'
+      tree.onPointerMove({ pointerId: 0, position: { x: 40, y: 5 }, type: 'move' })
+      const painted = paintTree(tree)
+      expect(painted.fillStyles).toContain(colorToCSS(deriveTreeStyle(ImGuiDarkTheme).rowBg.selectedHoveredBg!))
+      expect(painted.textStyles).toContain(colorToCSS(ImGuiDarkTheme.textPrimary))
+      expect(painted.textStyles).not.toContain(colorToCSS(ImGuiDarkTheme.accentDanger))
+    } finally { tree.dispose() }
+  })
+
   it('drags the shared vertical scrollbar state', () => {
     const tree = new RenderTreeView({ roots: makeRoots(20) })
     layout(tree)
@@ -675,7 +690,7 @@ describe('RenderTreeView theme contexts', () => {
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.rowBg, 'hovered')))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.rowBg, 'selected')))
     expect(painted.strokeStyles).toContain(colorToCSS(resolveBgColor(style.rowBorder, 'focused')))
-    expect(painted.fillStyles).toContain(colorToCSS(resolveTextColor(style.arrowText, 'normal')))
+    expect(painted.strokeStyles).toContain(colorToCSS(resolveTextColor(style.arrowText, 'normal')))
     expect(painted.textStyles).toContain(colorToCSS(resolveTextColor(style.labelText, 'selected')))
 
     tree.dispose()

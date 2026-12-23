@@ -15,6 +15,7 @@ import { RenderTextBox } from '../widgets/text_field'
 import { RenderTextArea } from '../widgets/text_area'
 import { RenderPlainTextEditor } from '../widgets/plain_text_editor'
 import { TooltipService } from '../widgets/tooltip'
+import { RenderLoadingModal } from '../widgets/loading_modal'
 import { RenderWindow } from '../widgets/window'
 import { RenderSpacer } from '../layout/render_flex'
 import { rgba, type ResolvedTheme } from '../theme/theme'
@@ -334,6 +335,23 @@ describe('RuntimeHost', () => {
     } finally { host.dispose() }
   })
 
+  it('updates the backing canvas on automatic DPR changes but respects an explicit ratio', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    vi.stubGlobal('devicePixelRatio', 1.5)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const host = new RuntimeHost({ canvas, getViewportSize: () => ({ width: 760, height: 520 }) })
+    try {
+      expect(canvas.width).toBe(1140)
+      vi.stubGlobal('devicePixelRatio', 2)
+      window.dispatchEvent(new Event('resize'))
+      expect(host.dpr).toBe(2)
+      expect(canvas.width).toBe(1520)
+      expect(canvas.style.width).toBe('760px')
+      expect(PopupManager.instance.context.viewport.dpr).toBe(2)
+    } finally { host.dispose() }
+  })
+
   it('owns canvas sizing, compositor, dispatcher, and resize scheduling', () => {
     vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
     let viewport = { width: 100, height: 50 }
@@ -431,6 +449,32 @@ describe('RuntimeHost', () => {
     expect(visible.offset).toEqual({ x: 24, y: 32 })
     expect(host.modalWindows).toEqual([displaced, visible])
     host.dispose()
+  })
+
+  it('cancels an existing capture before a modal can receive pointer input', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const host = new RuntimeHost({ canvas, getViewportSize: () => ({ width: 760, height: 520 }) })
+    const root = new RenderWindow({ title: 'Main', chrome: 'none' })
+    const modal = new RenderWindow({ title: 'Dialog', x: 300, y: 200, width: 280, height: 180 })
+    const cancel = vi.fn(), activate = vi.fn()
+    root.onPointerDown = event => event.setPointerCapture?.()
+    root.onPointerCancel = cancel
+    Object.assign(root, { onPointerActivate: activate })
+    try {
+      host.runMainWindow(root)
+      host.renderFrame()
+      const mouse = (name: string) => canvas.dispatchEvent(new MouseEvent(name, { clientX: 100, clientY: 100 }))
+      mouse('mousedown')
+      expect(host.dispatcher.getPointerCapture(0)).toBe(root)
+      host.addRoot(modal)
+      host.setModalWindows([modal])
+      expect(host.dispatcher.getPointerCapture(0)).toBeUndefined()
+      mouse('mouseup')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(activate).not.toHaveBeenCalled()
+    } finally { host.dispose() }
   })
 
   it('moves a content-sized modal back inside the viewport after its content grows', () => {
@@ -1984,15 +2028,20 @@ describe('RuntimeHost', () => {
 
     expect(root.lastLayoutTheme).toBe(ImGuiDarkTheme)
 
+    // Color-only theme change with identical metrics skips layout invalidation
     host.setTheme(ImGuiLightTheme)
     host.flushLayout()
+    expect(root.lastLayoutTheme).toBe(ImGuiDarkTheme)
 
-    expect(root.lastLayoutTheme).toBe(ImGuiLightTheme)
+    // Metric-changing theme updates route the new theme through root layout
+    host.setTheme(ImGuiDarkTheme)
+    host.flushLayout()
+    expect(root.lastLayoutTheme).toBe(ImGuiDarkTheme)
 
     host.removeRoot(root)
     host.setTheme(ImGuiDarkTheme)
 
-    expect(root.lastLayoutTheme).toBe(ImGuiLightTheme)
+    expect(root.lastLayoutTheme).toBe(ImGuiDarkTheme)
 
     host.dispose()
   })
@@ -2597,6 +2646,40 @@ describe('RuntimeHost', () => {
 
     root.dispose()
     host.dispose()
+  })
+
+  it('keeps global loading over the canvas when the pointer moves between windows', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const host = new RuntimeHost({ canvas, getViewportSize: () => ({ width: 640, height: 480 }) })
+    const wheel = vi.fn()
+    const main = Object.assign(new RenderWindow({ title: 'Main', chrome: 'none' }), { onWheel: wheel })
+    const child = new RenderWindow({ title: 'Child', x: 300, y: 200, width: 220, height: 150 })
+    main.addOwnedWindow(child)
+    const loading = new RenderLoadingModal()
+    const move = (x: number, y: number) => canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y }))
+    const scroll = () => canvas.dispatchEvent(new WheelEvent('wheel', { clientX: 20, clientY: 50, deltaY: 12 }))
+    try {
+      host.initTheme(ImGuiDarkTheme)
+      host.runMainWindow(main)
+      FocusManager.instance.setActiveRoot(main)
+      move(352, 245)
+      expect(host.dispatcher.getPopupAnchorRoot()).toBe(child)
+      loading.show()
+      const viewport = { x: 0, y: 0, width: 640, height: 480, dpr: 1 }
+      expect(PopupManager.instance.contextFor(loading).viewport).toEqual(viewport)
+      scroll()
+      move(20, 50)
+      expect(PopupManager.instance.contextFor(loading).viewport).toEqual(viewport)
+      expect(wheel).not.toHaveBeenCalled()
+      loading.close()
+      scroll()
+      expect(wheel).toHaveBeenCalledTimes(1)
+    } finally {
+      loading.dispose()
+      host.dispose()
+    }
   })
 
   it('uses the clipped floating window bounds as an explicit popup root viewport', () => {

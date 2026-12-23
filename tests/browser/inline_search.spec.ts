@@ -46,7 +46,7 @@ for (const setup of [{ width: 900, dark: false }, { width: 640, dark: false }, {
       await page.keyboard.press('Enter')
       const selected = await page.evaluate(() => searchAudit.field.getValue())
       expect(selected).toEqual(index === 4 ? ['a', 'b'] : 'b')
-      expect(await page.evaluate(() => searchAudit.field._focused)).toBe(true)
+      expect(await page.evaluate(() => searchAudit.field.isFocused)).toBe(true)
       p = await position(); await page.mouse.click(p.x, p.y)
       await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.insertText('no-match')
       await page.keyboard.press('Enter'); expect(await page.evaluate(() => searchAudit.field.getValue())).toEqual(selected)

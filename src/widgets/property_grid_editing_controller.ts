@@ -1,3 +1,4 @@
+import { pointInRect } from '../core/geometry'
 import { FocusManager, type Focusable } from '../core/focus_manager'
 import type { Offset, Rect } from '../core/render_object'
 import {
@@ -707,9 +708,4 @@ function formatNumberDraft(value: number, decimals: number): string {
 
 function toStepperRect(rect: Rect): { x: number; y: number; w: number; h: number } {
   return { x: rect.x, y: rect.y, w: rect.width, h: rect.height }
-}
-
-function pointInRect(point: Offset, rect: Rect): boolean {
-  return point.x >= rect.x && point.x <= rect.x + rect.width &&
-    point.y >= rect.y && point.y <= rect.y + rect.height
 }

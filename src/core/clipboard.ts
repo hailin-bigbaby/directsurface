@@ -1,3 +1,6 @@
+import { HostBinding } from './host_binding'
+import { isCommandShortcut } from './keyboard_event'
+
 export interface CopyableSelection {
   getCopyText(): string | null | undefined
 }
@@ -14,9 +17,7 @@ export function isCopyableSelection(value: unknown): value is CopyableSelection 
 }
 
 export function isCopyShortcut(event: KeyboardEvent): boolean {
-  return (event.ctrlKey || event.metaKey) &&
-    !event.altKey &&
-    event.key.toLowerCase() === 'c'
+  return isCommandShortcut(event, 'c')
 }
 
 export class ClipboardController {
@@ -30,18 +31,13 @@ export class ClipboardController {
   private _writer?: ClipboardTextWriter
   private _disposed = false
 
-  private readonly _ports: { port: ClipboardTextPort }[] = []
+  private readonly _ports = new HostBinding<ClipboardTextPort>()
   constructor(private readonly defaultPort?: ClipboardTextPort) {}
 
-  private get port(): ClipboardTextPort | undefined { return this._ports.at(-1)?.port ?? this.defaultPort }
+  private get port(): ClipboardTextPort | undefined { return this._ports.current ?? this.defaultPort }
 
   bindPort(port: ClipboardTextPort): () => void {
-    const binding = { port }
-    this._ports.push(binding)
-    return () => {
-      const index = this._ports.indexOf(binding)
-      if (index >= 0) this._ports.splice(index, 1)
-    }
+    return this._ports.bind(port)
   }
 
   setWriter(writer?: ClipboardTextWriter): void {
@@ -84,7 +80,7 @@ export class ClipboardController {
 
   dispose(): void {
     this._disposed = true
-    this._ports.length = 0
+    this._ports.clear()
     this._writer = undefined
   }
 }

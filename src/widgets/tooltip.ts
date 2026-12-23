@@ -2,6 +2,7 @@
 // 任何组件 hover 时调用 TooltipManager.show()，绘制到 tooltip 层
 // 支持延迟显示、自动避边、淡入动画
 
+import { insetRect, intersectRects, rectsStrictlyIntersect } from '../core/geometry'
 import { DrawList } from '../rendering/draw_list'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
@@ -28,10 +29,12 @@ import {
   resolvePopupAnchorRect,
   resolvePopupAnchorTarget,
   type PopupAnchor,
-  type PopupAnchorPlacement,
+  snapshotPopupAnchor,
 } from '../core/popup_anchor'
 import {
   resolveAnchoredPopupRect,
+  normalizeRect,
+  finiteNonNegative,
   type AnchoredPopupOverflowPreference,
   type AnchoredPopupPlacement,
 } from '../core/anchored_popup_layout'
@@ -145,8 +148,10 @@ export class TooltipService {
 }
 
 export class TooltipManager extends PopupShell {
+  override readonly enablePopupEntranceMotion = false
   readonly overlayLayer = 'tooltip'
 
+  private _pointerTarget?: object
   private _content: TooltipContent | null = null
   private _richContent: RenderBox | null = null
   private _targetPos: Offset = { x: 0, y: 0 }
@@ -167,9 +172,17 @@ export class TooltipManager extends PopupShell {
   }
 
   // 鼠标移到目标上时调用（传入鼠标全局坐标）
-  show(content: TooltipContent, pos: Offset, delay = 600): void {
+  show(content: TooltipContent, pos: Offset, delay?: number): void {
+    this.showForTarget(undefined, content, pos, delay)
+  }
+
+  /** @internal Keep pointer ownership separate from the text, which can be shared. */
+  showForTarget(target: object | undefined, content: TooltipContent, pos: Offset, delay = 600): void {
     if (this._disposed) return
-    if (this._state === 'pointer-visible' && this._content === content && this.visible) return
+    if (this._state === 'pointer-visible' && this._content === content && this.visible) {
+      this._pointerTarget = target
+      return
+    }
     const token = ++this._presentationOperationSeq
     const wasPointerVisible = this._state === 'pointer-visible' && this.visible
     if (this._isAnchoredState()) {
@@ -182,6 +195,7 @@ export class TooltipManager extends PopupShell {
     this._anchoredOptions = null
     this._anchoredLayout = null
     this._targetPos = pos
+    this._pointerTarget = target
     this._fadeAnim.duration = resolveThemeMotion(PopupManager.instance.context.theme).fastDuration
     const opened = !this.popupOpen
     if (opened) this.openPopup({ anchorMode: 'dynamic', interactive: false })
@@ -242,6 +256,11 @@ export class TooltipManager extends PopupShell {
       this._state = 'anchored-pending'
       this._scheduleDelay(normalized.delay, 'anchored-pending', 'anchored-visible', token)
     }
+  }
+
+  /** @internal A removed sub-item may only retire its own pointer tooltip. */
+  hideForTarget(target: object): void {
+    if (this._pointerTarget === target && this._isPointerState()) this.hide()
   }
 
   // 鼠标离开时调用
@@ -627,6 +646,7 @@ export class TooltipManager extends PopupShell {
     this._state = this._disposed ? 'disposed' : 'closed'
     this._anchoredOptions = null
     this._anchoredLayout = null
+    this._pointerTarget = undefined
     this._targetPos = { x: 0, y: 0 }
     this._fadeAnim.stop()
     this._fadeAnim.resetValue(0)
@@ -711,8 +731,8 @@ function normalizeAnchoredTooltipOptions(options: AnchoredTooltipOptions): Norma
     fallbackPlacements: options.fallbackPlacements ? [...options.fallbackPlacements] : undefined,
     overflowPreference: options.overflowPreference ?? 'largest-space',
     delay: normalizeDelay(options.delay),
-    gap: normalizeNonNegative(options.gap, 6),
-    inset: normalizeNonNegative(options.inset, 4),
+    gap: finiteNonNegative(options.gap, 6),
+    inset: finiteNonNegative(options.inset, 4),
     maxWidth: normalizeMaximum(options.maxWidth),
     maxHeight: normalizeMaximum(options.maxHeight),
     owner: options.owner ?? resolvePopupAnchorTarget(anchor),
@@ -722,64 +742,13 @@ function normalizeAnchoredTooltipOptions(options: AnchoredTooltipOptions): Norma
   }
 }
 
-function snapshotPopupAnchor(anchor: PopupAnchor): PopupAnchor {
-  if (typeof anchor === 'object' && anchor !== null && 'target' in anchor) {
-    const placement = anchor as PopupAnchorPlacement
-    return { target: placement.target, data: placement.data }
-  }
-  return anchor
-}
-
 function normalizeDelay(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return 0
   return Math.max(0, Math.floor(value))
 }
 
-function normalizeNonNegative(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback
-  return Math.max(0, value)
-}
-
 function normalizeMaximum(value: number | undefined): number | undefined {
   return value === undefined || !Number.isFinite(value) ? undefined : value
-}
-
-function normalizeRect(rect: Rect): Rect {
-  return {
-    x: Number.isFinite(rect.x) ? rect.x : 0,
-    y: Number.isFinite(rect.y) ? rect.y : 0,
-    width: Number.isFinite(rect.width) ? Math.max(0, rect.width) : 0,
-    height: Number.isFinite(rect.height) ? Math.max(0, rect.height) : 0,
-  }
-}
-
-function intersectRects(first: Rect, second: Rect): Rect {
-  const x = Math.max(first.x, second.x)
-  const y = Math.max(first.y, second.y)
-  const right = Math.min(first.x + first.width, second.x + second.width)
-  const bottom = Math.min(first.y + first.height, second.y + second.height)
-  return {
-    x,
-    y,
-    width: Math.max(0, right - x),
-    height: Math.max(0, bottom - y),
-  }
-}
-
-function insetRect(rect: Rect, inset: number): Rect {
-  return {
-    x: rect.x + inset,
-    y: rect.y + inset,
-    width: Math.max(0, rect.width - inset * 2),
-    height: Math.max(0, rect.height - inset * 2),
-  }
-}
-
-function rectsStrictlyIntersect(first: Rect, second: Rect): boolean {
-  return first.x < second.x + second.width &&
-    first.x + first.width > second.x &&
-    first.y < second.y + second.height &&
-    first.y + first.height > second.y
 }
 
 function equalAnchoredValidationKeys(

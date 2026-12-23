@@ -883,7 +883,7 @@ export namespace qrcodegen {
 
 
         // Returns a new array of bytes representing the given string encoded in UTF-8.
-        private static toUtf8ByteArray(str: string): Array<byte> {
+        public static toUtf8ByteArray(str: string): Array<byte> {
             str = encodeURI(str);
             let result: Array<byte> = [];
             for (let i = 0; i < str.length; i++) {

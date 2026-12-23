@@ -1,3 +1,4 @@
+import { cloneSignatureHelp } from './code_editor_signature_help_session'
 import type { BoxConstraints, LayoutContext, Offset, RenderObject } from '../core/render_object'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
@@ -79,22 +80,4 @@ export class RenderCodeEditorSignatureTooltipContent extends RenderBox {
   }
 
   visitChildren(_visitor: (child: RenderObject) => void): void {}
-}
-
-function cloneSignatureHelp(help: CodeEditorSignatureHelp): CodeEditorSignatureHelp {
-  return {
-    signatures: help.signatures.map(signature => ({
-      label: signature.label,
-      documentation: signature.documentation,
-      parameters: signature.parameters.map(parameter => ({
-        label: parameter.label,
-        documentation: parameter.documentation,
-      })),
-    })),
-    activeSignature: help.activeSignature,
-    activeParameter: help.activeParameter,
-    range: help.range
-      ? { start: { ...help.range.start }, end: { ...help.range.end } }
-      : undefined,
-  }
 }

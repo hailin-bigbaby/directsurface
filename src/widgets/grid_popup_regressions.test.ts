@@ -137,6 +137,7 @@ describe('Grid popup and clipboard regressions', () => {
       fill: vi.fn(), stroke: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn(), fillText: vi.fn(),
       measureText: vi.fn(() => ({ width: 10 })), moveTo: vi.fn(), lineTo: vi.fn(), arc: vi.fn(),
     } as unknown as CanvasRenderingContext2D
+    const panelPaint = vi.spyOn(DrawList.prototype, 'fillAndStrokeRect')
     const roundedClip = vi.spyOn(DrawList.prototype, 'pushRoundedClip')
     const fillRect = vi.spyOn(DrawList.prototype, 'fillRect')
     const strokeRect = vi.spyOn(DrawList.prototype, 'strokeRect')
@@ -160,8 +161,11 @@ describe('Grid popup and clipboard regressions', () => {
     expect(footerPaint).toBeGreaterThanOrEqual(0)
     expect(panelClip).toBeGreaterThanOrEqual(0)
     expect(roundedClip.mock.invocationCallOrder[panelClip]!).toBeLessThan(fillRect.mock.invocationCallOrder[footerPaint]!)
-    expect(panelOutlines).toHaveLength(2)
-    expect(strokeRect.mock.invocationCallOrder[panelOutlines[1]!.index]!).toBeGreaterThan(fillRect.mock.invocationCallOrder[footerPaint]!)
+    expect(panelPaint.mock.calls.some(call =>
+      call[0] === bounds.x && call[1] === bounds.y && call[2] === bounds.w && call[3] === bounds.h
+    )).toBe(true)
+    expect(panelOutlines).toHaveLength(1)
+    expect(strokeRect.mock.invocationCallOrder[panelOutlines[0]!.index]!).toBeGreaterThan(fillRect.mock.invocationCallOrder[footerPaint]!)
     popup.dispose()
   })
 

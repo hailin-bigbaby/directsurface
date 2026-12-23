@@ -1,3 +1,5 @@
+import { isImeCompositionKey } from '../../../core/keyboard_event'
+import { pointInRect } from '../../../core/geometry'
 import type { PaintContext } from '../../../rendering/paint_context'
 import { isPrimaryPointerButton, type PointerEvent, type WheelPointerEvent } from '../../../gestures/hit_test'
 import type { Popup, PopupContext } from '../../../core/popup_manager'
@@ -366,23 +368,23 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     this.clearPressedState()
     const operatorMenuDismissedByTrigger = this._operatorMenuDismissedByTrigger
     this._operatorMenuDismissedByTrigger = false
-    if (this._canClear && this.pointInRect(event.position, this.clearRect(layout, popupContext))) {
+    if (this._canClear && pointInRect(event.position, this.clearRect(layout, popupContext))) {
       this.beginControlPress('clear', event)
       return
     }
-    if (this.pointInRect(event.position, this.valuesTabRect(layout, popupContext))) {
+    if (pointInRect(event.position, this.valuesTabRect(layout, popupContext))) {
       this.beginControlPress('values-tab', event)
       return
     }
-    if (this.pointInRect(event.position, this.conditionTabRect(layout, popupContext))) {
+    if (pointInRect(event.position, this.conditionTabRect(layout, popupContext))) {
       this.beginControlPress('condition-tab', event)
       return
     }
-    if (this.pointInRect(event.position, this.cancelRect(layout, popupContext))) {
+    if (pointInRect(event.position, this.cancelRect(layout, popupContext))) {
       this.beginControlPress('cancel', event)
       return
     }
-    if (this.canApply() && this.pointInRect(event.position, this.applyRect(layout, popupContext))) {
+    if (this.canApply() && pointInRect(event.position, this.applyRect(layout, popupContext))) {
       this.beginControlPress('apply', event)
       return
     }
@@ -398,7 +400,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
         )
         return
       }
-      if (this.pointInRect(event.position, this.scrollbarRect(layout, popupContext))) {
+      if (pointInRect(event.position, this.scrollbarRect(layout, popupContext))) {
         this._keyboardTarget = 'list'
         this._scrollY = this.effectiveScrollY(popupContext)
         const geometry = this.scrollbarGeometry(layout, popupContext)
@@ -424,7 +426,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       return
     }
 
-    if (this.pointInRect(event.position, this.operatorRect(layout, popupContext))) {
+    if (pointInRect(event.position, this.operatorRect(layout, popupContext))) {
       this._keyboardTarget = 'operator'
       this.input.endSession()
       if (operatorMenuDismissedByTrigger) {
@@ -554,7 +556,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
   onWheel(event: WheelPointerEvent, popupContext: PopupContext): boolean {
     if (this._mode !== 'values') return false
     const layout = this._getLayout(popupContext)
-    if (!this.pointInRect(event.position, this.listRect(layout, popupContext))) return false
+    if (!pointInRect(event.position, this.listRect(layout, popupContext))) return false
     if (event.deltaY === 0) return false
     if (this.clampScrollY(Number.POSITIVE_INFINITY, popupContext) <= 0) return false
     const style = deriveGridFilterPopupStyle(popupContext.theme)
@@ -1096,7 +1098,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
   }
 
   private isComposingKeyEvent(event: KeyboardEvent): boolean {
-    return event.isComposing || event.keyCode === 229 || this.input.composing
+    return isImeCompositionKey(event) || this.input.composing
   }
 
   private toggleValue(filteredIndex: number): void {
@@ -1530,14 +1532,14 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     popupContext: PopupContext,
     valueIndex: number,
   ): HoverTarget {
-    if (this._canClear && this.pointInRect(point, this.clearRect(layout, popupContext))) return 'clear'
-    if (this.pointInRect(point, this.valuesTabRect(layout, popupContext))) return 'values-tab'
-    if (this.pointInRect(point, this.conditionTabRect(layout, popupContext))) return 'condition-tab'
-    if (this.pointInRect(point, this.cancelRect(layout, popupContext))) return 'cancel'
-    if (this.canApply() && this.pointInRect(point, this.applyRect(layout, popupContext))) return 'apply'
+    if (this._canClear && pointInRect(point, this.clearRect(layout, popupContext))) return 'clear'
+    if (pointInRect(point, this.valuesTabRect(layout, popupContext))) return 'values-tab'
+    if (pointInRect(point, this.conditionTabRect(layout, popupContext))) return 'condition-tab'
+    if (pointInRect(point, this.cancelRect(layout, popupContext))) return 'cancel'
+    if (this.canApply() && pointInRect(point, this.applyRect(layout, popupContext))) return 'apply'
     if (
       this._mode === 'condition' &&
-      this.pointInRect(point, this.operatorRect(layout, popupContext))
+      pointInRect(point, this.operatorRect(layout, popupContext))
     ) {
       return 'operator'
     }
@@ -1547,7 +1549,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
 
   private valueIndexAt(point: { x: number; y: number }, layout: RectLike, popupContext: PopupContext): number {
     const list = this.listRect(layout, popupContext)
-    if (!this.pointInRect(point, list)) return -1
+    if (!pointInRect(point, list)) return -1
     if (this.filteredValues().length === 0) return -1
     const style = deriveGridFilterPopupStyle(popupContext.theme)
     const contentRow = Math.floor((point.y - list.y + this.effectiveScrollY(popupContext)) / style.rowHeight)
@@ -1657,11 +1659,6 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     return this.resolveLayout(layout, popupContext).applyButton
   }
 
-  private pointInRect(point: { x: number; y: number }, rect: RectLike): boolean {
-    return point.x >= rect.x && point.x <= rect.x + rect.w &&
-      point.y >= rect.y && point.y <= rect.y + rect.h
-  }
-
 }
 
 type GridFilterOperatorPopupInitial = 'selected' | 'last'
@@ -1722,7 +1719,7 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
     if (!isPrimaryPointerButton(event)) return
     if (this._activePointerId !== null && this._activePointerId !== event.pointerId) return
     const scrollbar = this.scrollbarGeometry(popupContext)
-    if (scrollbar.maxScroll > 0 && this.pointInGeometryRect(event.position, scrollbar.hitRect)) {
+    if (scrollbar.maxScroll > 0 && pointInRect(event.position, scrollbar.hitRect)) {
       const result = this._scrollbarController.beginPointer(event.position, scrollbar, pointerKey(event))
       if (result.dragStarted) {
         this._activePointerId = event.pointerId
@@ -1845,7 +1842,7 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
   }
 
   onOutsidePointerDown(event: PointerEvent, popupContext: PopupContext): boolean {
-    if (this.pointInRect(event.position, this._options.getAnchor(popupContext))) {
+    if (pointInRect(event.position, this._options.getAnchor(popupContext))) {
       this._options.onTriggerPointerDown()
     }
     this.close()
@@ -2057,18 +2054,6 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
     )
   }
 
-  private pointInRect(point: { x: number; y: number }, rect: RectLike): boolean {
-    return point.x >= rect.x && point.x <= rect.x + rect.w &&
-      point.y >= rect.y && point.y <= rect.y + rect.h
-  }
-
-  private pointInGeometryRect(
-    point: { x: number; y: number },
-    rect: { x: number; y: number; width: number; height: number },
-  ): boolean {
-    return point.x >= rect.x && point.x <= rect.x + rect.width &&
-      point.y >= rect.y && point.y <= rect.y + rect.height
-  }
 }
 
 export interface RectLike {

@@ -1,4 +1,5 @@
 import {
+  makeIdempotentDisposer,
   runCleanupSteps,
   type DisposeFn,
 } from '../../core/disposable'
@@ -168,13 +169,4 @@ export function bindDataGridToForm<
       },
     ])
   })
-}
-
-function makeIdempotentDisposer(dispose: DisposeFn): DisposeFn {
-  let active = true
-  return () => {
-    if (!active) return
-    active = false
-    dispose()
-  }
 }

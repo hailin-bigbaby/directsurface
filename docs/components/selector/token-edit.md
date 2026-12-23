@@ -1,5 +1,7 @@
 # TokenEdit 标签输入
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderTokenEditOptions` 继承 `RenderBoxOptions`，支持 `width`、`height`、min/max、`margin` 和槽位对齐，详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderTokenEdit` 是单行标签输入组件。已确认的值绘制为 chip，剩余区域继续使用原生输入法承载的文本输入；获得焦点后，组件使用共享 `DropdownPopup` 显示尚未选中的候选项。
@@ -118,7 +120,6 @@ interface TokenEditToken {
 | `disabled` | `boolean` | `false` | 禁用输入、删除和候选 popup。 |
 | `readonly` | `boolean` | `false` | 允许只读查看，不允许新增或删除。 |
 | `status` | `FormFieldStatus` | `'default'` | `'default'`、`'success'`、`'warning'` 或 `'error'`。 |
-| `helperText` | `string` | `''` | 字段下方帮助或错误文案。 |
 | `maxVisibleItems` | `number` | `8` | 建议 popup 最大可见项数；构造时向下取整且最小为 1。 |
 | `width`、`height` 等 | `RenderBoxOptions` | 继承默认值 | 通用布局属性。 |
 
@@ -135,7 +136,6 @@ const categoryTagOptions: RenderTokenEditOptions = {
   placeholder: '输入业务标签',
   maxVisibleItems: 6,
   status: 'default',
-  helperText: '',
   onChange: (values, tokens) => {
     state.tagValues = values
     state.tagText = tokens.map(token => token.label).join('、')
@@ -159,7 +159,6 @@ const categoryTagEdit = new RenderTokenEdit(categoryTagOptions)
 | `disabled` | `boolean` | 是 | 设为 `true` 会关闭 popup、清理 chip 指针状态，并由内部 TextBox 退出焦点。 |
 | `readonly` | `boolean` | 是 | 设为 `true` 会关闭 popup并禁止修改。 |
 | `status` | `FormFieldStatus` | 是 | 当前表单状态。 |
-| `helperText` | `string` | 是 | 帮助或错误文案。修改后重新布局。 |
 | `placeholder` | `string` | 是 | 空值提示。已有 token 时不显示。 |
 | `onChange` | `(values, tokens) => void \| undefined` | 是 | token 集合变化回调。 |
 | `isFocused` | `boolean` | 否 | 内部文本输入当前是否拥有焦点。 |
@@ -224,7 +223,7 @@ popup 打开且存在过滤结果时，Enter 优先选择当前高亮建议。po
 - `0` 表示不允许新增。运行时设为 `null` 恢复不限。
 - 构造时的 `values`、直接赋值及 `setValue()` 继续按原有值模型归一化，**不会按上限截断**；降低上限也不删除已有值。已有数量超限时仍可删除，但不能继续新增。
 
-该上限约束录入交互，不替代业务数据校验。需要禁止保存超限的外部回填值时，应另外配置表单校验。组件不会覆盖业务设置的 `status` 或 `helperText`。
+该上限约束录入交互，不替代业务数据校验。需要禁止保存超限的外部回填值时，应另外配置表单校验。组件不会覆盖业务设置的 `status`。
 
 ### 粘贴后按 Enter 批量提交
 
@@ -237,7 +236,6 @@ const batchTags = new RenderTokenEdit({
   allowCustomTokens: true,
   maxTokens: 5,
   splitOnEnter: true,
-  helperText: '最多 5 项，粘贴后按 Enter 确认',
 })
 ```
 
@@ -287,7 +285,7 @@ const batchTags = new RenderTokenEdit({
 - 超限或无法匹配而被整体拒绝的批量提交。
 - 提交重复 value。
 - `allowCustomTokens: false` 时提交无法匹配的文本。
-- 只修改 `placeholder`、`status` 或 `helperText`。
+- 只修改 `placeholder`、`status`。
 
 回调收到的两个数组都是当前状态的副本，可以安全保存：
 

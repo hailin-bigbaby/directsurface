@@ -51,6 +51,12 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
     this._onSelect = opts.onSelect
   }
 
+  setItems(items: MenuBarItem[]): void {
+    if (this._openKey) this._dismissDropdown()
+    this.items = items
+    this.markNeedsLayout()
+  }
+
   get disabled(): boolean { return this._disabled }
   set disabled(value: boolean) {
     if (this._disabled === value) return
@@ -72,10 +78,11 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
     const dl = new DrawList(context)
     const { x, y } = offset
     const { width: w, height: h } = this.size
-    const s = this._menuTokens(context.theme)
+    const s = this._menuTokens(this.themeForLayoutMetrics(context.theme))
+    const colors = this._menuTokens(context.theme)
 
-    dl.fillRect(x, y, w, h, s.barBg, 0)
-    dl.line(x, y + h, x + w, y + h, s.separator, 1)
+    dl.fillRect(x, y, w, h, colors.barBg, 0)
+    dl.line(x, y + h, x + w, y + h, colors.separator, 1)
 
     const rects = this._itemRects(s)
     for (const r of rects) {
@@ -91,13 +98,14 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
         hovered: isHovered,
         focused: isKeyboardKey,
       }
-      const bg = resolveBgColor(s.itemBg, state)
-      if (bg.a > 0) dl.fillRect(localX, y, r.w, h, bg, s.itemRadius)
-      if (this.isFocused && !itemDisabled && (isOpen || isKeyboardKey)) {
-        paintFocusRing(dl, context.theme.focusBorder, localX, y, r.w, h, s.itemRadius)
+      const bg = resolveBgColor(colors.itemBg, state)
+      const insetY = h >= 22 ? 2 : 0
+      if (bg.a > 0) dl.fillRect(localX + 1, y + insetY, Math.max(0, r.w - 2), Math.max(0, h - insetY * 2), bg, s.itemRadius)
+      if (this.isFocusVisible && !itemDisabled && (isOpen || isKeyboardKey)) {
+        paintFocusRing(dl, context.theme.focusBorder, localX + 1, y + insetY, Math.max(0, r.w - 2), Math.max(0, h - insetY * 2), s.itemRadius)
       }
       dl.fillText(menuItem.label, localX + r.w / 2, y + h / 2,
-        resolveTextColor(s.itemText, state), s.fontSize, s.fontFamily, 'center', 'middle')
+        resolveTextColor(colors.itemText, state), s.fontSize, s.fontFamily, 'center', 'middle')
     }
   }
 
@@ -225,7 +233,7 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
     const h = this.size.height
     if (point.y < g.y || point.y > g.y + h) return ''
     for (const rect of this._itemRects()) {
-      if (point.x >= rect.x && point.x <= rect.x + rect.w) return rect.key
+      if (point.x >= rect.x && point.x < rect.x + rect.w) return rect.key
     }
     return ''
   }
@@ -311,7 +319,7 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
       position: (_popupContext: PopupContext) => {
         const rect = this._itemRects().find(candidate => candidate.key === key)
         const g = this.globalOffset
-        return rect ? { x: rect.x, y: g.y + this.size.height } : { x: g.x, y: g.y + this.size.height }
+        return rect ? { x: rect.x, y: g.y + this.size.height + 2 } : { x: g.x, y: g.y + this.size.height + 2 }
       },
       bounds: (_popupContext: PopupContext) => this._dropdownBounds(),
       onSelect: itemKey => {
@@ -359,8 +367,8 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
         return {
           x: g.x,
           y: g.y,
-          width: current.windowWidth,
-          height: current.windowHeight,
+          width: current.size.width,
+          height: current.size.height,
         }
       }
       current = current.parent
@@ -375,7 +383,7 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
   }
 
   private _currentMenuTokens(): MenuBarStyleTokens {
-    return this._menuTokens(this.currentTheme)
+    return this._menuTokens(this.themeForLayoutMetrics())
   }
 
   private _enabledItems(): MenuBarItem[] {

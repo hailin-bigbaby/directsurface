@@ -1,4 +1,4 @@
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import type { CopyableSelection } from '../core/clipboard'
 import { PopupManager } from '../core/popup_manager'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
@@ -23,6 +23,7 @@ import { createGridControllerBundle } from './grid/grid_controller_bundle'
 import { gridColumnWraps, layoutGridCellText, layoutGridMergedCellText } from './grid/grid_cell_text_layout'
 import { GridAutoRowHeight } from './grid/grid_auto_row_height'
 import { GridPainter, type GridPainterSnapshot } from './grid/grid_painter'
+import type { SurfaceAppearance } from './surface_appearance'
 import { GridRowMergeModel } from './grid/grid_row_merge_model'
 import { GridViewShellController } from './grid/grid_view_shell_controller'
 import { resolveGridHeaderActionLayout } from './grid/grid_header_actions'
@@ -263,7 +264,8 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   private _autoFitColumns: boolean
   private _rangeSelectionAutoScroll: boolean
   private _sortable: boolean
-  private _focusRegistered = false
+  private _appearance: SurfaceAppearance
+  private readonly _focusRegistration = new FocusRegistration(this)
 
   onCellChange?: (row: T, key: keyof T & string, value: any) => void
   onRowClick?: (row: T, event: GridRowEvent<T>) => void
@@ -311,6 +313,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     this._autoFitColumns = options.autoFitColumns ?? false
     this._rangeSelectionAutoScroll = options.rangeSelectionAutoScroll ?? true
     this._sortable = options.sortable ?? true
+    this._appearance = options.appearance ?? 'framed'
     this._cellTextOverflow = options.cellTextOverflow ?? 'ellipsis'
     this._autoRowHeight = options.autoRowHeight ?? false
     this._maxRowHeight = Number.isFinite(options.maxRowHeight) ? Math.max(1, options.maxRowHeight!) : Infinity
@@ -402,6 +405,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
         resizableColumns: false,
         sortable: false,
         reserveScrollbars: false,
+        appearance: 'flush',
       }),
     })
     this.structureEditing = controllers.structureEditing
@@ -1180,6 +1184,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       editInput: this.editing.input,
       gridTokens: this._shell.gridTokens(theme),
       scrollbarTokens: this._shell.scrollbarTokens(theme),
+      appearance: this._appearance,
       getCellDisplayText: this.getCellDisplayText,
       getGroupDisplayText: this.getGroupDisplayText,
       resolveRowStyle: this.resolveRowStyle,
@@ -2385,24 +2390,15 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   private syncFocusRegistration(): void {
-    if (this.disabled) {
-      if (!this._focusRegistered) return
-      FocusManager.instance.clearFocusOf(this)
-      FocusManager.instance.unregister(this)
-      this._focusRegistered = false
-      return
-    }
-    if (this._focusRegistered) return
-    FocusManager.instance.register(this)
-    this._focusRegistered = true
+    if (this.disabled && this._focusRegistration.registered) FocusManager.instance.clearFocusOf(this)
+    this._focusRegistration.sync(!this.disabled)
   }
 
   dispose(): void {
     this.interaction.cancelPendingPaste()
     this.cancelPendingRowReveal()
     this._gridDisposed = true
-    if (this._focusRegistered) FocusManager.instance.unregister(this)
-    this._focusRegistered = false
+    this._focusRegistration.release()
     this.editing.dispose()
     this._cellPopupEditors.dispose()
     this._filterPopupController.dispose()

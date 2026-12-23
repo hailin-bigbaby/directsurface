@@ -1,12 +1,11 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 import { TextMeasurer } from '../core/text_measurer'
 import { TextInputController } from '../core/text_input_controller'
 import { SingleLineTextInput } from '../core/single_line_text_input'
-import { TextEditSession } from '../core/text_edit_session'
-import { normalizeUtf16ScalarRange } from '../core/text_selection'
-import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
+import { SearchFieldSession, handleTreeFieldKey } from './search_field_session'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
 import { paintSingleLineEditableText } from '../rendering/single_line_text_renderer'
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import {
   type PopupAnchor,
   type PopupAnchorTarget,
@@ -16,11 +15,11 @@ import {
 } from '../core/popup_anchor'
 import { PopupManager, clampRectToPopupViewport, type PopupContext } from '../core/popup_manager'
 import { PopupPanelShell, type PopupPanelLayout } from '../core/popup_shell'
-import type { BoxConstraints, LayoutContext, Offset, RenderObject } from '../core/render_object'
+import { constrainSize, type BoxConstraints, type LayoutContext, type Offset, type RenderObject } from '../core/render_object'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import { HitTestResult, isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
 import type { InteractiveRenderObject, PointerEvent } from '../gestures/recognizers'
-import { RenderBox } from '../layout/render_box'
+import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
@@ -34,7 +33,12 @@ import {
   resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
-import { layoutFormFieldInlineContent, measureFormFieldHeight, pointInFormFieldRect, type FormFieldStatus } from './form_field_shell'
+import {
+  formFieldPaintContext,
+  layoutFormFieldInlineContent,
+  pointInFormFieldRect,
+  type FormFieldStatus,
+} from './form_field_shell'
 import { paintTriggerFieldShell } from './trigger_field_shell'
 import { paintIconGlyph } from './icon'
 import { PopupTextInput } from './popup_text_input'
@@ -513,7 +517,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
   }
 
   private _handleNavigationKey(event: KeyboardEvent): boolean {
-    if (!this.visible || event.defaultPrevented || event.isComposing || event.keyCode === 229 || this._searchInput.composing) return false
+    if (!this.visible || event.defaultPrevented || isImeCompositionKey(event) || this._searchInput.composing) return false
     if (event.key === 'Tab') {
       this.close()
       return false
@@ -656,7 +660,6 @@ export class RenderDropTreeEdit<T = any>
   private _readonly: boolean
   private _disabled: boolean
   private _status: FormFieldStatus
-  private _helperText: string
   private _prefixText: string
   private _suffixText: string
   private _clearable: boolean
@@ -664,20 +667,15 @@ export class RenderDropTreeEdit<T = any>
   expandedKeysOnOpen?: readonly string[] | DropTreeEditExpandedKeysResolver<T>
   queryTextBuilder?: DropTreeEditQueryTextBuilder<T>
   queryProcessor?: DropTreeEditQueryProcessor<T>
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && !this.readonly)
 
-  private _focused = false
-  private _hovered = false
+  private get _hovered() { return this._searchSession.hovered }
   private _popup = new DropTreePopup<T>()
   private _disposed = false
   private _textActivationKey = Symbol('drop-tree-text')
-  private readonly _selectionGesture = new PendingPointerGesture()
-  private _dragStart?: Offset
-  private _dragPosition?: Offset
-  private _dragging = false
   readonly preventsPointerActivationOnAccept = true
   onDoubleClick?: (position: Offset) => void
-  private readonly _textInput = new TextInputController({ onInvalidate: () => this.markNeedsPaint() })
+  private readonly _textInput = new TextInputController({ source: this, onInvalidate: () => this.markNeedsPaint() })
   private readonly _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
     getDisplayText: () => this._displayText(),
@@ -685,13 +683,26 @@ export class RenderDropTreeEdit<T = any>
     getViewportWidth: () => this._triggerLayout().valueRect.w,
     getTextOrigin: () => ({ x: this._triggerLayout().valueRect.x, y: this.globalOffset.y + 4 }),
   })
-  private readonly _editSession = new TextEditSession({
-    controller: this._textInput,
-    isActive: () => this._focused && this._textInput.hasSession && !this._disposed,
-    syncSelectionFromComposer: opts => this._textInput.syncSelectionFromComposer(opts),
-    scrollToCursor: () => this._singleLineInput.scrollToCursor(),
-    updateComposerPosition: () => this._singleLineInput.updateComposerPosition(),
+  private readonly _searchSession = new SearchFieldSession({
+    input: this._textInput,
+    line: this._singleLineInput,
+    hit: point => this._hitField(point),
+    enabled: () => !this.disabled && !this.readonly,
+    disposed: () => this._disposed,
+    searchable: () => this.searchable,
+    popupVisible: () => this._popup.visible,
+    invalidateActivation: () => this._invalidateTextActivation(),
+    transferFocusToPopup: true,
+    reset: () => this._resetQueryPresentation(),
+    display: () => this._displayText(),
+    selected: () => this._selectedLabel(),
+    apply: value => this._applyQuery(value),
+    keyDown: event => this.onKeyDown(event),
     invalidate: () => this.markNeedsPaint(),
+    compositionStart: () => this._popup.clearNavigation(),
+    ignoreProcessKey: true,
+    close: () => this._popup.close(),
+    blur: () => this._valueEditorEvents.emitBlur(),
   })
   private _popupSession = 0
   private _queryCancellation = 0
@@ -703,7 +714,7 @@ export class RenderDropTreeEdit<T = any>
     TreeNode<T> | null
   >()
 
-  constructor(options: {
+  constructor(options: RenderBoxOptions & {
     roots: TreeNode<T>[]
     value?: string
     placeholder?: string
@@ -713,7 +724,6 @@ export class RenderDropTreeEdit<T = any>
     readonly?: boolean
     disabled?: boolean
     status?: FormFieldStatus
-    helperText?: string
     prefixText?: string
     suffixText?: string
     clearable?: boolean
@@ -722,7 +732,7 @@ export class RenderDropTreeEdit<T = any>
     queryTextBuilder?: DropTreeEditQueryTextBuilder<T>
     queryProcessor?: DropTreeEditQueryProcessor<T>
   }) {
-    super()
+    super(options)
     this._roots = options.roots
     this._value = options.value ?? ''
     this.placeholder = options.placeholder ?? '请选择...'
@@ -733,7 +743,6 @@ export class RenderDropTreeEdit<T = any>
     this._readonly = options.readonly ?? false
     this._disabled = options.disabled ?? false
     this._status = options.status ?? 'default'
-    this._helperText = options.helperText ?? ''
     this._prefixText = options.prefixText ?? ''
     this._suffixText = options.suffixText ?? ''
     this._clearable = options.clearable ?? false
@@ -741,7 +750,7 @@ export class RenderDropTreeEdit<T = any>
     this.expandedKeysOnOpen = options.expandedKeysOnOpen
     this.queryTextBuilder = options.queryTextBuilder
     this.queryProcessor = options.queryProcessor
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get searchable(): boolean { return this._searchable }
@@ -751,9 +760,9 @@ export class RenderDropTreeEdit<T = any>
     this._invalidateTextActivation()
     this.onDoubleClick = searchable ? position => this._selectWord(position) : undefined
     this._popup.close()
-    this._editSession.end()
+    this._searchSession.edit.end()
     this._resetQueryPresentation()
-    this._startInputSession()
+    this._searchSession.start()
     this.markNeedsPaint()
   }
 
@@ -767,7 +776,7 @@ export class RenderDropTreeEdit<T = any>
   refreshTree(): void {
     this._popup.pruneExpandedKeys(collectExpandableNodeKeys(this.roots))
     this._popup.refresh()
-    this._syncCommittedInput()
+    this._searchSession.syncCommittedInput(this._showQueryInField)
     this.markNeedsPaint()
   }
 
@@ -777,7 +786,7 @@ export class RenderDropTreeEdit<T = any>
     if (this._value === nextValue) return
     this._value = nextValue
     if (this._popup.visible) this._popup.selectedValue = nextValue
-    this._syncCommittedInput()
+    this._searchSession.syncCommittedInput(this._showQueryInField)
     this.markNeedsPaint()
   }
 
@@ -813,15 +822,15 @@ export class RenderDropTreeEdit<T = any>
     this._disabled = disabled
     if (disabled) {
       runCleanupSteps([
-        () => { this._hovered = false },
-        () => this._endLogicalFocusSession(),
+        () => { this._searchSession.hovered = false },
+        () => this._searchSession.end(),
         () => this._resetQueryPresentation(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -829,14 +838,6 @@ export class RenderDropTreeEdit<T = any>
   set status(status: FormFieldStatus) {
     if (this._status === status) return
     this._status = status
-    this.markNeedsPaint()
-  }
-
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (this._helperText === helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -867,64 +868,25 @@ export class RenderDropTreeEdit<T = any>
     this._readonly = readonly
     if (readonly) {
       runCleanupSteps([
-        () => { this._hovered = false },
-        () => this._endLogicalFocusSession(),
+        () => { this._searchSession.hovered = false },
+        () => this._searchSession.end(),
         () => this._resetQueryPresentation(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
   visitChildren(_visitor: (child: RenderObject) => void): void {}
 
-  get isFocused(): boolean { return this._focused || this._popup.visible }
+  get isFocused(): boolean { return this._searchSession.focused || this._popup.visible }
 
-  focusIn(): void {
-    if (this.disabled || this.readonly || this._disposed) return
-    if (this._focused) return
-    this._focused = true
-    this._startInputSession()
-    this.markNeedsPaint()
-  }
+  focusIn(): void { this._searchSession.focusIn() }
 
-  focusOut(): void {
-    if (!this._focused) return
-    if (!this.searchable) {
-      const movingIntoOwnedPopup = this._popup.visible
-      this._focused = false
-      this.markNeedsPaint()
-      if (!movingIntoOwnedPopup) this._valueEditorEvents.emitBlur()
-      return
-    }
-    this._focused = false
-    this._invalidateTextActivation()
-    runCleanupSteps([
-      () => this._editSession.end(),
-      () => this._resetSelectionGesture(),
-      () => this._popup.close(),
-      () => this._resetQueryPresentation(),
-      () => this.markNeedsPaint(),
-      () => this._valueEditorEvents.emitBlur(),
-    ])
-  }
-
-  private _endLogicalFocusSession(): void {
-    const wasFocused = this.isFocused
-    this._focused = false
-    this._invalidateTextActivation()
-    runCleanupSteps([
-      () => this._editSession.end(),
-      () => this._resetSelectionGesture(),
-      () => this._popup.close(),
-      () => this._resetQueryPresentation(),
-      () => this.markNeedsPaint(),
-      () => { if (wasFocused) this._valueEditorEvents.emitBlur() },
-    ])
-  }
+  focusOut(): void { this._searchSession.focusOut() }
 
   requestFocus(): void {
     if (this.disabled || this.readonly || typeof window === 'undefined') return
@@ -944,19 +906,20 @@ export class RenderDropTreeEdit<T = any>
 
   [GET_POPUP_ANCHOR_RECT](): { x: number; y: number; width: number; height: number } {
     const g = this.globalOffset
-    return { x: g.x, y: g.y, width: this.size.width, height: this._inputStyle().height }
+    return { x: g.x, y: g.y, width: this.size.width, height: this.size.height }
   }
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const inputStyle = deriveTextInputStyle(context.theme)
-    this.size = {
+    this.size = constrainSize(constraints, {
       width: constraints.maxWidth === Infinity ? 220 : constraints.maxWidth,
-      height: measureFormFieldHeight(inputStyle, inputStyle.height, this.helperText),
-    }
-    if (this._focused && this._textInput.hasSession) this._editSession.refresh({ invalidate: false })
+      height: inputStyle.height,
+    })
+    if (context.pass !== 'measure') this._searchSession.edit.refreshLayout(!!this.parent)
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
     const { x, y } = offset
     const { width: w } = this.size
@@ -964,11 +927,11 @@ export class RenderDropTreeEdit<T = any>
     const dropdown = deriveDropdownStyle(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, w, {
-      focused: readonlyVisual ? false : this._popup.visible || this._focused,
+      height: this.size.height,
+      focused: readonlyVisual ? false : this._popup.visible || this._searchSession.focused,
       hovered: readonlyVisual ? false : this._hovered,
       disabled: this.disabled,
       status: this.status,
-      helperText: this.helperText,
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
@@ -992,7 +955,7 @@ export class RenderDropTreeEdit<T = any>
         : resolveTextColor(dropdown.itemText, 'normal')
     const text = showingPlaceholder ? this.placeholder : displayText
     dl.pushClip(shell.valueRect.x, y, shell.valueRect.w, fieldHeight)
-    if (this.searchable && this._focused && this._textInput.hasSession) {
+    if (this.searchable && this._searchSession.focused && this._textInput.hasSession) {
       paintSingleLineEditableText({
         dl,
         controller: this._textInput,
@@ -1029,38 +992,19 @@ export class RenderDropTreeEdit<T = any>
       ? input.textDisabled
       : readonlyVisual
         ? input.placeholderText
-        : resolveTextColor(dropdown.arrowText, this._popup.visible || this._focused ? 'selected' : 'normal')
-    if (readonlyVisual) {
-      paintIconGlyph(context, {
-        name: 'lock',
-        x: arrowX - dropdown.fontSize / 2,
-        y: arrowY - dropdown.fontSize / 2,
-        size: dropdown.fontSize,
-        color: arrowColor,
-      })
-    } else {
-      const ctx = context.ctx
-      ctx.save()
-      ctx.fillStyle = `rgba(${arrowColor.r},${arrowColor.g},${arrowColor.b},${arrowColor.a})`
-      ctx.beginPath()
-      const ar = dropdown.fontSize * 0.3
-      if (this._popup.visible) {
-        ctx.moveTo(arrowX, arrowY - ar)
-        ctx.lineTo(arrowX - ar, arrowY + ar)
-        ctx.lineTo(arrowX + ar, arrowY + ar)
-      } else {
-        ctx.moveTo(arrowX, arrowY + ar)
-        ctx.lineTo(arrowX - ar, arrowY - ar)
-        ctx.lineTo(arrowX + ar, arrowY - ar)
-      }
-      ctx.closePath()
-      ctx.fill()
-      ctx.restore()
-    }
+        : resolveTextColor(dropdown.arrowText, this._popup.visible || this._searchSession.focused ? 'selected' : 'normal')
+    const iconSize = Math.max(12, Math.min(14, dropdown.fontSize))
+    paintIconGlyph(context, {
+      name: readonlyVisual ? 'lock' : this._popup.visible ? 'chevron-up' : 'chevron-down',
+      x: arrowX - iconSize / 2,
+      y: arrowY - iconSize / 2,
+      size: iconSize,
+      color: arrowColor,
+    })
   }
 
   onPointerDown(e: PointerEvent): void {
-    if (this._selectionGesture.hasOwner && !this._selectionGesture.owns(e)) return
+    if (this._searchSession.ignores(e)) return
     if (!isPrimaryPointerButton(e)) return
     if (this.disabled || this.readonly || this._disposed || !this._hitField(e.position)) return
     const layout = this._triggerLayout()
@@ -1076,11 +1020,11 @@ export class RenderDropTreeEdit<T = any>
       }
       return
     }
-    const wasFocused = this._focused
+    const wasFocused = this._searchSession.focused
     FocusManager.instance.setFocus(this)
-    if (!this._focused || this._disposed || this.disabled || this.readonly) return
-    this._startInputSession()
-    this._editSession.focusComposer()
+    if (!this._searchSession.focused || this._disposed || this.disabled || this.readonly) return
+    this._searchSession.start()
+    this._searchSession.edit.focusComposer()
     if (pointInFormFieldRect(layout.trailingRect, e.position)) {
       if (this._popup.visible) this._popup.close()
       else this._openPopup()
@@ -1088,128 +1032,44 @@ export class RenderDropTreeEdit<T = any>
     }
     this._popup.clearNavigation()
     if (!this._popup.visible) this._openPopup()
-    if (!this._focused || this._disposed || this.disabled || this.readonly) return
-    if (wasFocused) this._singleLineInput.setSelectionFromGlobal(e.position.x, { syncComposer: true })
-    this._dragStart = e.position
-    this._dragPosition = e.position
-    if (e.joinGestureArena) this._selectionGesture.begin(e, this)
-    else {
-      this._selectionGesture.captureImmediately(e)
-      this._dragging = true
-    }
-    this._editSession.refresh({ resetBlink: true })
+    if (!this._searchSession.focused || this._disposed || this.disabled || this.readonly) return
+    this._searchSession.begin(e, this, wasFocused)
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (event.defaultPrevented || this.disabled || this.readonly || this._disposed || this._isComposingKey(event)) return false
-    if (this.searchable) {
-      if (event.key === 'Tab') {
-        this._popup.close()
-        this._resetQueryPresentation()
-        return false
-      }
-      const navigationKey = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape'].includes(event.key)
-      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !navigationKey) {
-        this._popup.clearNavigation()
-        return false
-      }
-      if (!this._popup.visible && ['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) {
-        try {
-          this._openPopup()
-          if (event.key !== 'Enter' && this.searchable && this._popup.visible) {
-            PopupManager.instance.withContextFor(this._popup, () => this._popup.onKeyDown(event))
-          }
-        } finally {
-          event.preventDefault()
-        }
-        return true
-      }
-      if (this._popup.visible) return PopupManager.instance.withContextFor(this._popup, () => this._popup.onKeyDown(event))
-      return false
-    }
-    if (event.key === 'Escape' && this._popup.visible) {
-      event.preventDefault()
-      this._popup.close()
-      return true
-    }
-    if (event.key === 'Tab' && this._popup.visible) {
-      this._popup.close()
-      return false
-    }
-    if (this._popup.visible) return false
-    if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
-      event.preventDefault()
-      this._openPopup('', false)
-      return true
-    }
-    if ((event.key === 'Backspace' || event.key === 'Delete') && this._showClearButton()) {
-      event.preventDefault()
-      this._clearValue()
-      return true
-    }
-    return false
-  }
-
-  onPointerMove(e: PointerEvent): void {
-    if (this._selectionGesture.hasOwner && !this._selectionGesture.owns(e)) return
-    const wasHovered = this._hovered
-    this._hovered = !this.disabled && !this.readonly && this._hitField(e.position)
-    if (wasHovered !== this._hovered) this.markNeedsPaint()
-    this._dragPosition = e.position
-    if (this._selectionGesture.isPending && this._dragStart) {
-      const dx = e.position.x - this._dragStart.x
-      const dy = e.position.y - this._dragStart.y
-      if (Math.max(Math.abs(dx), Math.abs(dy)) >= 5) {
-        this._selectionGesture.resolve(Math.abs(dx) >= Math.abs(dy) ? 'accepted' : 'rejected')
-      }
-    }
-    if (this._dragging && this._focused) {
-      this._singleLineInput.setSelectionFromGlobal(e.position.x, { extend: true, syncComposer: true })
-      this._editSession.refresh({ resetBlink: true })
-    }
-  }
-
-  acceptGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
-    if (!this._selectionGesture.accept(pointerId, pointerType)) return
-    this._dragging = true
-    if (this._dragPosition) {
-      this._singleLineInput.setSelectionFromGlobal(this._dragPosition.x, { extend: true, syncComposer: true })
-      this._editSession.refresh({ resetBlink: true })
-    }
-  }
-
-  rejectGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
-    if (!this._selectionGesture.reject(pointerId, pointerType)) return
-    this._dragging = false
-    this._dragStart = undefined
-    this._dragPosition = undefined
-  }
-
-  onPointerUp(e: PointerEvent): void {
-    if (this._selectionGesture.hasOwner && !this._selectionGesture.owns(e)) return
-    this._resetSelectionGesture()
-  }
-
-  onPointerCancel(e: PointerEvent): void {
-    if (this._selectionGesture.hasOwner && !this._selectionGesture.owns(e)) return
-    this._invalidateTextActivation()
-    this._resetSelectionGesture()
-    this._hovered = false
-    this.markNeedsPaint()
-  }
-
-  private _resetSelectionGesture(): void {
-    this._selectionGesture.resolveTerminal('rejected', () => {
-      this._dragging = false
-      this._dragStart = undefined
-      this._dragPosition = undefined
+    if (event.defaultPrevented || this.disabled || this.readonly || this._disposed || this._searchSession.composing(event)) return false
+    return handleTreeFieldKey(event, {
+      searchable: this.searchable,
+      popup: this._popup,
+      open: (query, focus) => this._openPopup(query, focus),
+      reset: () => this._resetQueryPresentation(),
+      canClear: () => this._showClearButton(),
+      clear: () => this._clearValue(),
     })
   }
 
+  onPointerMove(e: PointerEvent): void {
+    this._searchSession.move(e)
+  }
+
+  acceptGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
+    this._searchSession.accept(pointerId, pointerType)
+  }
+
+  rejectGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
+    this._searchSession.reject(pointerId, pointerType)
+  }
+
+  onPointerUp(e: PointerEvent): void {
+    this._searchSession.release(e)
+  }
+
+  onPointerCancel(e: PointerEvent): void {
+    this._searchSession.cancel(e)
+  }
+
   onPointerLeave(_e: PointerEvent): void {
-    if (!this._hovered) return
-    this._hovered = false
-    this.markNeedsPaint()
+    this._searchSession.leave()
   }
 
   override detach(): void {
@@ -1227,17 +1087,14 @@ export class RenderDropTreeEdit<T = any>
     this._showQueryInField = false
     this._invalidateTextActivation()
     runCleanupSteps([
-      () => this._resetSelectionGesture(),
+      () => this._searchSession.resetSelection(),
       () => this._textInput.dispose(),
       () => this._valueEditorEvents.dispose(),
       () => this._popup.disposePopup(),
       () => {
-        if (this._focusRegistered && typeof window !== 'undefined') {
-          FocusManager.instance.unregister(this)
-          this._focusRegistered = false
-        }
-        this._focused = false
-        this._hovered = false
+        this._focusRegistration.release()
+        this._searchSession.focused = false
+        this._searchSession.hovered = false
       },
       () => super.dispose(),
     ])
@@ -1249,7 +1106,7 @@ export class RenderDropTreeEdit<T = any>
       queryText: this._queryText,
       showQueryInField: this._showQueryInField,
       displayText: this._displayText(),
-      focused: this._focused,
+      focused: this._searchSession.focused,
       disabled: this.disabled,
       readonly: this.readonly,
       value: this.value,
@@ -1270,7 +1127,7 @@ export class RenderDropTreeEdit<T = any>
     const ownerInput = this.searchable
     const current = () => session === this._popupSession && cancellation === this._queryCancellation &&
       ownerInput === this.searchable && !this._disposed && this.visible &&
-      !this.disabled && !this.readonly && (!ownerInput || this._focused)
+      !this.disabled && !this.readonly && (!ownerInput || this._searchSession.focused)
     this._popup.open({
       anchor: this as PopupAnchorTarget,
       selectedValue: this.value,
@@ -1334,38 +1191,7 @@ export class RenderDropTreeEdit<T = any>
     this._queryCancellation += 1
     this._queryText = ''
     this._showQueryInField = false
-    this._resetSelectionGesture()
-    if (this._textInput.composing) {
-      // Ending a composition retires its native carrier, isolating delayed IME events.
-      this._editSession.end()
-      this._textInput.setScrollX(0)
-      this._startInputSession()
-      return
-    }
-    if (this._focused && this._textInput.hasSession && !this._disposed) {
-      const text = this._selectedLabel()
-      this._textInput.setComposerValue(text)
-      this._textInput.setSelection(0, text.length, { syncComposer: true })
-      this._textInput.setScrollX(0)
-      this._editSession.refresh()
-    }
-  }
-
-  private _syncCommittedInput(): void {
-    if (this._showQueryInField || !this._focused || !this._textInput.hasSession || this._textInput.composing) return
-    const label = this._selectedLabel()
-    const previousText = this._textInput.composerValue
-    if (previousText === label) return
-    this._textInput.syncSelectionFromComposer()
-    const all = this._textInput.selStart === 0 && this._textInput.selEnd === previousText.length
-    const range = normalizeUtf16ScalarRange(label, {
-      start: Math.min(this._textInput.selStart, label.length),
-      end: all ? label.length : Math.min(this._textInput.selEnd, label.length),
-    })
-    const cursor = all || this._textInput.cursorPos >= range.end ? range.end : range.start
-    this._textInput.setComposerValue(label)
-    this._textInput.setSelection(range.start, range.end, { cursorPos: cursor, syncComposer: true })
-    this._editSession.refresh({ resetBlink: true })
+    this._searchSession.resetPresentation()
   }
 
   private _debugFilteredCount(): number {
@@ -1409,32 +1235,17 @@ export class RenderDropTreeEdit<T = any>
 
   private _triggerLayout() {
     const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, style.height, {
+    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
-      reserveTrailingWidth: deriveDropdownStyle(this.currentTheme).fontSize,
+      reserveTrailingWidth: deriveDropdownStyle(this.themeForLayoutMetrics()).fontSize,
     })
-  }
-
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || this.readonly) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
   }
 
   private _hitField(position: Offset): boolean {
     const g = this.globalOffset
-    const fieldHeight = this._inputStyle().height
+    const fieldHeight = this.size.height
     return position.x >= g.x &&
       position.x <= g.x + this.size.width &&
       position.y >= g.y &&
@@ -1446,46 +1257,16 @@ export class RenderDropTreeEdit<T = any>
   }
 
   private _measureText(text: string): number {
-    const style = deriveDropdownStyle(this.currentTheme)
+    const style = deriveDropdownStyle(this.themeForLayoutMetrics())
     return TextMeasurer.measureWidth(text, style.fontSize, style.fontFamily)
   }
 
-  private _startInputSession(): void {
-    if (!this.searchable || !this._focused || this.disabled || this.readonly || this._disposed || this._textInput.hasSession) return
-    const text = this._displayText()
-    this._editSession.start({
-      initialValue: text,
-      initialSelection: { start: 0, end: text.length, syncComposer: true },
-      refreshOnStart: true,
-      onInput: (value, session) => {
-        if (this._textInput.composing) return
-        this._applyQuery(value)
-        session.refresh({ syncSelectionFromComposer: true, resetBlink: true })
-      },
-      onCompositionStart: () => this._popup.clearNavigation(),
-      onCompositionUpdate: (_text, session) => session.refresh({ resetBlink: true }),
-      onCompositionEnd: (value, session) => {
-        this._applyQuery(value)
-        session.refresh({ syncSelectionFromComposer: true, resetBlink: true })
-      },
-      onKeyDown: (event, session) => {
-        if (event.defaultPrevented || this._isComposingKey(event)) return
-        if (this.onKeyDown(event)) return
-        session.defer(() => {}, { syncSelectionFromComposer: true, resetBlink: true })
-      },
-    })
-  }
-
   shouldIgnoreKeyDown(event: KeyboardEvent): boolean {
-    return this.searchable && this._isComposingKey(event)
-  }
-
-  private _isComposingKey(event: KeyboardEvent): boolean {
-    return event.isComposing || event.keyCode === 229 || event.key === 'Process' || this._textInput.composing
+    return this.searchable && this._searchSession.composing(event)
   }
 
   private _applyQuery(value: string): void {
-    if (!this.searchable || !this._focused || this.disabled || this.readonly || this._disposed) return
+    if (!this.searchable || !this._searchSession.focused || this.disabled || this.readonly || this._disposed) return
     this._queryText = value
     this._showQueryInField = true
     if (this._popup.visible) this._popup.setQuery(value)
@@ -1497,9 +1278,9 @@ export class RenderDropTreeEdit<T = any>
     if (!this.searchable || this.disabled || this.readonly || this._disposed || !this._hitField(position)) return
     if (!pointInFormFieldRect(this._triggerLayout().valueRect, position)) return
     this.requestFocus()
-    this._resetSelectionGesture()
+    this._searchSession.resetSelection()
     this._singleLineInput.selectWordFromGlobal(position.x, { text: this._displayText(), syncComposer: true })
-    this._editSession.refresh({ resetBlink: true })
+    this._searchSession.edit.refresh({ resetBlink: true })
   }
 
   private _invalidateTextActivation(): void {
@@ -1518,7 +1299,7 @@ export class RenderDropTreeEdit<T = any>
   }
 
   private _inputStyle(): ReturnType<typeof deriveTextInputStyle> {
-    return deriveTextInputStyle(this.currentTheme)
+    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 }
 

@@ -1,3 +1,4 @@
+import { invokeWithSignal } from './abortable'
 import {
   runCleanupSteps,
   type Disposable,
@@ -803,36 +804,5 @@ function invokeWithAbort<T>(
   operation: () => T | Promise<T>,
   signal: AbortSignal,
 ): Promise<T> {
-  if (signal.aborted) return Promise.reject(VALIDATION_ABORTED)
-  try {
-    return awaitWithAbort(operation(), signal)
-  } catch (error) {
-    return Promise.reject(error)
-  }
-}
-
-function awaitWithAbort<T>(value: T | Promise<T>, signal: AbortSignal): Promise<T> {
-  const source = Promise.resolve(value)
-  return new Promise<T>((resolve, reject) => {
-    let settled = false
-    const finish = (complete: () => void): void => {
-      if (settled) return
-      settled = true
-      signal.removeEventListener('abort', abort)
-      complete()
-    }
-    const abort = (): void => {
-      finish(() => reject(VALIDATION_ABORTED))
-    }
-    source.then(
-      result => {
-        finish(() => resolve(result))
-      },
-      error => {
-        finish(() => reject(error))
-      },
-    )
-    if (signal.aborted) abort()
-    else signal.addEventListener('abort', abort, { once: true })
-  })
+  return invokeWithSignal(operation, signal, VALIDATION_ABORTED)
 }

@@ -1,4 +1,10 @@
+import type { RenderWindow } from '../widgets/window'
+
+import { createAppContextKey } from '../core/app_context'
+import type { RenderObject } from '../core/render_object'
 export interface FilePickerOptions {
+  /** Bind the dialog to this window instead of the active one. */
+  owner?: RenderWindow
   accept?: string
   multiple?: boolean
   capture?: string
@@ -6,7 +12,8 @@ export interface FilePickerOptions {
 }
 
 export interface FilePickerBridge {
-  pickFiles(options?: FilePickerOptions): Promise<File[]>
+  /** Close a selected file after its last read, including on failure. Browser File needs no close. */
+  pickFiles(options?: FilePickerOptions): Promise<Array<File & { close?(): void }>>
 }
 
 export class BrowserFilePickerBridge implements FilePickerBridge {
@@ -14,6 +21,7 @@ export class BrowserFilePickerBridge implements FilePickerBridge {
 
   pickFiles(options: FilePickerOptions = {}): Promise<File[]> {
     if(options.signal?.aborted)return Promise.reject(options.signal.reason)
+    if (options.owner?.disposed) return Promise.reject(new Error('File picker owner is closed'))
     const documentRef = this.documentRef === undefined
       ? typeof document === 'undefined' ? null : document
       : this.documentRef
@@ -61,3 +69,8 @@ export class BrowserFilePickerBridge implements FilePickerBridge {
 }
 
 export const browserFilePicker = new BrowserFilePickerBridge()
+export const filePickerContextKey = createAppContextKey<FilePickerBridge>('ds-ui.file-picker')
+
+export function resolveFilePicker(source?: RenderObject): FilePickerBridge {
+  return source?.getAppContext(filePickerContextKey) ?? browserFilePicker
+}

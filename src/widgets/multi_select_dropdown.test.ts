@@ -239,6 +239,25 @@ describe('RenderMultiSelectDropdown', () => {
     dropdown.dispose()
   })
 
+  it.each([false, true])('returns Tab navigation to the owner without changing selection (searchable: %s)', searchable => {
+    setPopupTestContext()
+    const fields = ['before', 'current', 'after'].map(value => new RenderMultiSelectDropdown({
+      options: [{ value, label: value }], values: [value], searchable,
+    }))
+    for (const field of fields) field.layout(constraints)
+    const current = fields[1]!
+    for (const shiftKey of [false, true]) {
+      FocusManager.instance.setFocus(current)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+      expect(PopupManager.instance.current).toBeInstanceOf(MultiSelectDropdownPopup)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, cancelable: true }))
+      expect(PopupManager.instance.current).toBeNull()
+      expect(FocusManager.instance.current).toBe(fields[shiftKey ? 0 : 2])
+      expect(current.values).toEqual(['current'])
+    }
+    for (const field of fields) field.dispose()
+  })
+
   it('opens on the first click after the control is already focused', () => {
     setPopupTestContext()
     const dropdown = new RenderMultiSelectDropdown({
@@ -1374,7 +1393,7 @@ describe('RenderMultiSelectDropdown', () => {
     const painted = createStyleRecordingPaintContext()
     const checkboxStyle = deriveCheckboxStyle(ImGuiDarkTheme)
     const dropdownStyle = deriveDropdownStyle(ImGuiDarkTheme)
-    const treeStyle = deriveTreeStyle(ImGuiDarkTheme)
+    const popupStyle = derivePopupStyle(ImGuiDarkTheme)
 
     popup.open({
       options: [
@@ -1391,12 +1410,12 @@ describe('RenderMultiSelectDropdown', () => {
 
     popup.paint(painted.context)
 
-    expect(painted.fillStyles).toContain(colorToCSS(treeStyle.panelBg))
+    expect(painted.fillStyles).toContain(colorToCSS(popupStyle.bgColor))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(checkboxStyle.checkedBoxBg, 'normal')))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(checkboxStyle.boxBg, 'normal')))
     expect(painted.strokeStyles).toContain(colorToCSS(resolveBgColor(checkboxStyle.boxBorder, 'normal')))
     expect(painted.strokeStyles).toContain(colorToCSS(resolveTextColor(checkboxStyle.checkMark, 'normal')))
-    expect(painted.strokeStyles).toContain(colorToCSS(dropdownStyle.separator))
+    expect(painted.strokeStyles).toContain(colorToCSS(popupStyle.borderColor))
 
     popup.dispose()
   })

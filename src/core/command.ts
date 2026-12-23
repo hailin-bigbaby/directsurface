@@ -1,3 +1,4 @@
+import { reportFrameworkInternalError } from './internal_error_reporter'
 import {
   APP_CONTEXT_PROVIDER,
   AppContextRegistry,
@@ -196,6 +197,32 @@ export class CommandScope implements Disposable {
   }
 }
 
+// Track only keys consulted while deciding whether to execute a command.
+// A change to an unrelated entry (e.g. a notification counter) is harmless.
+class CommandSnapshot extends AppContextRegistry {
+  reads?: Set<AppContextLookupKey>
+
+  override get<T>(key: AppContextLookupKey<T>): T | undefined {
+    this.reads?.add(key)
+    return super.get(key as never) as T | undefined
+  }
+
+  override getOwn<T>(key: AppContextLookupKey<T>): T | undefined {
+    this.reads?.add(key)
+    return super.getOwn(key as never) as T | undefined
+  }
+
+  override has(key: AppContextLookupKey): boolean {
+    this.reads?.add(key)
+    return super.has(key)
+  }
+
+  override hasOwn(key: AppContextLookupKey): boolean {
+    this.reads?.add(key)
+    return super.hasOwn(key)
+  }
+}
+
 export class CommandManager implements Disposable {
   readonly rootScope: CommandScope
 
@@ -297,9 +324,24 @@ export class CommandManager implements Disposable {
     return sourceScope.commands().map(command => this.inspect(command.id, options))
   }
 
-  async execute<TResult = unknown>(
+  /** Event dispatch cannot await the result. The API entry below still rejects. */
+  executeFromUI(commandId: string, options: CommandExecuteOptions): void {
+    void this._execute(commandId, options, true).catch(error => {
+      reportFrameworkInternalError('command.' + commandId, error)
+    })
+  }
+
+  execute<TResult = unknown>(
     commandId: string,
     options: CommandExecuteOptions = {},
+  ): Promise<TResult | undefined> {
+    return this._execute<TResult>(commandId, options, false)
+  }
+
+  private async _execute<TResult>(
+    commandId: string,
+    options: CommandExecuteOptions,
+    fromUI: boolean,
   ): Promise<TResult | undefined> {
     this._assertActive()
     const scope = this.resolveScope(options.source)
@@ -313,11 +355,16 @@ export class CommandManager implements Disposable {
     })
     const executionId = Symbol(commandId)
     const guarded = options.signal !== undefined || options.canContinue !== undefined
-    const sourceIsCurrent = guarded ? this._captureSourceValidity(options.source) : () => true
+    const source = options.source
+    const snapshot = context.appContext
+    const tracked = !guarded && snapshot instanceof CommandSnapshot ? snapshot : undefined
+    const sourceIsCurrent = source && (guarded || source.owner)
+      ? this._captureSourceValidity(source, tracked)
+      : () => true
     let acquired = false
     const isCurrent = () => !this._disposed && !scope.disposed && scope.get(commandId) === command
       && (!acquired || this._executing.get(command) === executionId)
-      && (!guarded || (!options.signal?.aborted && sourceIsCurrent() && (options.canContinue?.() ?? true)))
+      && !options.signal?.aborted && sourceIsCurrent() && (options.canContinue?.() ?? true)
     let failed = false
     try {
       if (!isCurrent()) return undefined
@@ -329,26 +376,18 @@ export class CommandManager implements Disposable {
       if (!isCurrent()) return undefined
       const shouldContinue = await this._runBeforeExecute(command, context, isCurrent)
       if (!shouldContinue || !isCurrent()) return undefined
-      if (guarded) {
-        const currentContext = this.createExecutionContext({
-          source: options.source,
-          trigger: options.trigger ?? 'api',
-          event: options.event,
-          signal: options.signal,
-        })
-        try {
-          const currentState = this._evaluateCommand(command, currentContext, executionId)
-          if (!currentState.visible || !currentState.enabled || !isCurrent()) return undefined
-        } finally {
-          currentContext.appContext.dispose()
-        }
-      }
+      // Recheck and execute against the same target. Never authorize a new
+      // context and then pass the old one to the executor.
+      const currentState = this._evaluateCommand(command, context, executionId)
+      if (!currentState.visible || !currentState.enabled || !isCurrent()) return undefined
+      if (snapshot instanceof CommandSnapshot) snapshot.reads = undefined
       const result = await command.execute(context) as TResult
       await this._runAfterExecute(command, context, result)
       return result
     } catch (error) {
       failed = true
-      await this._runExecuteError(command, context, error)
+      const reported = await this._runExecuteError(command, context, error)
+      if (fromUI && reported) return undefined
       throw error
     } finally {
       if (this._executing.get(command) === executionId) this._executing.delete(command)
@@ -387,7 +426,7 @@ export class CommandManager implements Disposable {
   }
 
   createAppContextSnapshot(source?: RenderObject): AppContextRegistry {
-    const snapshot = new AppContextRegistry()
+    const snapshot = new CommandSnapshot()
     const seen = new Set<AppContextLookupKey>()
     let current = source
     while (current) {
@@ -485,10 +524,14 @@ export class CommandManager implements Disposable {
     command: AppCommand,
     context: CommandExecutionContext,
     error: unknown,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let reported = false
     for (const interceptor of [...this._interceptors]) {
-      await interceptor.onError?.(command, context, error)
+      if (!interceptor.onError) continue
+      await interceptor.onError(command, context, error)
+      reported = true
     }
+    return reported
   }
 
   private _copyContextOwnValues(
@@ -503,24 +546,46 @@ export class CommandManager implements Disposable {
     }
   }
 
-  private _captureSourceValidity(source?: RenderObject): () => boolean {
-    if (!source) return () => true
+  private _captureSourceValidity(source: RenderObject, snapshot?: CommandSnapshot): () => boolean {
     const owner = source.owner
-    const ancestry: Array<{ node: RenderObject; parent: RenderObject | undefined }> = []
-    const contexts = new Map<AppContextRegistry, number>()
-    const rememberContext = (registry: AppContextRegistry): void => {
-      for (let current: AppContextRegistry | undefined = registry; current; current = current.parent) {
-        contexts.set(current, current.revision)
-      }
+    const root = owner?.appContext
+    const ancestry: Array<{ node: RenderObject; parent?: RenderObject; registry?: AppContextRegistry }> = []
+    const revisions = new Map<AppContextRegistry, number>()
+    const remember = (registry?: AppContextRegistry) => {
+      for (let current = registry; current; current = current.parent) revisions.set(current, current.revision)
     }
     for (let node: RenderObject | undefined = source; node; node = node.parent) {
-      ancestry.push({ node, parent: node.parent })
-      if (isAppContextProvider(node)) rememberContext(node[APP_CONTEXT_PROVIDER]())
+      const registry = isAppContextProvider(node) ? node[APP_CONTEXT_PROVIDER]() : undefined
+      ancestry.push({ node, parent: node.parent, registry })
+      if (registry && snapshot) revisions.set(registry, registry.revision)
+      else remember(registry)
     }
-    if (owner?.appContext) rememberContext(owner.appContext)
-    return () => owner !== undefined && source.owner === owner
-      && ancestry.every(({ node, parent }) => node.parent === parent && node.visible)
-      && [...contexts].every(([registry, revision]) => !registry.disposed && registry.revision === revision)
+    remember(root)
+    if (snapshot) snapshot.reads = new Set([commandManagerContextKey])
+
+    return () => {
+      if (!owner || source.owner !== owner || owner.appContext !== root) return false
+      for (const { node, parent, registry } of ancestry) {
+        if (node.parent !== parent || !node.visible) return false
+        if (registry && (!isAppContextProvider(node) || node[APP_CONTEXT_PROVIDER]() !== registry)) return false
+      }
+      let changed = false
+      for (const [registry, revision] of revisions) {
+        if (registry.disposed) return false
+        if (registry.revision !== revision) changed = true
+      }
+      if (!changed) return true
+      // Explicit guards require the whole context to stay stable. Otherwise
+      // compare only dependencies of the command, in render lookup order.
+      if (!snapshot?.reads) return false
+      const contexts = [...revisions.keys()]
+      for (const key of snapshot.reads) {
+        const current = contexts.find(registry => registry.hasOwn(key))
+        if (snapshot.hasOwn(key) !== !!current ||
+          !Object.is(snapshot.getOwn(key as never), current?.getOwn(key as never))) return false
+      }
+      return true
+    }
   }
 
   private _assertActive(): void {

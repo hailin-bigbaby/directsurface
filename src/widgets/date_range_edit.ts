@@ -6,7 +6,7 @@ import {
   type PopupAnchorTarget,
 } from '../core/popup_anchor'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import {
   PopupManager,
   clampXToPopupViewport,
@@ -16,12 +16,11 @@ import {
 import { PopupRenderNode } from '../core/popup_render_surface'
 import { PopupSurfaceShell } from '../core/popup_shell'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
-import { RenderObject } from '../core/render_object'
+import { constrainSize, RenderObject } from '../core/render_object'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
-import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
+import { TriggerFieldInteraction } from './trigger_field_interaction'
 import {
-  isPrimaryPointerButton,
   type PointerEvent as PopupPointerEvent,
   type WheelPointerEvent,
 } from '../gestures/hit_test'
@@ -29,7 +28,6 @@ import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { drawPopupPanel } from '../rendering/popup_painter'
-import { paintSingleLineText } from '../rendering/text_painter'
 import {
   deriveDatePickerStyle,
   derivePopupStyle,
@@ -51,13 +49,11 @@ import {
 } from './calendar_date'
 import {
   layoutFormFieldInlineContent,
-  measureFormFieldHeight,
+  formFieldPaintContext,
   pointInFormFieldRect,
-  resolveFormFieldPlaceholderColor,
-  resolveFormFieldTextColor,
   type FormFieldStatus,
 } from './form_field_shell'
-import { paintTriggerFieldShell } from './trigger_field_shell'
+import { paintTriggerValue } from './trigger_field_shell'
 import { DateCalendarPanel } from './date_calendar_panel'
 import {
   ValueEditorEventEmitter,
@@ -79,7 +75,6 @@ export interface DateRangeEditOptions extends RenderBoxOptions {
   disabled?: boolean
   readonly?: boolean
   status?: FormFieldStatus
-  helperText?: string
   prefixText?: string
   suffixText?: string
   clearable?: boolean
@@ -646,20 +641,28 @@ export class RenderDateRangeEdit extends RenderBox implements
   private _disabled: boolean
   private _readonly: boolean
   private _status: FormFieldStatus
-  private _helperText: string
   private _prefixText: string
   private _suffixText: string
   private _clearable: boolean
   private _focused = false
-  private _hovered = false
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && !this.readonly)
   private readonly _valueEditorEvents = new ValueEditorEventEmitter<
     DateRangeValue,
     DateRangeEditValueChangeReason,
     DateRangeEditValueChangeDetail
   >()
-  private readonly _pendingGesture = new PendingPointerGesture()
-  private _pressedPointerAction: 'clear' | null = null
+  private readonly _trigger = new TriggerFieldInteraction({
+    enabled: () => !this.disabled && !this.readonly,
+    hit: point => this._hitField(point),
+    hitClear: point => this._pointerActionAt(point) === 'clear',
+    focus: () => FocusManager.instance.setFocus(this),
+    toggle: () => this._togglePopup(),
+    visible: () => this._popup.visible,
+    close: () => this._popup.close(),
+    clear: () => this._clearValue(),
+    invalidate: () => this.markNeedsPaint(),
+  })
+  private get _pressedPointerAction() { return this._trigger.action }
   private readonly _popup = new DateRangePickerPopup()
 
   placeholder: string
@@ -675,11 +678,10 @@ export class RenderDateRangeEdit extends RenderBox implements
     this._disabled = options.disabled ?? false
     this._readonly = options.readonly ?? false
     this._status = options.status ?? 'default'
-    this._helperText = options.helperText ?? ''
     this._prefixText = options.prefixText ?? ''
     this._suffixText = options.suffixText ?? ''
     this._clearable = options.clearable ?? false
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get value(): DateRangeValue {
@@ -726,16 +728,16 @@ export class RenderDateRangeEdit extends RenderBox implements
     if (disabled) {
       runCleanupSteps([
         () => {
-          this._hovered = false
-          this._cancelPointerAction()
+          this._trigger.hover.hovered = false
+          this._trigger.cancel()
         },
         () => this._endLogicalFocusSession(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -746,16 +748,16 @@ export class RenderDateRangeEdit extends RenderBox implements
     if (readonly) {
       runCleanupSteps([
         () => {
-          this._hovered = false
-          this._cancelPointerAction()
+          this._trigger.hover.hovered = false
+          this._trigger.cancel()
         },
         () => this._endLogicalFocusSession(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -763,14 +765,6 @@ export class RenderDateRangeEdit extends RenderBox implements
   set status(status: FormFieldStatus) {
     if (status === this._status) return
     this._status = status
-    this.markNeedsPaint()
-  }
-
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (helperText === this._helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -793,7 +787,7 @@ export class RenderDateRangeEdit extends RenderBox implements
     if (clearable === this._clearable) return
     this._clearable = clearable
     if (!clearable && this._pressedPointerAction === 'clear') {
-      this._cancelPointerAction()
+      this._trigger.cancel()
     }
     this.markNeedsPaint()
   }
@@ -851,18 +845,7 @@ export class RenderDateRangeEdit extends RenderBox implements
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (this.disabled || this.readonly) return false
-    if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
-      event.preventDefault()
-      this._togglePopup()
-      return true
-    }
-    if (event.key === 'Escape' && this._popup.visible) {
-      event.preventDefault()
-      this._popup.close()
-      return true
-    }
-    return false
+    return this._trigger.keyDown(event)
   }
 
   [GET_POPUP_ANCHOR_RECT](): { x: number; y: number; width: number; height: number } {
@@ -871,16 +854,16 @@ export class RenderDateRangeEdit extends RenderBox implements
       x: offset.x,
       y: offset.y,
       width: this.size.width,
-      height: this._inputStyle().height,
+      height: this.size.height,
     }
   }
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const style = deriveTextInputStyle(context.theme)
-    this.size = {
+    this.size = constrainSize(constraints, {
       width: constraints.maxWidth === Infinity ? 260 : constraints.maxWidth,
-      height: measureFormFieldHeight(style, style.height, this.helperText),
-    }
+      height: style.height,
+    })
   }
 
   override getMinLayoutWidthHint(): number | undefined {
@@ -888,116 +871,51 @@ export class RenderDateRangeEdit extends RenderBox implements
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
-    const dl = new DrawList(context)
-    const style = deriveTextInputStyle(context.theme)
-    const readonlyVisual = this.readonly && !this.disabled
-    const shell = paintTriggerFieldShell(context, offset, this.size.width, {
-      focused: readonlyVisual ? false : this.isFocused,
-      hovered: readonlyVisual ? false : this._hovered,
-      disabled: this.disabled,
-      status: this.status,
-      helperText: this.helperText,
-      leadingIcon: 'calendar',
-      prefixText: this.prefixText,
-      suffixText: this.suffixText,
-      showClearButton: this._showClearButton(),
-      reserveTrailingWidth: style.fontSize,
-      trailingIcon: this._popup.visible ? 'chevron-up' : 'chevron-down',
-      trailingIconColor: this.disabled || readonlyVisual ? style.textDisabled : style.text,
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
+    paintTriggerValue(context, offset, {
+      width: this.size.width, height: this.size.height,
+      icon: 'calendar',
+      text: this._displayText(), placeholder: this.placeholder,
+      isFocused: this.isFocused, hovered: this._trigger.hover.hovered,
+      disabled: this.disabled, readonly: this.readonly, status: this.status,
+      prefixText: this.prefixText, suffixText: this.suffixText,
+      showClearButton: this._showClearButton(), expanded: this._popup.visible,
     })
-    const text = this._displayText()
-    if (shell.valueRect.w > 0) {
-      paintSingleLineText(dl, {
-        text: text || this.placeholder,
-        x: shell.valueRect.x,
-        y: offset.y + shell.fieldHeight / 2,
-        maxWidth: shell.valueRect.w,
-        color: text
-          ? resolveFormFieldTextColor(style, this.disabled)
-          : resolveFormFieldPlaceholderColor(style, this.disabled),
-        fontSize: style.fontSize,
-        fontFamily: style.fontFamily,
-      })
-    }
   }
 
   onPointerDown(event: PointerEvent): void {
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    if (!isPrimaryPointerButton(event)) return
-    if (this.disabled || this.readonly || !this._hitField(event.position)) return
-    if (this._pointerActionAt(event.position) === 'clear') {
-      event.preventActivation?.()
-      this._beginPointerAction(event, 'clear')
-      return
-    }
-    FocusManager.instance.setFocus(this)
-    this._togglePopup()
+    this._trigger.down(event, this)
   }
 
   onPointerMove(event: PointerEvent): void {
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    const hovered = !this.disabled && !this.readonly && this._hitField(event.position)
-    if (hovered === this._hovered) return
-    this._hovered = hovered
-    this.markNeedsPaint()
+    this._trigger.hover.move(event)
   }
 
   onPointerUp(event: PointerEvent): void {
-    if (!isPrimaryPointerButton(event)) return
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    const action = this._pressedPointerAction
-    if (!action) return
-    const shouldActivate =
-      !this.disabled &&
-      !this.readonly &&
-      this._pointerActionAt(event.position) === action
-    this._pendingGesture.resolveTerminal(
-      shouldActivate ? 'accepted' : 'rejected',
-      () => { this._pressedPointerAction = null },
-      () => this.markNeedsPaint(),
-      () => { if (shouldActivate) this._clearValue() },
-    )
+    this._trigger.up(event)
   }
 
   onPointerCancel(event: PointerEvent): void {
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    const wasHovered = this._hovered
-    this._hovered = false
-    this._cancelPointerAction()
-    if (wasHovered) this.markNeedsPaint()
+    this._trigger.hover.leave(event)
   }
 
   onPointerLeave(event: PointerEvent): void {
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    const wasHovered = this._hovered
-    this._hovered = false
-    this._cancelPointerAction()
-    if (wasHovered) this.markNeedsPaint()
+    this._trigger.hover.leave(event)
   }
 
   acceptGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
-    this._pendingGesture.accept(pointerId, pointerType)
+    this._trigger.accept(pointerId, pointerType)
   }
 
   rejectGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
-    if (!this._pendingGesture.reject(pointerId, pointerType)) return
-    const hadPressedAction = this._pressedPointerAction !== null
-    this._pressedPointerAction = null
-    if (hadPressedAction) this.markNeedsPaint()
+    this._trigger.reject(pointerId, pointerType)
   }
 
   visitChildren(_visitor: (child: RenderObject) => void): void {}
 
   dispose(): void {
-    this._pendingGesture.resolveTerminal(
-      'rejected',
-      () => { this._pressedPointerAction = null },
-      () => {
-        if (this._focusRegistered && typeof window !== 'undefined') {
-          FocusManager.instance.unregister(this)
-          this._focusRegistered = false
-        }
-      },
+    this._trigger.dispose(
+      () => this._focusRegistration.release(),
       () => this._popup.dispose(),
       () => this._valueEditorEvents.dispose(),
       () => super.dispose(),
@@ -1041,22 +959,6 @@ export class RenderDateRangeEdit extends RenderBox implements
     return pointInFormFieldRect(this._fieldLayout().clearRect, position)
       ? 'clear'
       : null
-  }
-
-  private _beginPointerAction(event: PointerEvent, action: 'clear'): void {
-    this._cancelPointerAction()
-    this._pressedPointerAction = action
-    this._pendingGesture.begin(event, this, { captureOnAccept: false })
-    this.markNeedsPaint()
-  }
-
-  private _cancelPointerAction(): void {
-    const hadPressedAction = this._pressedPointerAction !== null
-    this._pendingGesture.resolveTerminal(
-      'rejected',
-      () => { this._pressedPointerAction = null },
-      () => { if (hadPressedAction) this.markNeedsPaint() },
-    )
   }
 
   private _setValue(
@@ -1106,7 +1008,7 @@ export class RenderDateRangeEdit extends RenderBox implements
       style,
       this.globalOffset,
       this.size.width,
-      style.height,
+      this.size.height,
       {
         leadingIcon: 'calendar',
         prefixText: this.prefixText,
@@ -1125,7 +1027,7 @@ export class RenderDateRangeEdit extends RenderBox implements
   }
 
   private _inputStyle(): TextInputStyleTokens {
-    return deriveTextInputStyle(this.currentTheme)
+    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
   private _hitField(position: Offset): boolean {
@@ -1133,23 +1035,9 @@ export class RenderDateRangeEdit extends RenderBox implements
     return position.x >= offset.x &&
       position.x <= offset.x + this.size.width &&
       position.y >= offset.y &&
-      position.y <= offset.y + this._inputStyle().height
+      position.y <= offset.y + this.size.height
   }
 
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || this.readonly) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
-  }
 }
 
 export function normalizeDateRangeValue(

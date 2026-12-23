@@ -223,12 +223,12 @@ test('native pointer and keyboard routing controls focus rings while retaining i
     document.body.append(canvas)
     const host = new RuntimeHost({ canvas, dpr: 2, getViewportSize: () => ({ width: 400, height: 360 }) })
     const originalRing = DrawList.prototype.strokeRectDashed
-    const originalBorder = DrawList.prototype.strokeRect
+    const originalBorder = DrawList.prototype.fillAndStrokeRect
     let rings = 0
     let editingBorders = 0
     DrawList.prototype.strokeRectDashed = function(...args) { rings++; originalRing.apply(this, args) }
-    DrawList.prototype.strokeRect = function(...args) {
-      if (args[5] === 1.5) editingBorders++
+    DrawList.prototype.fillAndStrokeRect = function(...args) {
+      if (args[6] === 1.5) editingBorders++
       originalBorder.apply(this, args)
     }
     try {
@@ -289,7 +289,7 @@ test('native pointer and keyboard routing controls focus rings while retaining i
         pointerNavigation, keyboardNavigation, pointerInput, composition, pointerArea }
     } finally {
       DrawList.prototype.strokeRectDashed = originalRing
-      DrawList.prototype.strokeRect = originalBorder
+      DrawList.prototype.fillAndStrokeRect = originalBorder
       host.dispose()
       canvas.remove()
     }
@@ -877,7 +877,11 @@ test('text and circles match device-aligned native Canvas across DPR and transfo
             if (primitive === 'text') {
               dl.fillText('Ag', x, y, color, 16, 'Arial', 'left', 'middle')
               expected.font = '16px Arial'; expected.textAlign = 'left'; expected.textBaseline = 'middle'
-              expected.fillText('Ag', px, py)
+              // Middle-aligned labels center the probe's ink before device snapping.
+              const metrics = expected.measureText('Ag中')
+              const shift = (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2
+              const center = y + Math.max(-2.4, Math.min(2.4, shift))
+              expected.fillText('Ag', px, (Math.round(d * center + f) - f) / d)
             } else {
               if (primitive === 'fill-circle') dl.fillCircle(x, y, radius, color)
               else dl.strokeCircle(x, y, radius, color, 1)

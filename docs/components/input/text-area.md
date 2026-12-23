@@ -1,5 +1,7 @@
 # TextArea 多行文本
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderTextArea` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；文本内容 padding 是输入框内部视觉属性。详见[组件通用布局属性](../common-layout-properties.md)。
 
 
@@ -71,7 +73,6 @@ const noteTextArea = new RenderTextArea({
 | `onCommit` | `(value: string) => void` | `undefined` | 失焦时触发，用于保存批注、备注等完整编辑结果。只读状态失焦不会触发。 |
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可输入、不可滚动内部内容。 |
 | `status` | `FormFieldStatus` | `'default'` | 状态边框颜色。可选 `'default'`、`'success'`、`'warning'`、`'error'`。 |
-| `helperText` | `string` | `''` | 下方帮助或错误文案。会增加组件高度。 |
 | `clearable` | `boolean` | `false` | 有值、非禁用、非只读时显示清除按钮。 |
 | `maxLength` | `number` | `undefined` | 最大字符数。非有限数字表示不限制；传入小数向下取整；小于 0 按 0 处理。 |
 | `showCount` | `boolean` | `false` | 在底部右侧显示长度；有上限时显示 `当前长度 / 上限`。 |
@@ -81,7 +82,6 @@ const reviewTextArea = new RenderTextArea({
   value: '',
   placeholder: '输入审核意见',
   status: 'default',
-  helperText: '支持多行输入',
   clearable: true,
   maxLength: 500,
   showCount: true,
@@ -105,7 +105,6 @@ const reviewTextArea = new RenderTextArea({
 | `onCommit` | `(value: string) => void \| undefined` | 是 | 失焦提交回调。 |
 | `disabled` | `boolean` | 是 | 禁用状态。设为 `true` 会清理 hover 并失焦。 |
 | `status` | `FormFieldStatus` | 是 | 状态色。赋值会重绘。 |
-| `helperText` | `string` | 是 | 帮助文案。赋值会重新 layout。 |
 | `clearable` | `boolean` | 是 | 是否显示清除按钮。赋值会重新 layout 并重绘。 |
 | `maxLength` | `number \| null` | 是 | 最大长度。设为 `null` 表示不限制；修改时会重新截断当前文本。 |
 | `showCount` | `boolean` | 是 | 动态开启或关闭计数，自动请求布局和重绘。 |
@@ -247,7 +246,7 @@ TextArea 内部区分：
 布局行为：
 
 - 父级给无限高度时，默认主体高度约为 6 行文本高度加上下 padding。
-- 父级给有限高度时，TextArea 使用父级高度，为 `helperText` 或 `showCount` 预留同一行底部空间，主体保留最小控件高度。
+- 开启 `showCount` 后，计数行占用控件底部空间。
 - 宽度变化会失效折行缓存并重新折行。
 - 始终预留垂直滚动条宽度，避免“出现滚动条后宽度变窄，又导致重新折行”的循环。
 - 内容超出视口时显示内部垂直滚动条。
@@ -307,7 +306,6 @@ const invalidTextArea = new RenderTextArea({
   value: '',
   placeholder: '输入说明',
   status: 'error',
-  helperText: '说明不能为空',
 })
 ```
 

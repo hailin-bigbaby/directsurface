@@ -1,5 +1,7 @@
 # DatePicker 日期时间
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderDatePicker` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；日期 popup 的 viewport 定位不属于普通 `RenderBox` 盒模型。详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderDatePicker` 用于录入日期或日期时间。它不是自由文本输入框，而是“触发框 + 日历弹窗 + 分段数字输入”的日期组件。
@@ -119,7 +121,6 @@ const visitDateTimePicker = new RenderDatePicker({
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可打开弹窗、不可清除。 |
 | `readonly` | `boolean` | `false` | 只读。不可聚焦、不可打开弹窗、不可分段编辑、不可清除。 |
 | `status` | `FormFieldStatus` | `'default'` | 状态边框颜色。可选 `'default'`、`'success'`、`'warning'`、`'error'`。 |
-| `helperText` | `string` | `''` | 下方帮助或错误文案。会增加组件高度。 |
 | `prefixText` | `string` | `''` | 输入框值区域前缀。 |
 | `suffixText` | `string` | `''` | 输入框值区域后缀。 |
 | `clearable` | `boolean` | `false` | 有值、非禁用、非只读时显示清除按钮。 |
@@ -129,7 +130,6 @@ const dischargeDatePicker = new RenderDatePicker({
   value: '',
   placeholder: '选择结束日期',
   status: 'default',
-  helperText: '',
   prefixText: '结束',
   suffixText: '',
   clearable: true,
@@ -149,7 +149,6 @@ const dischargeDatePicker = new RenderDatePicker({
 | `disabled` | `boolean` | 是 | 禁用状态。设为 `true` 会失焦并关闭弹窗。 |
 | `readonly` | `boolean` | 是 | 只读状态。设为 `true` 会失焦、关闭弹窗并清空激活分段。 |
 | `status` | `FormFieldStatus` | 是 | 状态色。赋值会重绘。 |
-| `helperText` | `string` | 是 | 帮助文案。赋值会重新 layout。 |
 | `prefixText` | `string` | 是 | 前缀文本。赋值会重绘。 |
 | `suffixText` | `string` | 是 | 后缀文本。赋值会重绘。 |
 | `clearable` | `boolean` | 是 | 是否显示清除按钮。赋值会重绘。 |
@@ -399,7 +398,6 @@ standaloneDatePopup.open({
 - 日期模式默认宽度建议为 `140`。
 - 日期时间模式默认宽度建议为 `220`。
 - 实际宽度由父布局约束决定。
-- 高度由文本输入主题高度和 `helperText` 决定。
 - popup 锚点始终是输入框主体区域，不包含 helper text。
 
 `DatePickerPopup`：

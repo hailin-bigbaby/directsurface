@@ -1,3 +1,6 @@
+import { dockPreviewRect, paintDockGuideIcon, type DockGuideZone } from './dock_guide'
+import { pointInRect } from '../core/geometry'
+import { createTabContext, patchDocumentMetadata } from './document_metadata'
 import { FocusManager, type Focusable } from '../core/focus_manager'
 import { popupViewportRect } from '../core/popup_manager'
 import { RenderObject, type BoxConstraints, type LayoutContext, type Offset, type Rect } from '../core/render_object'
@@ -35,7 +38,7 @@ import { reportFrameworkInternalError } from '../core/internal_error_reporter'
 
 const dockWorkspaceManagerInternal = Symbol('dock-workspace-manager-internal')
 
-export type DockDropZone = 'center' | 'left' | 'right' | 'top' | 'bottom'
+export type DockDropZone = DockGuideZone
 export type DockDropScope = 'pane' | 'workspace'
 
 type DockWorkspaceContextMenuAction =
@@ -287,19 +290,7 @@ export class DockWindowManager {
     if (this._disposed) throw new Error('DockWindowManager is disposed')
     const existing = this._recordForTab(definition.tabId)
     if (existing) {
-      const changed =
-        existing.title !== definition.title ||
-        existing.closable !== (definition.closable ?? true) ||
-        existing.dirty !== (definition.dirty ?? false) ||
-        existing.tooltip !== definition.tooltip ||
-        existing.icon !== definition.icon
-      existing.title = definition.title
-      existing.window.title = definition.title
-      existing.closable = definition.closable ?? true
-      existing.window.setShowCloseButton(existing.closable)
-      existing.dirty = definition.dirty ?? false
-      existing.tooltip = definition.tooltip
-      existing.icon = definition.icon
+      const changed = patchDocumentMetadata(existing, definition)
       if (this.activateDocument(existing.tabId)) return
       if (changed) this._emit()
       return
@@ -376,7 +367,7 @@ export class DockWindowManager {
       tooltip: options.tooltip,
       icon: options.icon,
       beforeClose: options.beforeClose,
-      context: this._createDocumentContext(tabId, appContext),
+      context: createTabContext(this, tabId, appContext),
     }
     this._registerRecord(record)
     this.dockWindow(window, options.targetGroup ?? this._activeGroup, 'center')
@@ -499,25 +490,7 @@ export class DockWindowManager {
   updateDocument(tabId: string, patch: TabbedDocumentPatch): boolean {
     const record = this._recordForTab(tabId)
     if (!record) return false
-    const nextTitle = Object.prototype.hasOwnProperty.call(patch, 'title') ? patch.title ?? record.title : record.title
-    const nextClosable = Object.prototype.hasOwnProperty.call(patch, 'closable') ? patch.closable ?? record.closable : record.closable
-    const nextDirty = Object.prototype.hasOwnProperty.call(patch, 'dirty') ? patch.dirty ?? record.dirty : record.dirty
-    const nextTooltip = Object.prototype.hasOwnProperty.call(patch, 'tooltip') ? patch.tooltip : record.tooltip
-    const nextIcon = Object.prototype.hasOwnProperty.call(patch, 'icon') ? patch.icon : record.icon
-    const changed =
-      nextTitle !== record.title ||
-      nextClosable !== record.closable ||
-      nextDirty !== record.dirty ||
-      nextTooltip !== record.tooltip ||
-      nextIcon !== record.icon
-    if (!changed) return false
-    record.title = nextTitle
-    record.window.title = nextTitle
-    record.closable = nextClosable
-    record.window.setShowCloseButton(nextClosable)
-    record.dirty = nextDirty
-    record.tooltip = nextTooltip
-    record.icon = nextIcon
+    if (!patchDocumentMetadata(record, patch)) return false
     this._emit()
     return true
   }
@@ -1085,34 +1058,12 @@ export class DockWindowManager {
     return {
       contentHost: scope,
       appContext: scope.appContext,
-      context: this._createDocumentContext(definition.tabId, scope.appContext),
+      context: createTabContext(this, definition.tabId, scope.appContext),
     }
   }
 
   private _createDetachedAppContext(options: DockOpenWindowOptions): AppContextRegistry {
     return createAppContextFromOptions(options)
-  }
-
-  private _createDocumentContext(tabId: string, appContext: AppContextRegistry): TabbedDocumentContext {
-    const manager = this
-    return {
-      get tabId() {
-        return tabId
-      },
-      get isActive() {
-        return manager.activeTabId === tabId
-      },
-      get appContext() {
-        return appContext
-      },
-      activateSelf: () => manager.activateDocument(tabId),
-      requestClose: () => manager.closeDocument(tabId),
-      update: patch => manager.updateDocument(tabId, patch),
-      setTitle: title => manager.updateDocument(tabId, { title }),
-      setDirty: dirty => manager.updateDocument(tabId, { dirty }),
-      setTooltip: tooltip => manager.updateDocument(tabId, { tooltip }),
-      setIcon: icon => manager.updateDocument(tabId, { icon }),
-    }
   }
 
   private _attachContext(record: DockWindowRecord): void {
@@ -1219,7 +1170,7 @@ class RenderDockTabGroup extends RenderBox {
     const record = group.activeWindow ? this._manager.documents.find(candidate => candidate.window === group.activeWindow) : undefined
     const nextActiveWindow = group.activeWindow ?? undefined
     if (this._activeWindow !== nextActiveWindow || (nextActiveWindow && nextActiveWindow.parent !== this)) {
-      if (this._activeWindow) this._clearFocusIfWithin(this._activeWindow)
+      if (this._activeWindow) FocusManager.instance.clearCurrentFocusWithin(this._activeWindow)
       if (this._activeWindow) {
         if (this._activeWindow.parent === this) {
           this._activeWindow.parent = undefined
@@ -1475,18 +1426,6 @@ class RenderDockTabGroup extends RenderBox {
     menu?.dismiss()
   }
 
-  private _clearFocusIfWithin(root: RenderObject): void {
-    const current = FocusManager.instance.current
-    if (!(current instanceof RenderObject)) return
-    let node: RenderObject | undefined = current
-    while (node) {
-      if (node === root) {
-        FocusManager.instance.clearFocus()
-        return
-      }
-      node = node.parent
-    }
-  }
 }
 
 export class RenderDockWorkspace extends RenderBox {
@@ -1599,7 +1538,7 @@ export class RenderDockWorkspace extends RenderBox {
           zone: 'center',
           rect,
           scope: 'pane',
-          previewRect: this._previewRect(rect, 'center'),
+          previewRect: dockPreviewRect(rect, 'center'),
         }
       }
       break
@@ -1612,7 +1551,7 @@ export class RenderDockWorkspace extends RenderBox {
         zone: 'center',
         rect,
         scope: 'pane',
-        previewRect: this._previewRect(rect, 'center'),
+        previewRect: dockPreviewRect(rect, 'center'),
       }
     }
     const guideHit = this._hitTestGuide(position)
@@ -1699,22 +1638,7 @@ export class RenderDockWorkspace extends RenderBox {
   private _overlayRect(target: DockDropTarget): Rect {
     if (target.previewRect) return target.previewRect
     const { rect, zone } = target
-    return this._previewRect(rect, zone)
-  }
-
-  private _previewRect(rect: Rect, zone: DockDropZone): Rect {
-    if (zone === 'center') {
-      return {
-        x: rect.x + rect.width * 0.25,
-        y: rect.y + rect.height * 0.25,
-        width: rect.width * 0.5,
-        height: rect.height * 0.5,
-      }
-    }
-    if (zone === 'left') return { x: rect.x, y: rect.y, width: rect.width * 0.5, height: rect.height }
-    if (zone === 'right') return { x: rect.x + rect.width * 0.5, y: rect.y, width: rect.width * 0.5, height: rect.height }
-    if (zone === 'top') return { x: rect.x, y: rect.y, width: rect.width, height: rect.height * 0.5 }
-    return { x: rect.x, y: rect.y + rect.height * 0.5, width: rect.width, height: rect.height * 0.5 }
+    return dockPreviewRect(rect, zone)
   }
 
   private _paintDropPreview(
@@ -1782,41 +1706,12 @@ export class RenderDockWorkspace extends RenderBox {
     dl.fillRect(rect.x, rect.y, rect.width, rect.height, shadow, 5)
     dl.fillRect(rect.x, rect.y - 1, rect.width, rect.height, bg, 5)
     dl.strokeRect(rect.x, rect.y - 1, rect.width, rect.height, border, active ? 2 : 1, 5)
-    this._paintDockGuideIcon(dl, hit.zone, {
+    paintDockGuideIcon(dl, hit.zone, {
       x: rect.x + 8,
       y: rect.y + 7,
       width: rect.width - 16,
       height: rect.height - 15,
     }, icon, fill)
-  }
-
-  private _paintDockGuideIcon(
-    dl: DrawList,
-    zone: DockDropZone,
-    rect: Rect,
-    lineColor: { r: number; g: number; b: number; a: number },
-    fillColor: { r: number; g: number; b: number; a: number },
-  ): void {
-    if (zone === 'center') {
-      dl.strokeRect(rect.x + 2, rect.y + 3, rect.width - 4, rect.height - 6, lineColor, 1, 2)
-      dl.fillRect(rect.x + 5, rect.y + 6, rect.width - 10, 4, fillColor, 1)
-      dl.line(rect.x + 5, rect.y + 13, rect.x + rect.width - 5, rect.y + 13, lineColor, 1)
-      return
-    }
-    dl.strokeRect(rect.x, rect.y, rect.width, rect.height, lineColor, 1, 2)
-    if (zone === 'left') {
-      dl.fillRect(rect.x + 2, rect.y + 2, rect.width * 0.45, rect.height - 4, fillColor, 1)
-      return
-    }
-    if (zone === 'right') {
-      dl.fillRect(rect.x + rect.width * 0.55 - 2, rect.y + 2, rect.width * 0.45, rect.height - 4, fillColor, 1)
-      return
-    }
-    if (zone === 'top') {
-      dl.fillRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height * 0.45, fillColor, 1)
-      return
-    }
-    dl.fillRect(rect.x + 2, rect.y + rect.height * 0.55 - 2, rect.width - 4, rect.height * 0.45, fillColor, 1)
   }
 
   private _isActiveGuide(hit: DockGuideHit, target: DockDropTarget | null): boolean {
@@ -1830,11 +1725,11 @@ export class RenderDockWorkspace extends RenderBox {
     const activePane = this._paneViewAt(position)
     if (activePane && !activePane.tabs.hitTest(position)) {
       for (const hit of this._paneGuideHits(activePane)) {
-        if (this._rectContains(hit.guideRect, position)) return hit
+        if (pointInRect(position, hit.guideRect)) return hit
       }
     }
     for (const hit of this._workspaceGuideHits()) {
-      if (this._rectContains(hit.guideRect, position)) return hit
+      if (pointInRect(position, hit.guideRect)) return hit
     }
     return null
   }
@@ -1890,7 +1785,7 @@ export class RenderDockWorkspace extends RenderBox {
       zone,
       rect,
       guideRect,
-      previewRect: this._previewRect(rect, zone),
+      previewRect: dockPreviewRect(rect, zone),
     }
   }
 
@@ -1928,10 +1823,4 @@ export class RenderDockWorkspace extends RenderBox {
     return group ? this._groupViews.get(group.id) ?? null : null
   }
 
-  private _rectContains(rect: Rect, position: Offset): boolean {
-    return position.x >= rect.x &&
-      position.x <= rect.x + rect.width &&
-      position.y >= rect.y &&
-      position.y <= rect.y + rect.height
-  }
 }

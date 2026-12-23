@@ -6,12 +6,13 @@ import { wrapMeasuredTextLines } from '../rendering/text_block_layout'
 import { paintSingleLineText } from '../rendering/text_painter'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { deriveModalStyle, deriveScrollbarStyle, resolveBgColor, resolveTextColor } from '../theme/component_styles'
+import { contrastRatio, deriveModalStyle, deriveScrollbarStyle, resolveBgColor, resolveContrastText, resolveTextColor } from '../theme/component_styles'
 import { paintVBar, resolveScrollbarGeometryForState } from '../rendering/scrollbar'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
 import { pointerKey } from '../gestures/pointer_identity'
 import type { PointerEvent, WheelPointerEvent } from '../gestures/hit_test'
 import { paintIconGlyph, type IconName } from './icon'
+import { paintControlSurface, resolveControlSurfaceOptions } from './surface_appearance'
 import type { ModalButton, DialogIntent } from './modal'
 
 export interface DialogRect { x: number; y: number; w: number; h: number }
@@ -132,10 +133,10 @@ export function paintDialog(context: PaintContext, popup: PopupContext, layout: 
     context.ctx.globalAlpha *= alpha
     dl.fillRect(popup.viewport.x ?? 0, popup.viewport.y ?? 0, popup.viewport.width, popup.viewport.height, s.overlayBg)
     dl.outerShadow(x,y,w,h,s.shadowBlur,s.shadowColor,s.borderRadius,s.shadowOffsetX,s.shadowOffsetY)
-    dl.fillRect(x,y,w,h,s.panelBg,s.borderRadius)
-    dl.strokeRect(x,y,w,h,s.panelBorder,1,s.borderRadius)
+    dl.fillAndStrokeRect(x,y,w,h,s.panelBg,s.panelBorder,1,s.borderRadius,resolveControlSurfaceOptions(s.panelBg,s.panelBorder,{interactive:false}))
     dl.pushRoundedClip(x,y,w,h,s.borderRadius)
     dl.fillRect(x,y,w,layout.titleHeight,s.titleBg)
+    dl.line(x, y + layout.titleHeight - 0.5, x + w, y + layout.titleHeight - 0.5, s.separator, 1)
     const icons: Record<DialogIntent, IconName> = { info: 'info-filled', warning: 'warning-filled', success: 'check-circle-filled', error: 'error-circle-filled' }
     const iconWidth = intent ? s.titleIconSize + Math.min(s.titleIconGap, layout.padding) : 0
     if (intent) {
@@ -154,13 +155,32 @@ export function paintDialog(context: PaintContext, popup: PopupContext, layout: 
       const state=b.key===pressed?'pressed':b.key===hovered?'hovered':'normal'
       const bg=b.danger?s.dangerButtonBg:b.primary?s.primaryButtonBg:s.secondaryButtonBg
       const fg=b.danger?s.dangerButtonText:b.primary?s.primaryButtonText:s.secondaryButtonText
-      dl.fillRect(b.x,b.y,b.w,b.h,resolveBgColor(bg,state),s.buttonRadius)
-      if(!b.primary&&!b.danger)dl.strokeRect(b.x,b.y,b.w,b.h,resolveBgColor(s.secondaryButtonBorder,state),1,s.buttonRadius)
+      const fillColor = resolveBgColor(bg,state)
+      const accent = Boolean(b.primary || b.danger)
+      const borderColor = accent ? fillColor : resolveBgColor(s.secondaryButtonBorder,state)
+      paintControlSurface(
+        dl,
+        { x: b.x, y: b.y, width: b.w, height: b.h },
+        {
+          background: fillColor,
+          border: borderColor,
+          borderWidth: accent ? 0 : 1,
+          borderRadius: s.buttonRadius,
+        },
+        { interactive: true, pressed: state === 'pressed', highContrast: context.theme.contrastMode === 'high' },
+      )
       if (b.key === focused) {
-        const focusColor = b.primary || b.danger ? resolveTextColor(fg, state) : context.theme.focusBorder
-        dl.strokeRect(b.x + 2, b.y + 2, b.w - 4, b.h - 4, focusColor, 2, s.buttonRadius)
+        const focusColor = contrastRatio(context.theme.focusBorder, fillColor, s.panelBg) >= 3
+          ? context.theme.focusBorder
+          : resolveContrastText(context.theme, fillColor, resolveTextColor(fg, state), s.panelBg)
+        dl.focusHalo(b.x, b.y, b.w, b.h, focusColor, s.buttonRadius, {
+          inset: accent ? 1.5 : 0.5,
+          ringWidth: accent ? 2 : 1.5,
+          haloWidth: accent ? 3 : 3.5,
+          haloAlpha: accent ? 0.24 : 0.2,
+        })
       }
-      b.lines.forEach((line,i)=>dl.fillText(line,b.x+b.w/2,b.y+(b.h-b.lines.length*layout.lineHeight)/2+(i+.5)*layout.lineHeight,resolveTextColor(fg,state),s.fontSize,s.fontFamily,'center','middle'))
+      b.lines.forEach((line,i)=>dl.fillText(line,b.x+b.w/2,b.y+(b.h-b.lines.length*layout.lineHeight)/2+(i+.5)*layout.lineHeight,resolveTextColor(fg,state),s.fontSize,s.fontFamily,'center','middle',500))
     }
     if(layout.scrollAll)dl.popClip()
     scroller.paint(dl,layout,popup)

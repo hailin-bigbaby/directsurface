@@ -1,3 +1,4 @@
+import { createTabContext, patchDocumentMetadata } from './document_metadata'
 import { RenderBox, resolveChildLayout } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
@@ -120,17 +121,7 @@ export class TabbedDocumentManager {
   openDocument(definition: TabbedDocumentDefinition): void {
     const existing = this._documents.find(document => document.tabId === definition.tabId)
     if (existing) {
-      const changed =
-        existing.title !== definition.title ||
-        existing.closable !== (definition.closable ?? true) ||
-        existing.dirty !== (definition.dirty ?? false) ||
-        existing.tooltip !== definition.tooltip ||
-        existing.icon !== definition.icon
-      existing.title = definition.title
-      existing.closable = definition.closable ?? true
-      existing.dirty = definition.dirty ?? false
-      existing.tooltip = definition.tooltip
-      existing.icon = definition.icon
+      const changed = patchDocumentMetadata(existing, definition)
       const activeChanged = this._setActiveTabId(existing.tabId)
       if (activeChanged) {
         this._emit()
@@ -263,23 +254,7 @@ export class TabbedDocumentManager {
   updateDocument(tabId: string, patch: TabbedDocumentPatch): boolean {
     const document = this._documents.find(record => record.tabId === tabId)
     if (!document) return false
-    const nextTitle = Object.prototype.hasOwnProperty.call(patch, 'title') ? patch.title ?? document.title : document.title
-    const nextClosable = Object.prototype.hasOwnProperty.call(patch, 'closable') ? patch.closable ?? document.closable : document.closable
-    const nextDirty = Object.prototype.hasOwnProperty.call(patch, 'dirty') ? patch.dirty ?? document.dirty : document.dirty
-    const nextTooltip = Object.prototype.hasOwnProperty.call(patch, 'tooltip') ? patch.tooltip : document.tooltip
-    const nextIcon = Object.prototype.hasOwnProperty.call(patch, 'icon') ? patch.icon : document.icon
-    const changed =
-      nextTitle !== document.title ||
-      nextClosable !== document.closable ||
-      nextDirty !== document.dirty ||
-      nextTooltip !== document.tooltip ||
-      nextIcon !== document.icon
-    if (!changed) return false
-    document.title = nextTitle
-    document.closable = nextClosable
-    document.dirty = nextDirty
-    document.tooltip = nextTooltip
-    document.icon = nextIcon
+    if (!patchDocumentMetadata(document, patch)) return false
     this._emit()
     return true
   }
@@ -370,29 +345,7 @@ export class TabbedDocumentManager {
     return {
       contentHost: scope,
       appContext: scope.appContext,
-      context: this._createContext(definition.tabId, scope.appContext),
-    }
-  }
-
-  private _createContext(tabId: string, appContext: AppContextRegistry): TabbedDocumentContext {
-    const manager = this
-    return {
-      get tabId() {
-        return tabId
-      },
-      get isActive() {
-        return manager.activeTabId === tabId
-      },
-      get appContext() {
-        return appContext
-      },
-      activateSelf: () => manager.activateDocument(tabId),
-      requestClose: () => manager.closeDocument(tabId),
-      update: patch => manager.updateDocument(tabId, patch),
-      setTitle: title => manager.updateDocument(tabId, { title }),
-      setDirty: dirty => manager.updateDocument(tabId, { dirty }),
-      setTooltip: tooltip => manager.updateDocument(tabId, { tooltip }),
-      setIcon: icon => manager.updateDocument(tabId, { icon }),
+      context: createTabContext(this, definition.tabId, scope.appContext),
     }
   }
 
@@ -413,7 +366,7 @@ export class RenderTabbedWorkspace extends RenderBox {
   private _activeContent?: RenderBox
   private _unsubscribe?: () => void
   private _tabContextMenu: MenuPopup | null = null
-  private _tabContextMenuTabId = ''
+  private _tabContextMenuDocument?: TabbedDocumentRecord
   private readonly _disposeManagerOnDispose: boolean
   private _emptyTitle = '暂无打开的模块'
   private _emptyDescription = '使用上方按钮打开文档或工作区。'
@@ -598,7 +551,7 @@ export class RenderTabbedWorkspace extends RenderBox {
   private _syncFromManager(): void {
     const nextActiveContent = this.manager.activeDocument?.contentHost
     if (this._activeContent !== nextActiveContent) {
-      if (this._activeContent) this._clearFocusIfWithin(this._activeContent)
+      if (this._activeContent) FocusManager.instance.clearCurrentFocusWithin(this._activeContent)
       if (this._activeContent) {
         this._activeContent.parent = undefined
         if (this._activeContent.owner) this._activeContent.detach()
@@ -620,32 +573,36 @@ export class RenderTabbedWorkspace extends RenderBox {
     }))
     this.tabs.tabs = tabItems
     this.tabs.activeKey = this.manager.activeTabId ?? ''
-    if (this._tabContextMenuTabId && !this.manager.hasDocument(this._tabContextMenuTabId)) {
+    const target = this._tabContextMenuDocument
+    if (target && this.manager.getDocument(target.tabId) !== target) {
       this._dismissTabContextMenu()
     }
     this.markNeedsLayout()
   }
 
   private _showTabContextMenu(tabId: string, position: Offset): boolean {
-    if (!this.manager.hasDocument(tabId)) return false
+    const target = this.manager.getDocument(tabId)
+    if (!target) return false
     this._dismissTabContextMenu()
     const rootPopup = new MenuPopup({
       items: this._tabContextMenuItems(tabId),
       onSelect: key => {
         this._dismissTabContextMenu()
-        void this._handleTabContextMenuAction(tabId, key as TabbedWorkspaceContextMenuAction)
+        if (this.manager.getDocument(tabId) === target) {
+          void this._handleTabContextMenuAction(tabId, key as TabbedWorkspaceContextMenuAction)
+        }
       },
       position: () => ({ ...position }),
       bounds: popupContext => popupViewportRect(popupContext),
       onClose: () => {
         if (this._tabContextMenu === rootPopup) {
           this._tabContextMenu = null
-          this._tabContextMenuTabId = ''
+          this._tabContextMenuDocument = undefined
         }
       },
     })
     this._tabContextMenu = rootPopup
-    this._tabContextMenuTabId = tabId
+    this._tabContextMenuDocument = target
     rootPopup.open()
     return true
   }
@@ -694,28 +651,26 @@ export class RenderTabbedWorkspace extends RenderBox {
         return
       case 'close-others':
         await this._closeDocumentsInOrder(documents
-          .filter(document => document.tabId !== tabId && document.closable)
-          .map(document => document.tabId))
+          .filter(document => document.tabId !== tabId && document.closable))
         return
       case 'close-right':
         if (index < 0) return
         await this._closeDocumentsInOrder(documents
           .slice(index + 1)
-          .filter(document => document.closable)
-          .map(document => document.tabId))
+          .filter(document => document.closable))
         return
       case 'close-all':
         await this._closeDocumentsInOrder(documents
-          .filter(document => document.closable)
-          .map(document => document.tabId))
+          .filter(document => document.closable))
         return
     }
   }
 
-  private async _closeDocumentsInOrder(tabIds: string[]): Promise<void> {
-    for (const tabId of tabIds) {
-      if (!this.manager.hasDocument(tabId)) continue
-      const closed = await this.manager.closeDocument(tabId)
+  private async _closeDocumentsInOrder(documents: TabbedDocumentRecord[]): Promise<void> {
+    for (const document of documents) {
+      // A previous close guard may have awaited while this id was reopened.
+      if (this.manager.getDocument(document.tabId) !== document) continue
+      const closed = await this.manager.closeDocument(document.tabId)
       if (!closed) return
     }
   }
@@ -723,20 +678,8 @@ export class RenderTabbedWorkspace extends RenderBox {
   private _dismissTabContextMenu(): void {
     const menu = this._tabContextMenu
     this._tabContextMenu = null
-    this._tabContextMenuTabId = ''
+    this._tabContextMenuDocument = undefined
     menu?.dismiss()
   }
 
-  private _clearFocusIfWithin(root: RenderObject): void {
-    const current = FocusManager.instance.current
-    if (!(current instanceof RenderObject)) return
-    let node: RenderObject | undefined = current
-    while (node) {
-      if (node === root) {
-        FocusManager.instance.clearFocus()
-        return
-      }
-      node = node.parent
-    }
-  }
 }

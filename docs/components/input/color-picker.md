@@ -1,5 +1,7 @@
 # ColorPicker 颜色选择
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderColorPicker` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；popup 面板尺寸和内部 padding 使用颜色选择器自己的浮层配置。详见[组件通用布局属性](../common-layout-properties.md)。
 
 
@@ -80,7 +82,6 @@ const markerColor = new RenderColorPicker({
   color: { r: 255, g: 168, b: 0, a: 0.65 },
   label: '标注',
   suffixText: 'RGBA',
-  helperText: '支持透明度。',
 })
 ```
 
@@ -133,7 +134,6 @@ const picker = new RenderColorPicker({
   disabled: false,
   readonly: false,
   status: 'default',
-  helperText: '',
   prefixText: '',
   suffixText: 'RGBA',
   onChange: color => {
@@ -149,7 +149,6 @@ const picker = new RenderColorPicker({
 | `disabled` | `boolean` | `false` | 是否禁用。 |
 | `readonly` | `boolean` | `false` | 是否只读。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单视觉状态。 |
-| `helperText` | `string` | `''` | 输入框下方辅助文本。 |
 | `prefixText` | `string` | `''` | hex 文本前的前缀文本。 |
 | `suffixText` | `string` | `''` | hex 文本后的后缀文本。 |
 | `onChange` | `(color: Color) => void` | `undefined` | 确认选择后触发。 |
@@ -164,7 +163,6 @@ const picker = new RenderColorPicker({
 | `disabled` | `boolean` | 禁用态。设为 true 会关闭弹窗并同步 disabled 状态。 |
 | `readonly` | `boolean` | 只读态。设为 true 会关闭弹窗、退出焦点并从焦点顺序中移除。 |
 | `status` | `FormFieldStatus` | 表单状态。赋值后请求重绘。 |
-| `helperText` | `string` | 辅助文本。赋值后请求布局和重绘。 |
 | `prefixText` | `string` | 前缀文本。赋值后请求重绘。 |
 | `suffixText` | `string` | 后缀文本。赋值后请求重绘。 |
 | `isFocused` | `boolean` | 触发器或自有颜色 popup 处于编辑焦点时为 `true`。 |
@@ -332,7 +330,6 @@ popup.open({
 
 - 宽度由 padding、label、prefix、hex 文本、suffix、右侧 swatch 和间距计算。
 - 如果父布局设置固定宽度，组件会使用该宽度；右侧 swatch 保持可见，hex 文本在剩余区域内单行省略。
-- 高度来自 text input 高度；有 helperText 时增加 helper 行高度。
 - 右侧 swatch 宽度为输入框高度乘以 trigger swatch width factor。
 - swatch 内部先绘制透明棋盘格，再绘制当前颜色。
 - disabled 和 readonly 下 swatch 会降低可视强度。
@@ -349,8 +346,8 @@ popup.open({
 
 触发器主要使用：
 
-- text input 主题：字段背景、边框、padding、字体、helperText、prefix/suffix。
-- trigger field shell：hover、focused、disabled、status 和 helperText 绘制。
+- text input 主题：字段背景、边框、padding、字体、prefix/suffix。
+- trigger field shell：hover、focused、disabled、status 绘制。
 - color picker 主题：swatch 尺寸、popup 尺寸、按钮、圆角、色板间距。
 
 弹窗主要使用：
@@ -379,7 +376,7 @@ popup.open({
 - 固定颜色集合优先封装业务色板，不一定需要完整颜色选择器。
 - 图表系列颜色可以使用 ColorPicker，但推荐业务侧限制默认色板，避免高饱和色过多。
 - 业务、运维、CRM 等业务系统应尽量使用克制色，避免让用户随意选择影响可读性的颜色。
-- 如果颜色必须满足对比度要求，应在 `onChange` 后由业务层校验并设置 `status/helperText`。
+- 如果颜色必须满足对比度要求，应在 `onChange` 后由业务层校验并设置 `status`。
 
 ## 性能边界
 

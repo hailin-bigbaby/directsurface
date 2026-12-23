@@ -1,6 +1,6 @@
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
-import { type FilePickerBridge, browserFilePicker } from '../runtime/file_picker'
+import { type FilePickerBridge, resolveFilePicker } from '../runtime/file_picker'
 import { DrawList } from '../rendering/draw_list'
 import { TextMeasurer } from '../core/text_measurer'
 import { ellipsizeText } from '../core/text_overflow'
@@ -78,7 +78,7 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
   onReject?: RenderUploadOptions<TResult>['onReject']
   onError?: RenderUploadOptions<TResult>['onError']
 
-  private readonly _filePicker: FilePickerBridge
+  private readonly _filePicker?: FilePickerBridge
   private readonly _selectButton: RenderButton
   private readonly _items: MutableUploadFileItem<TResult>[] = []
   private readonly _rowControls = new Map<string, UploadRowControls>()
@@ -102,7 +102,7 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
     this.onChange = options.onChange
     this.onReject = options.onReject
     this.onError = options.onError
-    this._filePicker = options.filePicker ?? browserFilePicker
+    this._filePicker = options.filePicker
     this._disabled = options.disabled ?? false
     this._selectButton = new RenderButton({
       label: options.selectLabel ?? '选择文件',
@@ -133,7 +133,7 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
 
   async selectFiles(): Promise<readonly UploadFileItem<TResult>[]> {
     if (this.disabled || this._disposed) return []
-    const files = await this._filePicker.pickFiles({
+    const files = await (this._filePicker ?? resolveFilePicker(this)).pickFiles({
       accept: this.accept || undefined,
       multiple: this.multiple,
     })

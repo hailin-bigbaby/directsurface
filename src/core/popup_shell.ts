@@ -1,3 +1,4 @@
+import { pointInRect } from './geometry'
 import type { PaintContext } from '../rendering/paint_context'
 import { isPrimaryPointerButton, type PointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
 import type { Popup, PopupContext, PopupOpenOptions } from './popup_manager'
@@ -26,14 +27,8 @@ export interface PopupResizablePanelLayout extends PopupPanelLayout {
   resizeGripRect: PopupRectLike
 }
 
-function pointInPopupRect(point: Offset, rect: PopupRectLike): boolean {
-  return point.x >= rect.x &&
-    point.x <= rect.x + rect.w &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.h
-}
-
 export abstract class PopupShell implements Popup {
+  readonly enablePopupEntranceMotion: boolean = true
   private _visible = false
   private _ownedCursor: string | null = null
 
@@ -73,10 +68,14 @@ export abstract class PopupShell implements Popup {
   }
 
   protected openPopup(options: PopupOpenOptions = {}): void {
-    if (this._visible) this.close()
+    const wasVisible = this._visible
+    if (wasVisible) this.close()
     this._visible = true
     this.onPopupOpen()
-    PopupManager.instance.open(this, options)
+    PopupManager.instance.open(this, {
+      animateEntrance: options.animateEntrance ?? !wasVisible,
+      ...options,
+    })
     this.requestPopupPaint()
   }
 
@@ -228,7 +227,7 @@ export abstract class PopupPanelShell extends PopupShell {
   override hitTest(point: Offset, popupContext: PopupContext): boolean {
     if (!this.visible) return false
     const layout = this.getPanelLayout(popupContext)
-    return pointInPopupRect(point, {
+    return pointInRect(point, {
       x: layout.panelX,
       y: layout.panelY,
       w: layout.panelW,
@@ -344,7 +343,7 @@ export abstract class ResizablePopupPanelShell extends PopupPanelShell {
       this.close()
       return
     }
-    if (pointInPopupRect(event.position, layout.resizeGripRect)) {
+    if (pointInRect(event.position, layout.resizeGripRect)) {
       this._resizing = true
       this._resizeGripHovered = true
       this._resizeStartX = event.position.x
@@ -378,7 +377,7 @@ export abstract class ResizablePopupPanelShell extends PopupPanelShell {
     }
 
     const layout = this.getResizablePanelLayout(popupContext)
-    const hoveringGrip = pointInPopupRect(event.position, layout.resizeGripRect)
+    const hoveringGrip = pointInRect(event.position, layout.resizeGripRect)
     if (hoveringGrip) {
       if (!this._resizeGripHovered) {
         this._resizeGripHovered = true
@@ -405,7 +404,7 @@ export abstract class ResizablePopupPanelShell extends PopupPanelShell {
     if (this._resizing) {
       this._resizing = false
       const layout = this.getResizablePanelLayout(popupContext)
-      this._resizeGripHovered = pointInPopupRect(event.position, layout.resizeGripRect)
+      this._resizeGripHovered = pointInRect(event.position, layout.resizeGripRect)
       if (this._resizeGripHovered) {
         this.setPopupCursor('se-resize', popupContext)
       } else {

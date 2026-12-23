@@ -1,3 +1,7 @@
+import { graphemeBoundaries, hitTestGrapheme } from '../core/grapheme'
+import { fitMeasuredGraphemeEnd } from '../core/text_wrap'
+import { truncateGraphemes } from '../core/text_overflow'
+import { intersectRects, pointInRect } from '../core/geometry'
 import type { BoxConstraints, LayoutContext, Offset, Rect, RenderObject } from '../core/render_object'
 import type { DrawableImage, ImageRequest } from '../core/image_loader'
 import { resolveImageLoader } from '../core/image_loader_binding'
@@ -12,7 +16,7 @@ import {
   type ScrollbarGeometry,
 } from '../rendering/scrollbar'
 import { ClipboardController, type CopyableSelection } from '../core/clipboard'
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { TextMeasurer } from '../core/text_measurer'
 import { deriveScrollbarStyle, deriveTextStyle } from '../theme/component_styles'
 import { lerpColor, resolveThemeEditor, type Color, type ResolvedTheme } from '../theme/theme'
@@ -343,7 +347,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
   private _selection: MarkdownSelection | null = null
   private _pendingAnchor = ''
   private _focused = false
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => this.visible)
   private _imageCache = new Map<string, MarkdownImageCacheEntry>()
   private _imageLoadToken = 0
   private _cursor = 'default'
@@ -364,7 +368,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
       this._markdown = options.markdown ?? ''
       this._document = parseMarkdown(this._markdown, this._parseOptions)
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get markdown(): string {
@@ -452,10 +456,10 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
   }
 
   scrollToHeading(id: string): boolean {
-    const normalizedId = normalizeAnchorId(id)
+    const normalizedId = normalizeMarkdownAnchor(id)
     if (!normalizedId) return false
     const scrolled = this._scrollToHeadingNow(normalizedId)
-    if (!scrolled) this._pendingAnchor = normalizedId
+    this._pendingAnchor = scrolled ? '' : normalizedId
     return scrolled
   }
 
@@ -988,10 +992,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
   }
 
   override dispose(): void {
-    if (this._focusRegistered && typeof window !== 'undefined') {
-      FocusManager.instance.unregister(this)
-      this._focusRegistered = false
-    }
+    this._focusRegistration.release()
     this._resetCodeInteraction()
     this._resetTableInteraction()
     this._scrollbarController.reset()
@@ -1009,7 +1010,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
   protected override onVisibilityChanged(_visible: boolean): void {
     this._clearPaintedInteractionDebug()
     if (!this.visible) this._clearInteractionState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   private _layoutDocument(theme: ResolvedTheme): void {
@@ -1350,7 +1351,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
     this._imageCache.set(src, entry)
     const generation = this._imageLoadToken
     let completed = false
-    const request = resolveImageLoader().load(src, {}, result => {
+    const request = resolveImageLoader(this).load(src, {}, result => {
       completed = true
       if (generation !== this._imageLoadToken || this._imageCache.get(src) !== entry) { result.image?.release(); return }
       entry.request = undefined
@@ -1480,7 +1481,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
     const theme = this.currentTheme
     const label = run.image?.alt || run.image?.title || run.image?.src || stateText
     dl.fillText(stateText, x + run.width / 2, y + run.height / 2 - 9, theme.textSecondary, 12, normalStyle(theme).fontFamily, 'center', 'middle', 600)
-    dl.fillText(ellipsis(label, Math.max(8, Math.floor(run.width / 8))), x + run.width / 2, y + run.height / 2 + 10, theme.textDisabled, 11, normalStyle(theme).fontFamily, 'center', 'middle')
+    dl.fillText(truncateGraphemes(label, Math.max(8, Math.floor(run.width / 8))), x + run.width / 2, y + run.height / 2 + 10, theme.textDisabled, 11, normalStyle(theme).fontFamily, 'center', 'middle')
   }
 
   private _paintListMarker(dl: DrawList, theme: ResolvedTheme, block: MarkdownLayoutBlock, x: number, y: number): void {
@@ -2087,21 +2088,6 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
     if (this._nestedScrollbarDrag?.kind === 'table') this._cancelNestedScrollbarDrag()
   }
 
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (!this.visible) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
-  }
-
   private _clearInteractionState(): void {
     if (typeof window !== 'undefined' && FocusManager.instance.current === this) {
       FocusManager.instance.clearFocusOf(this)
@@ -2139,7 +2125,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
       height: this.size.height,
     }
     this._paintedLinkDebugTargets = this._linkRects.flatMap(link => {
-      const rect = intersectMarkdownRects(viewport, {
+      const rect = intersectRects(viewport, {
         x: link.rect.x,
         y: link.rect.y - this._scrollY,
         width: link.rect.width,
@@ -2152,7 +2138,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
     this._paintedCodeDebugStates = this._layoutBlocks.flatMap((block, blockIndex) => {
       const code = block.code
       if (!code) return []
-      const blockRect = intersectMarkdownRects(viewport, {
+      const blockRect = intersectRects(viewport, {
         x: block.x,
         y: block.y - this._scrollY,
         width: block.width,
@@ -2161,7 +2147,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
       if (blockRect.width <= 0 || blockRect.height <= 0) return []
       const showCopy = this._hoveredCodeKey === code.key || this._hoveredCopyCodeKey === code.key
       const copyButtonRect = showCopy && code.copyButtonRect
-        ? intersectMarkdownRects(viewport, {
+        ? intersectRects(viewport, {
             x: code.copyButtonRect.x,
             y: code.copyButtonRect.y - this._scrollY,
             width: code.copyButtonRect.width,
@@ -2404,8 +2390,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
   }
 
   private _scrollToHeadingNow(id: string, options: { notify?: boolean } = {}): boolean {
-    const normalizedId = normalizeAnchorId(id)
-    const heading = this._headingOutline.find(item => item.id === normalizedId)
+    const heading = this._headingOutline.find(item => item.id === id)
     if (!heading) return false
     const before = this._scrollY
     this._scrollY = clamp(Math.max(0, heading.y - this._padding), 0, this._maxScrollY())
@@ -2629,7 +2614,7 @@ function textLineColumnX(line: MarkdownTextLine, column: number): number {
     if (column <= next) {
       if (run.image) return column <= cursor ? run.x : run.x + run.width
       const localColumn = Math.max(0, column - cursor)
-      return run.x + TextMeasurer.measureWidth(run.text.slice(0, localColumn), run.style.fontSize, run.style.fontFamily)
+      return run.x + measureInline(run.text.slice(0, localColumn), run.style)
     }
     cursor = next
   }
@@ -2663,14 +2648,8 @@ function isSelectionLineAfter(blockIndex: number, lineIndex: number, position: M
 
 function wordRangeAtColumn(text: string, column: number): { start: number; end: number } | null {
   if (!text) return null
-  const chars = Array.from(text)
-  const positions: number[] = []
-  let offset = 0
-  for (const char of chars) {
-    positions.push(offset)
-    offset += char.length
-  }
-  positions.push(offset)
+  const positions = graphemeBoundaries(text)
+  const chars = positions.slice(1).map((end, i) => text.slice(positions[i], end))
   let charIndex = chars.findIndex((_, index) => column >= positions[index]! && column < positions[index + 1]!)
   if (charIndex < 0) charIndex = Math.max(0, chars.length - 1)
   if (column === text.length) charIndex = chars.length - 1
@@ -2750,15 +2729,7 @@ function sameTableCell(a: MarkdownTableSelectableLine, b: MarkdownTableSelectabl
 
 function codeColumnAtX(line: string, x: number, style: MarkdownTextStyle): number {
   if (x <= 0 || line.length === 0) return 0
-  let column = 0
-  let cursorX = 0
-  for (const char of Array.from(line)) {
-    const width = TextMeasurer.measureWidth(char, style.fontSize, style.fontFamily)
-    if (x <= cursorX + width / 2) return column
-    cursorX += width
-    column += char.length
-  }
-  return line.length
+  return hitTestGrapheme(line, x, end => measureInline(line.slice(0, end), style)).caret
 }
 
 function textColumnAtX(line: MarkdownTextLine, x: number, text: string): number {
@@ -2772,13 +2743,10 @@ function textColumnAtX(line: MarkdownTextLine, x: number, text: string): number 
       column += length
       continue
     }
-    let runX = run.x
-    for (const char of Array.from(run.text)) {
-      const width = TextMeasurer.measureWidth(char, run.style.fontSize, run.style.fontFamily)
-      if (x <= runX + width / 2) return column
-      runX += width
-      column += char.length
+    if (x <= run.x + run.width) {
+      return column + hitTestGrapheme(run.text, x - run.x, end => measureInline(run.text.slice(0, end), run.style)).caret
     }
+    column += run.text.length
   }
   return text.length
 }
@@ -2814,6 +2782,10 @@ function resolveMarkdownTableColumns(block: MarkdownTableBlock, viewportWidth: n
   if (preferredTotal >= viewportWidth) return preferred
   const extra = (viewportWidth - preferredTotal) / columnCount
   return preferred.map(width => width + extra)
+}
+
+function measureInline(text: string, style: MarkdownTextStyle): number {
+  return TextMeasurer.measureWidth(text, style.fontSize, style.fontFamily, style.weight)
 }
 
 function layoutInlines(
@@ -2853,17 +2825,21 @@ function layoutInlines(
       commitLine()
       continue
     }
-    for (const char of Array.from(token.text)) {
-      const width = TextMeasurer.measureWidth(char, token.style.fontSize, token.style.fontFamily)
-      if (x > 0 && x + width > maxWidth) commitLine()
-      appendRun(line, {
-        text: char,
-        x,
-        width,
-        height: token.style.lineHeight,
-        style: token.style,
-      })
+    const offsets = graphemeBoundaries(token.text)
+    const measure = (text: string) => measureInline(text, token.style)
+    let start = 0
+    while (start < offsets.length - 1) {
+      let end = fitMeasuredGraphemeEnd(token.text, offsets, start, maxWidth - x, measure)
+      if (end === start) {
+        if (x > 0) { commitLine(); continue }
+        end++ // A single oversized cluster is clipped, never split.
+      }
+      const text = token.text.slice(offsets[start], offsets[end])
+      const width = measure(text)
+      appendRun(line, { text, x, width, height: token.style.lineHeight, style: token.style })
       x += width
+      start = end
+      if (start < offsets.length - 1) commitLine()
     }
   }
   if (line.runs.length > 0 || lines.length === 0) commitLine()
@@ -3067,7 +3043,7 @@ export function createMarkdownHeadingSlug(title: string): string {
   return normalized || 'heading'
 }
 
-function normalizeAnchorId(anchor: string): string {
+export function normalizeMarkdownAnchor(anchor: string): string {
   const trimmed = anchor.trim().replace(/^#/, '')
   if (!trimmed) return ''
   try {
@@ -3097,33 +3073,8 @@ function normalizeCodeLanguageLabel(language: string): string {
   return label.length > 0 ? label.toUpperCase() : ''
 }
 
-function ellipsis(text: string, maxLength: number): string {
-  if (text.length <= maxLength) return text
-  return `${text.slice(0, Math.max(0, maxLength - 3))}...`
-}
-
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
-}
-
-function pointInRect(point: Offset, rect: Rect): boolean {
-  return point.x >= rect.x &&
-    point.x <= rect.x + rect.width &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.height
-}
-
-function intersectMarkdownRects(first: Rect, second: Rect): Rect {
-  const x = Math.max(first.x, second.x)
-  const y = Math.max(first.y, second.y)
-  const right = Math.min(first.x + first.width, second.x + second.width)
-  const bottom = Math.min(first.y + first.height, second.y + second.height)
-  return {
-    x,
-    y,
-    width: Math.max(0, right - x),
-    height: Math.max(0, bottom - y),
-  }
 }
 
 function visibleHtmlFallback(html: string): string {

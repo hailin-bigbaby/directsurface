@@ -18,6 +18,7 @@ import { drawPopupPanel } from '../rendering/popup_painter'
 import { TextMeasurer } from '../core/text_measurer'
 import { derivePopoverTriggerStyle, derivePopupStyle, resolveBgColor, resolveTextColor } from '../theme/component_styles'
 import { paintIconGlyph } from './icon'
+import { paintControlSurface, surfacePaintBounds } from './surface_appearance'
 import { FocusableControl, paintFocusRing } from './focusable_control'
 import {
   resolveAnchoredPopupRect,
@@ -251,6 +252,10 @@ export class PopoverPopup extends PopupSurfaceShell {
 
 export class RenderPopover extends FocusableControl implements InteractiveRenderObject, PopupAnchorTarget {
   static override debugTypeName = 'RenderPopover'
+  override get paintBounds() {
+    return surfacePaintBounds(super.paintBounds)
+  }
+
   label: string
   content: RenderBox
   placement: PopoverPlacement
@@ -381,21 +386,22 @@ export class RenderPopover extends FocusableControl implements InteractiveRender
     const bg = resolveBgColor(style.background, state)
     const border = resolveBgColor(style.border, state)
     const text = resolveTextColor(style.text, state)
-    dl.fillRectGradient(
-      offset.x,
-      offset.y,
-      this.size.width,
-      this.size.height,
+    paintControlSurface(
+      dl,
+      { x: offset.x, y: offset.y, width: this.size.width, height: this.size.height },
       {
-        r: Math.round(bg.r + (255 - bg.r) * 0.08),
-        g: Math.round(bg.g + (255 - bg.g) * 0.08),
-        b: Math.round(bg.b + (255 - bg.b) * 0.08),
-        a: bg.a,
+        background: bg,
+        border,
+        borderWidth: style.borderWidth,
+        borderRadius: style.borderRadius,
       },
-      bg,
-      style.borderRadius,
+      {
+        interactive: true,
+        pressed: this._pressed,
+        disabled: this.isDisabled,
+        highContrast: context.theme.contrastMode === 'high',
+      },
     )
-    dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, border, style.borderWidth, style.borderRadius)
     if (this.isFocused && !this.isDisabled) {
       paintFocusRing(dl, style.focusedBorder, offset.x, offset.y, this.size.width, this.size.height, style.borderRadius)
     }

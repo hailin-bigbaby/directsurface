@@ -1,4 +1,4 @@
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject, constrainSize } from '../core/render_object'
 import type { PointerEvent, WheelPointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
@@ -68,7 +68,7 @@ export class RenderItemsControl<T> extends RenderBox implements InteractiveRende
   private _templatePreservedHoverKey = ''
   private _focusedKey = ''
   private _focused = false
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && this.visible)
   private _disabled: boolean
   private _spacing?: number
   private _itemMinHeight?: number
@@ -151,7 +151,7 @@ export class RenderItemsControl<T> extends RenderBox implements InteractiveRende
     this._isItemDisabled = options.isItemDisabled
     this._isItemSelectable = options.isItemSelectable
     this._reconcileContainers()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   protected override get supportsAdorners(): boolean {
@@ -320,7 +320,7 @@ export class RenderItemsControl<T> extends RenderBox implements InteractiveRende
     if (this._disabled === value) return
     this._disabled = value
     if (value) this._clearInteractionState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this._syncContainerStates()
     this.markNeedsPaint()
   }
@@ -740,16 +740,13 @@ export class RenderItemsControl<T> extends RenderBox implements InteractiveRende
   }
 
   override dispose(): void {
-    if (this._focusRegistered && typeof window !== 'undefined') {
-      FocusManager.instance.unregister(this)
-      this._focusRegistered = false
-    }
+    this._focusRegistration.release()
     super.dispose()
   }
 
   protected override onVisibilityChanged(_visible: boolean): void {
     if (!this.visible) this._clearInteractionState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   debugContainers(): readonly RenderItemContainer<T>[] {
@@ -886,21 +883,6 @@ export class RenderItemsControl<T> extends RenderBox implements InteractiveRende
     this._pendingEnsureVisibleKey = ''
     this._vScrollbarController.reset()
     this._hScrollbarController.reset()
-  }
-
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || !this.visible) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
   }
 
   private _syncScrollBounds(): void {

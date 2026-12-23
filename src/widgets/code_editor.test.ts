@@ -2254,8 +2254,7 @@ describe('RenderCodeEditor', () => {
     expect(painted.hoverLines).toEqual([
       'users',
       'table main.users',
-      'id INTEGER PRIMARY K',
-      'EY',
+      'id INTEGER PRIMARY KEY',
       'name TEXT NOT NULL',
     ])
     expect(painted.hoverRect).not.toBeNull()

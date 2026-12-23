@@ -1,3 +1,4 @@
+import { wrapMeasuredParagraph } from '../core/text_wrap'
 import { ellipsizeText } from '../core/text_overflow'
 
 export type TextBlockOverflow = 'clip' | 'ellipsis'
@@ -160,77 +161,9 @@ export function wrapMeasuredTextLines(
       result.push('')
       continue
     }
-    result.push(...wrapParagraph(paragraph, maxWidth, measureText))
+    for (const line of wrapMeasuredParagraph(paragraph, maxWidth, measureText, 'word')) result.push(line)
   }
   return result.length > 0 ? result : ['']
-}
-
-function wrapParagraph(paragraph: string, maxWidth: number, measureText: (text: string) => number): string[] {
-  const characters = Array.from(paragraph)
-  if (maxWidth <= 0) return characters.length > 0 ? characters : ['']
-  const lines: string[] = []
-  let start = 0
-  while (start < characters.length) {
-    const fittedEnd = largestFittingEnd(characters, start, maxWidth, measureText)
-    if (fittedEnd >= characters.length) {
-      lines.push(characters.slice(start).join(''))
-      break
-    }
-    let end = Math.max(start + 1, fittedEnd)
-    const whitespace = lastWhitespaceIndex(characters, start, end)
-    if (whitespace > start) end = whitespace
-    const line = characters.slice(start, end).join('').replace(/\s+$/u, '')
-    lines.push(line)
-    start = end
-    while (start < characters.length && /\s/u.test(characters[start] ?? '')) start += 1
-  }
-  return lines.length > 0 ? lines : ['']
-}
-
-function largestFittingEnd(
-  characters: string[],
-  start: number,
-  maxWidth: number,
-  measureText: (text: string) => number,
-): number {
-  const firstEnd = Math.min(characters.length, start + 1)
-  if (measureText(characters.slice(start, firstEnd).join('')) > maxWidth) return firstEnd
-  if (firstEnd >= characters.length) return firstEnd
-
-  let best = firstEnd
-  let high = characters.length
-  let span = 2
-  while (best < characters.length) {
-    const end = Math.min(characters.length, start + span)
-    if (measureText(characters.slice(start, end).join('')) <= maxWidth) {
-      best = end
-      if (end >= characters.length) return end
-      span *= 2
-      continue
-    }
-    high = end - 1
-    break
-  }
-
-  let low = best + 1
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2)
-    const candidate = characters.slice(start, mid).join('')
-    if (measureText(candidate) <= maxWidth) {
-      best = mid
-      low = mid + 1
-    } else {
-      high = mid - 1
-    }
-  }
-  return best
-}
-
-function lastWhitespaceIndex(characters: string[], start: number, end: number): number {
-  for (let index = end - 1; index > start; index -= 1) {
-    if (/\s/u.test(characters[index] ?? '')) return index
-  }
-  return -1
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {

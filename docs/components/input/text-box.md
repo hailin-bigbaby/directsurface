@@ -1,6 +1,8 @@
 # TextBox 文本输入
 
-> **通用布局能力**：`RenderTextBox`、`RenderPasswordField` 和 `RenderSearchBox` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；`fieldHeight` 只表示输入主体高度，不再代表组件总高度。详见[组件通用布局属性](../common-layout-properties.md)。
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
+> **通用布局能力**：`RenderTextBox`、`RenderPasswordField` 和 `RenderSearchBox` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐。详见[组件通用布局属性](../common-layout-properties.md)。
 
 DirectSurface UI 的单行文本输入公共类名是 `RenderTextBox`。本页同时说明基于它封装的 `RenderPasswordField` 和 `RenderSearchBox`。
 
@@ -105,7 +107,6 @@ const itemNameField = new RenderTextBox({
 | `readonly` | `boolean` | `false` | 只读。可获得焦点和选择文本，但不会接受输入、粘贴或清除。 |
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可输入、不可清除。 |
 | `status` | `FormFieldStatus` | `'default'` | 状态边框颜色。可选 `'default'`、`'success'`、`'warning'`、`'error'`。 |
-| `helperText` | `string` | `''` | 输入框下方帮助或错误文案。会增加组件高度。 |
 | `prefixText` | `string` | `''` | 输入区域左侧固定文本，例如 `@`、`http://`。 |
 | `suffixText` | `string` | `''` | 输入区域右侧固定文本，例如 `.com`、单位。 |
 | `clearable` | `boolean` | `false` | 有值、非禁用、非只读时显示清除按钮。 |
@@ -114,7 +115,6 @@ const itemNameField = new RenderTextBox({
 | `onTrailingIconClick` | `() => void` | `undefined` | 点击尾部图标时触发。 |
 | `actions` | `readonly TextBoxAction[]` | `[]` | 尾部动作区域。适合底层组件复用；一般业务字段优先使用 [ButtonEdit](./button-edit.md)。 |
 | `inputAdapter` | `TextBoxInputAdapter` | `undefined` | 高级值适配器，可在输入、粘贴、IME 确认和键盘编辑后统一规范值与选区。 |
-| `fieldHeight` | `number` | 主题默认高度 | 输入框主体高度。不包含 `helperText` 增加的高度。组件总高度统一使用 `RenderBox.height`。 |
 
 ```ts
 const emailField = new RenderTextBox({
@@ -125,7 +125,6 @@ const emailField = new RenderTextBox({
   clearable: true,
   maxLength: 40,
   status: 'default',
-  helperText: '',
   onChange: value => {
     state.emailName = value
   },
@@ -145,7 +144,6 @@ const emailField = new RenderTextBox({
 | `disabled` | `boolean` | 是 | 禁用状态。设为 `true` 会清理 hover、按下态并失焦。 |
 | `readonly` | `boolean` | 是 | 只读状态。聚焦中设为 `true` 会清理中文组合输入并恢复真实值。 |
 | `status` | `FormFieldStatus` | 是 | 状态色。赋值会重绘。 |
-| `helperText` | `string` | 是 | 帮助文案。赋值会重新 layout。 |
 | `prefixText` | `string` | 是 | 前缀文本。赋值会重绘。 |
 | `suffixText` | `string` | 是 | 后缀文本。赋值会重绘。 |
 | `clearable` | `boolean` | 是 | 是否显示清除按钮。赋值会重绘。 |
@@ -154,7 +152,6 @@ const emailField = new RenderTextBox({
 | `onTrailingIconClick` | `() => void \| undefined` | 是 | 尾部图标点击回调。 |
 | `actions` | `readonly TextBoxAction[]` | 是 | 当前尾部动作数组。重新赋值会重新计算布局并重绘。 |
 | `inputAdapter` | `TextBoxInputAdapter \| undefined` | 是 | 当前输入适配器。替换时会清空组件维护的撤销/重做历史。 |
-| `fieldHeight` | `number \| undefined` | 是 | 输入框主体高度。赋值会重新 layout。 |
 | `isFocused` | `boolean` | 否 | 当前是否拥有焦点。 |
 
 `placeholder`、`onChange`、`onSubmit`、`password` 是公开字段，不是 setter。运行时直接改这些字段时，框架不会自动知道视觉发生变化；如果改的是会影响绘制的字段，业务应重新触发一次布局或重绘，或者优先在构造阶段确定。
@@ -315,14 +312,12 @@ placeholder 使用弱于真实值的颜色，避免和真实值混淆。状态�
 | `'warning'` | 有风险但可继续。 |
 | `'error'` | 校验失败。 |
 
-`helperText` 可以和状态配合显示错误或提示。设置 `helperText` 会增加组件高度，布局容器需要给它足够空间。
 
 ```ts
 const validatedField = new RenderTextBox({
   value: '',
   placeholder: '输入文档号',
   status: 'error',
-  helperText: '文档号不能为空',
 })
 ```
 
@@ -342,14 +337,12 @@ const validatedField = new RenderTextBox({
 | `readonly` | `boolean` | `false` | 只读。 |
 | `disabled` | `boolean` | `false` | 禁用。 |
 | `status` | `FormFieldStatus` | `'default'` | 状态色。 |
-| `helperText` | `string` | `''` | 帮助文案。 |
 | `prefixText` | `string` | `''` | 前缀文本。 |
 | `suffixText` | `string` | `''` | 后缀文本。 |
 | `clearable` | `boolean` | `false` | 是否显示清除按钮。 |
 | `maxLength` | `number` | `undefined` | 最大长度。 |
 | `revealed` | `boolean` | `false` | 初始是否明文显示。 |
 | `onRevealChange` | `(revealed: boolean) => void` | `undefined` | 显示/隐藏状态变化回调。 |
-| `fieldHeight` | `number` | 主题默认高度 | 输入框主体高度。总高度、边距和对齐使用通用 `RenderBox` 属性。 |
 
 属性和方法：
 
@@ -391,7 +384,6 @@ const passwordField = new RenderPasswordField({
 | `readonly` | `boolean` | `false` | 只读。 |
 | `disabled` | `boolean` | `false` | 禁用。 |
 | `status` | `FormFieldStatus` | `'default'` | 状态色。 |
-| `helperText` | `string` | `''` | 帮助文案。 |
 | `clearable` | `boolean` | `true` | 是否显示清除按钮。 |
 | `maxLength` | `number` | `undefined` | 最大长度。 |
 
@@ -483,8 +475,6 @@ const contentSearchBox = new RenderSearchBox({
 
 - 默认宽度：父约束为无限宽时使用 `200`。
 - 默认高度：来自主题 `TextInputStyleTokens.height`。
-- `helperText` 会让整体高度增加 `helperGap + helperLineHeight`。
-- `fieldHeight` 只控制输入框主体高度，不直接控制 `helperText` 高度；`height` 是所有组件一致的总高度约束。
 - prefix、suffix、clear button、trailing icon 会占用输入行内空间，值文本会在剩余区域横向滚动。
 
 在表单布局中，推荐用 [FormPanel](../../layouts.md)、[GridPanel](../../layouts.md) 或字段包装组件控制 label 和列宽，不要靠给 TextBox 写固定坐标。

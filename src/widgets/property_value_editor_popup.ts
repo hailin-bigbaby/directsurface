@@ -1,3 +1,4 @@
+import { pointInRect } from '../core/geometry'
 import type { Offset } from '../core/render_object'
 import { PopupManager, clampXToPopupViewport, clampYToPopupViewport, type PopupContext } from '../core/popup_manager'
 import { PopupShell } from '../core/popup_shell'
@@ -431,11 +432,4 @@ export class PropertyValueEditorPopup extends PopupShell {
 
 function quickInsertWidth(label: string, maxWidth: number): number {
   return Math.min(Math.max(48, label.length * 7 + 16), maxWidth)
-}
-
-function pointInRect(point: Offset, rect: { x: number; y: number; w: number; h: number }): boolean {
-  return point.x >= rect.x &&
-    point.x <= rect.x + rect.w &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.h
 }

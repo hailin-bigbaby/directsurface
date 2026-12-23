@@ -1,3 +1,5 @@
+import { runCleanupSteps } from '../core/disposable'
+import type { AnimationClock } from '../animation/animation_clock'
 import { pushSurfaceInnerClip } from './surface_appearance'
 import { PopupManager, type Popup, type PopupContext } from '../core/popup_manager'
 import type { Offset } from '../core/render_object'
@@ -16,10 +18,13 @@ export interface RenderLoadingModalOptions {
 
 export class RenderLoadingModal implements Popup {
   readonly overlayLayer = 'overlay' as const
+  /** @internal */
+  readonly paintInAllWindows = true
 
   private readonly _overlay = new LoadingOverlayController(
     () => PopupManager.instance.requestPaint(),
   )
+  private _clock?: AnimationClock
   private _visible = false
   private _progress: number | undefined
 
@@ -40,13 +45,24 @@ export class RenderLoadingModal implements Popup {
     return this._progress
   }
 
+  private _bindClock(clock?: AnimationClock): void {
+    if (clock === this._clock) return
+    this._clock = clock
+    this._overlay.bindAnimation(clock ? tick => clock.subscribe(tick, () => this._visible) : undefined)
+  }
+
   show(): void {
     if (!this._visible) {
       this._visible = true
-      const clock = PopupManager.instance.context.animationClock
-      this._overlay.bindAnimation(clock ? tick => clock.subscribe(tick, () => this._visible) : undefined)
-      this._overlay.setLoading(true)
-      PopupManager.instance.open(this, { persistent: true })
+      try {
+        PopupManager.instance.open(this, { persistent: true, anchorMode: 'dynamic' })
+        if (!this._visible) return
+        this._bindClock(PopupManager.instance.contextFor(this).animationClock)
+        this._overlay.setLoading(true)
+      } catch (error) {
+        // open() may have pushed its scope before a user blur handler failed.
+        try { this.close() } finally { throw error }
+      }
     }
     PopupManager.instance.bringToFront(this)
     PopupManager.instance.requestPaint()
@@ -66,9 +82,12 @@ export class RenderLoadingModal implements Popup {
   close(): void {
     if (!this._visible) return
     this._visible = false
-    this._overlay.setLoading(false)
-    PopupManager.instance.dismiss(this)
-    PopupManager.instance.requestPaint()
+    runCleanupSteps([
+      () => this._overlay.setLoading(false),
+      () => this._bindClock(undefined),
+      () => PopupManager.instance.dismiss(this),
+      () => PopupManager.instance.requestPaint(),
+    ])
   }
 
   onPointerDown(_event: PointerEvent, _context: PopupContext): void {}
@@ -112,6 +131,7 @@ export class RenderLoadingModal implements Popup {
   paint(context: PaintContext, offset: Offset = { x: 0, y: 0 }): void {
     if (!this._visible) return
     const popupContext = PopupManager.instance.context
+    this._bindClock(popupContext.animationClock)
     const viewport = popupContext.viewport
     if (viewport.width <= 0 || viewport.height <= 0) return
 
@@ -153,8 +173,7 @@ export class RenderLoadingModal implements Popup {
   }
 
   dispose(): void {
-    this.close()
-    this._overlay.dispose()
+    runCleanupSteps([() => this.close(), () => this._overlay.dispose()])
   }
 
   private _panelRect(context: PaintContext, popupContext: PopupContext): {

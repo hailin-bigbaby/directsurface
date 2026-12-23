@@ -1,3 +1,4 @@
+import { pointInRect } from '../core/geometry'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
 import { PopupRenderNode } from '../core/popup_render_surface'
@@ -23,6 +24,7 @@ interface DrawerLayout {
 
 export class RenderDrawer extends PopupSurfaceShell {
   static debugTypeName = 'RenderDrawer'
+  override readonly enablePopupEntranceMotion = false
   title: string
   child?: RenderBox
   side: DrawerSide
@@ -359,19 +361,19 @@ export class RenderDrawer extends PopupSurfaceShell {
 
   private _handleSurfacePointerDown(event: PointerEvent): void {
     const layout = this._layout(PopupManager.instance.context)
-    if (this._pointInRect(event.position, layout.closeRect)) {
+    if (pointInRect(event.position, layout.closeRect)) {
       this._pressedClose = true
       this.requestPopupPaint()
       return
     }
-    if (!this._pointInRect(event.position, layout.panelRect) && this.overlayClosable) {
+    if (!pointInRect(event.position, layout.panelRect) && this.overlayClosable) {
       this.close()
     }
   }
 
   private _handleSurfacePointerMove(event: PointerEvent): void {
     const layout = this._layout(PopupManager.instance.context)
-    const hoveredClose = this._pointInRect(event.position, layout.closeRect)
+    const hoveredClose = pointInRect(event.position, layout.closeRect)
     if (hoveredClose === this._hoveredClose) return
     this._hoveredClose = hoveredClose
     this.requestPopupPaint()
@@ -393,7 +395,7 @@ export class RenderDrawer extends PopupSurfaceShell {
   private _handleSurfacePointerUp(event: PointerEvent): void {
     if (!this._pressedClose) return
     const layout = this._layout(PopupManager.instance.context)
-    const shouldClose = this._pointInRect(event.position, layout.closeRect)
+    const shouldClose = pointInRect(event.position, layout.closeRect)
     this._pressedClose = false
     this.requestPopupPaint()
     if (shouldClose) this.close()
@@ -403,8 +405,4 @@ export class RenderDrawer extends PopupSurfaceShell {
     return false
   }
 
-  private _pointInRect(point: Offset, rect: Rect): boolean {
-    return point.x >= rect.x && point.x <= rect.x + rect.width &&
-      point.y >= rect.y && point.y <= rect.y + rect.height
-  }
 }

@@ -132,12 +132,11 @@ function pointerHarness(lookup: RenderLookupEdit<any>, root: RenderObject = look
 }
 
 describe('RenderLookupEdit', () => {
-  it('delivers independent text clicks and excludes arrow clear decorations and helper text', () => {
+  it('delivers independent text clicks and excludes arrow clear decorations and clicks below the editor', () => {
     setPopupTestContext()
     const lookup = createLookup('DX001')
     lookup.prefixText = '前缀'
     lookup.suffixText = '后缀'
-    lookup.helperText = '帮助'
     lookup.performLayout(constraints, layoutContext)
     const clicks = vi.fn()
     const doubles = vi.fn()
@@ -147,7 +146,7 @@ describe('RenderLookupEdit', () => {
     const layout = (lookup as any)._triggerLayout()
     const center = (rect: { x: number; y: number; w: number; h: number }) => ({ x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 })
     for (const rect of [layout.prefixRect, layout.suffixRect, layout.trailingRect]) doubleClick(center(rect))
-    doubleClick({ x: 10, y: lookup.size.height - 1 })
+    doubleClick({ x: 10, y: lookup.size.height + 5 })
     expect(clicks).not.toHaveBeenCalled()
     expect(doubles).not.toHaveBeenCalled()
     click(center(layout.clearRect))

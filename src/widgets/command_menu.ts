@@ -77,10 +77,12 @@ export function createCommandMenuBarItems(
   source: RenderObject | undefined,
   menus: CommandMenuBarItem[],
 ): CommandMenuBarAdapterResult {
-  const selectionMap: CommandSelectionMap = new Map()
+  const selections = new Map<string, CommandSelectionMap>()
   const items = menus.flatMap<MenuBarItem>(menu => {
     if (menu.visible === false) return []
+    const selectionMap: CommandSelectionMap = new Map()
     const entries = resolveCommandMenuEntries(commandManager, source, menu.items, selectionMap)
+    if (!menu.disabled) selections.set(menu.key, selectionMap)
     return [{
       key: menu.key,
       label: menu.label,
@@ -90,7 +92,10 @@ export function createCommandMenuBarItems(
   })
   return {
     items,
-    onSelect: (_menuKey, itemKey) => executeCommandMenuSelection(commandManager, source, selectionMap, itemKey),
+    onSelect: (menuKey, itemKey) => {
+      const menu = selections.get(menuKey)
+      if (menu) executeCommandMenuSelection(commandManager, source, menu, itemKey)
+    },
   }
 }
 
@@ -111,7 +116,9 @@ export function resolveCommandMenuEntries(
     }
     if (item.kind === 'submenu') {
       if (item.visible === false) continue
-      const children = resolveCommandMenuEntries(commandManager, source, item.items, selectionMap, nextPath)
+      // Keep disabled branches visible without registering actionable descendants.
+      const childSelections = item.disabled ? new Map<string, CommandSelection>() : selectionMap
+      const children = resolveCommandMenuEntries(commandManager, source, item.items, childSelections, nextPath)
       if (children.length === 0) continue
       entries.push({
         key: item.key,
@@ -142,7 +149,7 @@ export function executeCommandMenuSelection(
 ): void {
   const selection = selectionMap.get(key)
   if (!selection || selection.disabled) return
-  void commandManager.execute(selection.commandId, { source, trigger: 'menu' })
+  commandManager.executeFromUI(selection.commandId, { source, trigger: 'menu' })
 }
 
 function resolveCommandMenuEntry(

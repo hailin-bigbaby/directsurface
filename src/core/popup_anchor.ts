@@ -15,6 +15,10 @@ export type PopupAnchor<TAnchor = unknown> =
   | PopupAnchorTarget<TAnchor>
   | PopupAnchorPlacement<TAnchor>
 
+export function snapshotPopupAnchor<T>(anchor: PopupAnchor<T>): PopupAnchor<T> {
+  return 'target' in anchor ? { target: anchor.target, data: anchor.data } : anchor
+}
+
 function resolvePopupAnchorSource<TAnchor>(
   anchor?: PopupAnchor<TAnchor> | null,
 ): { target: PopupAnchorTarget<TAnchor>; data?: TAnchor } | null {

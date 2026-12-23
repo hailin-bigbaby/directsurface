@@ -121,6 +121,17 @@ afterEach(() => {
 })
 
 describe('DockWindowManager', () => {
+  it('preserves unspecified live metadata when reopening a document', () => {
+    const manager = new DockWindowManager()
+    const page = { tabId: 'a', title: 'A', content: new TestDocumentBox() }
+    manager.openDocument({ ...page, dirty: true, closable: false, tooltip: 'tip' })
+    manager.openDocument({ ...page, title: 'Updated' })
+    expect(manager.getDocument('a')).toMatchObject({ title: 'Updated', dirty: true, closable: false, tooltip: 'tip' })
+    manager.openDocument({ ...page, dirty: false })
+    expect(manager.getDocument('a')!.dirty).toBe(false)
+    manager.dispose()
+  })
+
   it('updates split ratios through readonly views and rejects stale or invalid targets', () => {
     const manager = new DockWindowManager()
     manager.openDocument({ tabId: 'a', title: 'A', content: new RenderText('A') })

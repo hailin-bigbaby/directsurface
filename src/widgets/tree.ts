@@ -1,9 +1,11 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 // Tree: 树形组件
 // 支持展开/折叠、节点选中、缩进层级、虚拟滚动
 
+import { intersectRectsOrNull, pointInRect } from '../core/geometry'
 import { runCleanupSteps } from '../core/disposable'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
-import { DrawList } from '../rendering/draw_list'
+import { DrawList, paintTreeExpander } from '../rendering/draw_list'
 import { hitTestScrollbarGeometry, paintHBar, paintVBar, resolveScrollbarViewport, resolveScrollbarGeometryForState, type ScrollbarGeometry, type ScrollbarViewportState } from '../rendering/scrollbar'
 import { TextMeasurer } from '../core/text_measurer'
 import {
@@ -12,6 +14,7 @@ import {
   deriveScrollbarStyle,
   deriveTreeStyle,
   resolveBgColor,
+  resolveContrastText,
   resolveTextColor,
   type CheckboxStyleTokens,
   type InteractionStateFlags,
@@ -28,7 +31,7 @@ import { pointerKey } from '../gestures/pointer_identity'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
 import { calcFixedVirtualRange } from '../virtualization/fixed_virtual_range'
 import { ScrollController } from '../virtualization/scroll_controller'
-import { FocusManager } from '../core/focus_manager'
+import { FocusManager, FocusRegistration } from '../core/focus_manager'
 import type { Focusable } from '../core/focus_manager'
 import type { CopyableSelection } from '../core/clipboard'
 import { ImGuiDarkTheme } from '../theme/default_theme'
@@ -149,7 +152,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   private _disposed = false
   private _ownerScrollRelease?: () => void
   private _focused = false
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this._disposed && !this.disabled && this.visible && this._focusMode !== 'owner')
   private _disabled: boolean
   private _appearance: SurfaceAppearance
   private _rowHeight: number
@@ -233,7 +236,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     }
     this._buildFlatNodes()
     this._recomputeCheckState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get selectionMode(): TreeSelectionMode { return this._selectionMode }
@@ -347,7 +350,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this._disabled = disabled
     this._clearPaintedVisibleNodes()
     if (disabled) this._clearInteractionState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -406,7 +409,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     const y = this.globalOffset.y + index * this._rowHeight - this._scrollY
     const bottom = this.globalOffset.y + this._viewH
     if (y + this._rowHeight <= this.globalOffset.y || y >= bottom) return undefined
-    return intersectTreeRect({ x: this.globalOffset.x, y, width: this._viewW, height: this._rowHeight },
+    return intersectRectsOrNull({ x: this.globalOffset.x, y, width: this._viewW, height: this._rowHeight },
       { x: this.globalOffset.x, y: this.globalOffset.y, width: this._viewW, height: this._viewH }) ?? undefined
   }
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
@@ -625,7 +628,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
         const arrowY = rowY + this._rowHeight / 2
         this._drawLevelLines(dl, flat, x - this._scrollX, rowY, arrowY, rowLayout.arrowX, s)
         if (flat.hasChildren) {
-          this._drawExpandArrow(dl, arrowX, arrowY, flat.expanded, s)
+          paintTreeExpander(dl, arrowX, arrowY, flat.expanded, s.fontSize, resolveTextColor(s.arrowText, 'normal'))
         }
 
         if (rowLayout.checkboxRect) {
@@ -702,7 +705,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
         }
 
         if (!this.disabled) {
-          const clipped = intersectTreeRect({
+          const clipped = intersectRectsOrNull({
             x,
             y: rowY,
             width: contentW,
@@ -762,37 +765,17 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     theme: ResolvedTheme,
     style: TreeStyleTokens,
   ): void {
+    const background = resolveBgColor(style.rowBg, rowState)
     let cursorX = x
     for (const token of tokens) {
       if (!token.text) continue
       const tokenColor = style.labelTokenText[token.kind] ?? fallbackColor
       const color = !isSelectable
         ? blendColor(tokenColor, theme.textDisabled, rowState.hovered ? 0.45 : 0.62)
-        : tokenColor
+        : resolveContrastText(theme, background, tokenColor, style.panelBg)
       dl.fillText(token.text, cursorX, y, color, style.fontSize, style.fontFamily, 'left', 'middle')
       cursorX += dl.measureText(token.text, style.fontSize, style.fontFamily).width
     }
-  }
-
-  private _drawExpandArrow(dl: DrawList, x: number, y: number, expanded: boolean, style: TreeStyleTokens): void {
-    const size = style.fontSize * 0.5
-    const color = resolveTextColor(style.arrowText, 'normal')
-    const ctx = (dl as any).ctx as CanvasRenderingContext2D
-    ctx.save()
-    ctx.fillStyle = `rgba(${color.r},${color.g},${color.b},${color.a})`
-    ctx.beginPath()
-    if (expanded) {
-      ctx.moveTo(x - size, y - size * 0.5)
-      ctx.lineTo(x + size, y - size * 0.5)
-      ctx.lineTo(x, y + size * 0.5)
-    } else {
-      ctx.moveTo(x - size * 0.5, y - size)
-      ctx.lineTo(x + size * 0.5, y)
-      ctx.lineTo(x - size * 0.5, y + size)
-    }
-    ctx.closePath()
-    ctx.fill()
-    ctx.restore()
   }
 
   private _drawLevelLines(
@@ -1105,7 +1088,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   handleOwnedKeyDown(event: KeyboardEvent): boolean {
-    if (this._focusMode !== 'owner' || this._disposed || this.disabled || !this._ownerVisible() || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+    if (this._focusMode !== 'owner' || this._disposed || this.disabled || !this._ownerVisible() || event.defaultPrevented || isImeCompositionKey(event) ||
       event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key) && !(this._selectionMode === 'check' && event.key === ' ')) return false
     if (!this._ownerNavigationActive) {
@@ -1533,10 +1516,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   private _disposeTree(): void {
-    if (this._focusRegistered && typeof window !== 'undefined') {
-      FocusManager.instance.unregister(this)
-      this._focusRegistered = false
-    }
+    this._focusRegistration.release()
     this._vScrollbarController.reset()
     this._hScrollbarController.reset()
     this._hoveredKey = ''
@@ -1554,7 +1534,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   protected override onVisibilityChanged(_visible: boolean): void {
     this._clearPaintedVisibleNodes()
     if (!this.visible) this._clearInteractionState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   private _clearInteractionState(): void {
@@ -1573,34 +1553,4 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     if (this._focusMode === 'owner') this._releaseOwnerScroll()
   }
 
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this._disposed || this.disabled || !this.visible || this._focusMode === 'owner') {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
-  }
-}
-
-function intersectTreeRect(first: Rect, second: Rect): Rect | null {
-  const left = Math.max(first.x, second.x)
-  const top = Math.max(first.y, second.y)
-  const right = Math.min(first.x + first.width, second.x + second.width)
-  const bottom = Math.min(first.y + first.height, second.y + second.height)
-  if (right <= left || bottom <= top) return null
-  return { x: left, y: top, width: right - left, height: bottom - top }
-}
-
-function pointInRect(point: Offset, rect: { x: number; y: number; w: number; h: number }): boolean {
-  return point.x >= rect.x &&
-    point.x <= rect.x + rect.w &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.h
 }

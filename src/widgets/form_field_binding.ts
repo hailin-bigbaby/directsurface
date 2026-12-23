@@ -12,7 +12,6 @@ import type { FormFieldStatus } from './form_field_shell'
 import {
   supportsValueEditorCancel,
   supportsValueEditorCommit,
-  supportsValueEditorHelperText,
   supportsValueEditorStatus,
   type ValueEditor,
   type ValueEditorValueChange,
@@ -119,13 +118,6 @@ export class FormBindingBag<TModel extends object> implements Disposable {
   }
 }
 
-interface ValidationPresentationTarget {
-  getStatus(): FormFieldStatus
-  setStatus(status: FormFieldStatus): void
-  getMessage(): string
-  setMessage(message: string): void
-}
-
 class BoundFormField<
   TModel extends object,
   TField extends keyof TModel,
@@ -139,7 +131,7 @@ class BoundFormField<
     right: TModel[TField],
   ) => boolean
   private readonly _pendingIssueSource = `form-binding:pending:${nextBindingSourceId++}`
-  private readonly _presentation: ValidationPresentationTarget | null
+  private readonly _statusTarget: { status: FormFieldStatus } | null
   private readonly _baselineStatus: FormFieldStatus | null
   private readonly _baselineMessage: string | null
   private _lastPresentedStatus: FormFieldStatus | null = null
@@ -160,12 +152,9 @@ class BoundFormField<
   ) {
     this._validateOn = resolveValidateOn(this._options)
     this._valueEquals = this._options.valueEquals ?? defaultValueEquality
-    this._presentation = resolvePresentationTarget(
-      this._editor,
-      this._options.presenter,
-    )
-    this._baselineStatus = this._presentation?.getStatus() ?? null
-    this._baselineMessage = this._presentation?.getMessage() ?? null
+    this._statusTarget = this._options.presenter ?? (supportsValueEditorStatus(this._editor) ? this._editor : null)
+    this._baselineStatus = this._statusTarget?.status ?? null
+    this._baselineMessage = this._options.presenter?.message ?? null
 
     try {
       this._syncEditorFromSession(this._form.getValue(this._field))
@@ -317,7 +306,7 @@ class BoundFormField<
   }
 
   private _syncPresentation(): void {
-    if (this._disposed || !this._presentation || this._form.disposed) return
+    if (this._disposed || !this._statusTarget || this._form.disposed) return
     const issue = this._form.errors.firstIssue({
       field: this._field,
       severity: 'error',
@@ -331,31 +320,25 @@ class BoundFormField<
     }
 
     const status = issue.severity === 'error' ? 'error' : 'warning'
-    this._presentation.setStatus(status)
-    this._presentation.setMessage(issue.message)
-    this._lastPresentedStatus = status
-    this._lastPresentedMessage = issue.message
+    if (status !== this._lastPresentedStatus) {
+      this._statusTarget.status = status
+      this._lastPresentedStatus = status
+    }
+    const presenter = this._options.presenter
+    if (presenter && issue.message !== this._lastPresentedMessage) {
+      presenter.message = issue.message
+      this._lastPresentedMessage = issue.message
+    }
   }
 
   private _restorePresentation(): void {
-    if (
-      !this._presentation
-      || this._baselineStatus === null
-      || this._baselineMessage === null
-    ) {
-      return
+    if (this._statusTarget && this._baselineStatus !== null &&
+        this._statusTarget.status === this._lastPresentedStatus) {
+      this._statusTarget.status = this._baselineStatus
     }
-    if (
-      this._lastPresentedStatus !== null
-      && this._presentation.getStatus() === this._lastPresentedStatus
-    ) {
-      this._presentation.setStatus(this._baselineStatus)
-    }
-    if (
-      this._lastPresentedMessage !== null
-      && this._presentation.getMessage() === this._lastPresentedMessage
-    ) {
-      this._presentation.setMessage(this._baselineMessage)
+    const presenter = this._options.presenter
+    if (presenter && this._baselineMessage !== null && presenter.message === this._lastPresentedMessage) {
+      presenter.message = this._baselineMessage
     }
     this._lastPresentedStatus = null
     this._lastPresentedMessage = null
@@ -382,36 +365,6 @@ function resolveValidateOn<
     ))
   }
   return DEFAULT_VALIDATE_ON
-}
-
-function resolvePresentationTarget<
-  TValue,
-  TReason extends string,
-  TDetail,
->(
-  editor: ValueEditor<TValue, TReason, TDetail>,
-  presenter?: FormFieldIssuePresenter,
-): ValidationPresentationTarget | null {
-  if (presenter) {
-    return {
-      getStatus: () => presenter.status,
-      setStatus: status => { presenter.status = status },
-      getMessage: () => presenter.message,
-      setMessage: message => { presenter.message = message },
-    }
-  }
-  if (
-    !supportsValueEditorStatus(editor)
-    || !supportsValueEditorHelperText(editor)
-  ) {
-    return null
-  }
-  return {
-    getStatus: () => editor.status,
-    setStatus: status => { editor.status = status },
-    getMessage: () => editor.helperText,
-    setMessage: message => { editor.helperText = message },
-  }
 }
 
 function defaultValueEquality<TValue>(left: TValue, right: TValue): boolean {

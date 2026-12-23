@@ -1,4 +1,8 @@
 import { DrawList } from '../rendering/draw_list'
+import { paintSingleLineText } from '../rendering/text_painter'
+import { AnimationController } from '../animation/animation_controller'
+import { Curves } from '../animation/curves'
+import { DefaultThemeMotion, resolveThemeMotion, rgba } from '../theme/theme'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset, Rect } from '../core/render_object'
 import { RenderObject } from '../core/render_object'
@@ -45,6 +49,8 @@ export class RenderSegmentedControl extends FocusableControl implements
   private _pressedValue = ''
   private _focusedValue = ''
   private _segments: SegmentLayout[] = []
+  private _thumbFrom: { x: number; width: number } | null = null
+  private readonly _thumbAnim: AnimationController
   private readonly _valueEditorEvents = new ValueEditorEventEmitter<
     string,
     SegmentedControlValueChangeReason,
@@ -63,6 +69,12 @@ export class RenderSegmentedControl extends FocusableControl implements
     this._disabled = options.disabled ?? false
     this._focusedValue = this._value || this._firstEnabledValue()
     this.onChange = options.onChange
+    this._thumbAnim = new AnimationController({
+      initialValue: 1,
+      duration: DefaultThemeMotion.fastDuration,
+      curve: Curves.easeOut,
+    })
+    this._thumbAnim.addListener(() => this.markNeedsPaint())
   }
 
   get value(): string {
@@ -73,6 +85,7 @@ export class RenderSegmentedControl extends FocusableControl implements
     if (this._value === value) return
     this._value = value
     this._focusedValue = value || this._focusedValue
+    this._finishThumbAnimation()
     this.markNeedsPaint()
   }
 
@@ -109,6 +122,7 @@ export class RenderSegmentedControl extends FocusableControl implements
     this.options = options
     this._value = options.some(option => option.value === value) ? value : this._firstEnabledValue()
     this._focusedValue = this._value || this._firstEnabledValue()
+    this._finishThumbAnimation()
     this.markNeedsLayout()
     if (this._value !== previousValue) {
       this._valueEditorEvents.emitValueChange({
@@ -129,20 +143,80 @@ export class RenderSegmentedControl extends FocusableControl implements
       constraints.minWidth,
       Math.min(constraints.maxWidth, constraints.maxWidth === Infinity ? naturalWidth : naturalWidth),
     )
+    const nextHeight = Math.max(constraints.minHeight, Math.min(constraints.maxHeight, style.height))
+    const prevWidth = this.size.width
+    const prevHeight = this.size.height
     this.size = {
       width,
-      height: Math.max(constraints.minHeight, Math.min(constraints.maxHeight, style.height)),
+      height: nextHeight,
     }
-    this._segments = this._layoutSegments(style, this.size.width, this.size.height)
+    const nextSegments = this._layoutSegments(style, this.size.width, this.size.height)
+    const geometryChanged =
+      prevWidth !== width ||
+      prevHeight !== nextHeight ||
+      nextSegments.length !== this._segments.length ||
+      nextSegments.some((seg, i) => {
+        const prev = this._segments[i]
+        return !prev || prev.rect.x !== seg.rect.x || prev.rect.width !== seg.rect.width
+      })
+    this._segments = nextSegments
+    if (geometryChanged || (context.theme.contrastMode === 'high' && (this._thumbAnim.isAnimating || this._thumbFrom !== null))) {
+      this._finishThumbAnimation()
+    }
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    const motion = resolveThemeMotion(context.theme)
+    this._thumbAnim.duration = motion.fastDuration
+    if (context.theme.contrastMode === 'high' && (this._thumbFrom !== null || this._thumbAnim.isAnimating)) {
+      this._thumbFrom = null
+      this._thumbAnim.stop()
+    }
     const style = deriveSegmentedControlStyle(context.theme)
     const dl = new DrawList(context)
     const radius = Math.min(style.borderRadius, this.size.height / 2)
-    dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, style.containerBg, radius)
-    if (style.borderWidth > 0) {
-      dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, style.containerBorder, style.borderWidth, radius)
+    dl.fillAndStrokeRect(
+      offset.x,
+      offset.y,
+      this.size.width,
+      this.size.height,
+      style.containerBg,
+      style.borderWidth > 0 ? style.containerBorder : undefined,
+      style.borderWidth,
+      radius,
+    )
+
+    // Paint sliding/floating selected pill thumb first so hover/text/focus layer cleanly over it.
+    const selectedSegment = this._segments.find(segment => segment.option.value === this._value)
+    if (selectedSegment) {
+      const isSelectedDisabled = this.isDisabled || !!selectedSegment.option.disabled
+      const selectedState = {
+        disabled: isSelectedDisabled,
+        selected: true,
+        pressed: selectedSegment.option.value === this._pressedValue,
+        hovered: selectedSegment.option.value === this._hoveredValue,
+        focused: this.isFocusVisible && selectedSegment.option.value === this._focusValue(),
+      }
+      const pillBg = resolveBgColor(style.segmentBg, selectedState)
+      const inset = 2
+      const currentPill = this._currentPillRect() ?? { x: selectedSegment.rect.x, width: selectedSegment.rect.width }
+      const clampedLeft = Math.max(0, Math.min(this.size.width, currentPill.x))
+      const clampedRight = Math.max(clampedLeft, Math.min(this.size.width, currentPill.x + currentPill.width))
+      const pillX = offset.x + clampedLeft + inset
+      const pillY = offset.y + selectedSegment.rect.y + inset
+      const pillW = Math.max(0, clampedRight - clampedLeft - inset * 2)
+      const pillH = Math.max(0, selectedSegment.rect.height - inset * 2)
+      const pillRadius = Math.max(0, radius - 1.5)
+      if (pillBg.a > 0 && pillW > 0 && pillH > 0) {
+        dl.pushRoundedClip(offset.x, offset.y, this.size.width, this.size.height, radius)
+        if (!isSelectedDisabled) {
+          dl.outerShadow(pillX, pillY, pillW, pillH, 3, rgba(0, 0, 0, 0.12), pillRadius, 0, 1)
+          dl.fillAndStrokeRect(pillX, pillY, pillW, pillH, pillBg, style.selectedBorder, 1, pillRadius)
+        } else {
+          dl.fillRect(pillX, pillY, pillW, pillH, pillBg, pillRadius)
+        }
+        dl.popClip()
+      }
     }
 
     for (let index = 0; index < this._segments.length; index += 1) {
@@ -161,26 +235,40 @@ export class RenderSegmentedControl extends FocusableControl implements
         hovered: isHovered,
         focused: this.isFocusVisible && segment.option.value === this._focusValue(),
       }
-      const bg = resolveBgColor(style.segmentBg, state)
-      if (bg.a > 0) {
-        dl.fillRect(x + 1, y + 1, Math.max(0, rect.width - 2), Math.max(0, rect.height - 2), bg, this._segmentRadius(index, radius))
+      if (!isSelected) {
+        const bg = resolveBgColor(style.segmentBg, state)
+        const inset = 1
+        const segW = Math.max(0, rect.width - inset * 2)
+        const segH = Math.max(0, rect.height - inset * 2)
+        const segRadius = Math.max(0, radius - 0.5)
+        if (bg.a > 0 && segW > 0 && segH > 0) {
+          dl.fillRect(x + inset, y + inset, segW, segH, bg, segRadius)
+        }
       }
       if (index > 0 && !isSelected && this._segments[index - 1]?.option.value !== this._value) {
-        dl.line(x, y + 4, x, y + rect.height - 4, style.separator, 1)
+        dl.line(x, y + 6, x, y + rect.height - 6, style.separator, 1)
       }
       if (this.isFocused && segment.option.value === this._focusValue() && !isDisabled) {
         paintFocusRing(dl, style.focusedBorder, x + 1, y + 1, Math.max(0, rect.width - 2), Math.max(0, rect.height - 2), this._segmentRadius(index, radius))
       }
-      dl.fillText(
-        segment.option.label,
-        x + rect.width / 2,
-        y + rect.height / 2,
-        resolveTextColor(style.segmentText, state),
-        style.fontSize,
-        style.fontFamily,
-        'center',
-        'middle',
-      )
+      const textPadX = Math.min(4, Math.floor(rect.width / 6))
+      const maxTextW = Math.max(0, rect.width - textPadX * 2)
+      if (maxTextW > 0) {
+        dl.pushClip(x + textPadX, y, maxTextW, rect.height)
+        paintSingleLineText(dl, {
+          text: segment.option.label,
+          x: x + rect.width / 2,
+          y: y + rect.height / 2,
+          maxWidth: maxTextW,
+          color: resolveTextColor(style.segmentText, state),
+          fontSize: style.fontSize,
+          fontFamily: style.fontFamily,
+          align: 'center',
+          baseline: 'middle',
+          fontWeight: isSelected ? style.selectedFontWeight : style.fontWeight,
+        })
+        dl.popClip()
+      }
     }
   }
 
@@ -272,6 +360,12 @@ export class RenderSegmentedControl extends FocusableControl implements
     if (!disabled) return
     this._hoveredValue = ''
     this._pressedValue = ''
+    this._finishThumbAnimation()
+  }
+
+  protected override onVisibilityChanged(visible: boolean): void {
+    super.onVisibilityChanged(visible)
+    if (!visible) this._finishThumbAnimation()
   }
 
   debugState(): {
@@ -290,7 +384,7 @@ export class RenderSegmentedControl extends FocusableControl implements
 
   private _measureSegments(style: SegmentedControlStyleTokens): SegmentLayout[] {
     return this.options.map(option => {
-      const labelWidth = TextMeasurer.measureWidth(option.label, style.fontSize, style.fontFamily)
+      const labelWidth = TextMeasurer.measureWidth(option.label, style.fontSize, style.fontFamily, style.selectedFontWeight)
       return {
         option,
         rect: {
@@ -307,11 +401,14 @@ export class RenderSegmentedControl extends FocusableControl implements
     const measured = this._measureSegments(style)
     if (measured.length === 0) return []
     const naturalWidth = measured.reduce((sum, segment) => sum + segment.rect.width, 0)
-    const extraPerSegment = Math.max(0, (width - naturalWidth) / measured.length)
+    const scale = naturalWidth > width && naturalWidth > 0 ? width / naturalWidth : 1
+    const extraPerSegment = scale < 1 ? 0 : Math.max(0, (width - naturalWidth) / measured.length)
     let x = 0
     return measured.map((segment, index) => {
       const isLast = index === measured.length - 1
-      const segmentWidth = isLast ? Math.max(0, width - x) : segment.rect.width + extraPerSegment
+      const segmentWidth = isLast
+        ? Math.max(0, width - x)
+        : Math.max(0, segment.rect.width * scale + extraPerSegment)
       const rect = { x, y: 0, width: segmentWidth, height }
       x += segmentWidth
       return { option: segment.option, rect }
@@ -346,7 +443,20 @@ export class RenderSegmentedControl extends FocusableControl implements
       return
     }
     const previousValue = this._value
+    const startRect = this._currentPillRect() ?? this._segments.find(segment => segment.option.value === previousValue)?.rect ?? null
     this._value = value
+    if (
+      startRect &&
+      this._segments.some(segment => segment.option.value === value) &&
+      this.currentTheme.contrastMode !== 'high' &&
+      typeof requestAnimationFrame === 'function'
+    ) {
+      this._thumbFrom = { x: startRect.x, width: startRect.width }
+      this._thumbAnim.resetValue(0)
+      this._thumbAnim.forward()
+    } else {
+      this._finishThumbAnimation()
+    }
     runCleanupSteps([
       () => this.onChange?.(value),
       () => this._valueEditorEvents.emitValueChange({
@@ -381,6 +491,24 @@ export class RenderSegmentedControl extends FocusableControl implements
     return [...this.options].reverse().find(option => !option.disabled)?.value ?? ''
   }
 
+  private _currentPillRect(): { x: number; width: number } | null {
+    const selected = this._segments.find(segment => segment.option.value === this._value)
+    if (!selected) return null
+    const t = this._thumbAnim.value
+    if (this._thumbFrom && t < 1) {
+      return {
+        x: this._thumbFrom.x + (selected.rect.x - this._thumbFrom.x) * t,
+        width: this._thumbFrom.width + (selected.rect.width - this._thumbFrom.width) * t,
+      }
+    }
+    return { x: selected.rect.x, width: selected.rect.width }
+  }
+
+  private _finishThumbAnimation(): void {
+    this._thumbFrom = null
+    this._thumbAnim.resetValue(1)
+  }
+
   private _isDisabledValue(value: string): boolean {
     const option = this.options.find(option => option.value === value)
     return option ? option.disabled === true : true
@@ -388,6 +516,7 @@ export class RenderSegmentedControl extends FocusableControl implements
 
   dispose(): void {
     runCleanupSteps([
+      () => this._thumbAnim.dispose(),
       () => this._valueEditorEvents.dispose(),
       () => super.dispose(),
       () => { this.onChange = undefined },

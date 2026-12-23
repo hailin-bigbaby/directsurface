@@ -173,6 +173,25 @@ describe('RenderObject pipeline ownership', () => {
     expect(parent.parent).toBeUndefined()
   })
 
+  it('keeps committed layout metrics across measurement and failed layout only for this owner', () => {
+    class MetricNode extends TestNode {
+      get metrics() { return this.themeForLayoutMetrics() }
+    }
+    const node = new MetricNode()
+    const local = { ...ImGuiDarkTheme, fontSize: 13 }
+    node.attach(new PipelineOwner({}, ImGuiDarkTheme))
+    node.layout(constraints, false, { theme: local })
+    node.measure(constraints, { theme: ImGuiLightTheme })
+    expect(node.metrics).toBe(local)
+    vi.spyOn(node, 'performLayout').mockImplementationOnce(() => { throw new Error('layout failed') })
+    expect(() => node.layout(constraints)).toThrow('layout failed')
+    expect(node.metrics).toBe(local)
+    node.detach()
+    node.attach(new PipelineOwner({}, ImGuiLightTheme))
+    expect(node.metrics).toBe(ImGuiLightTheme)
+    node.dispose()
+  })
+
   it('collapses invisible nodes out of layout paint and hit testing', () => {
     const node = new TestNode()
     node.visible = false

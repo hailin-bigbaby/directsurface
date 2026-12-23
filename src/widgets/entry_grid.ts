@@ -1,12 +1,14 @@
+import { attachLayoutChild } from '../layout/child_attachment'
 import { TextMeasurer } from '../core/text_measurer'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject } from '../core/render_object'
 import { FocusManager, type Focusable } from '../core/focus_manager'
-import { RenderBox, resolveChildLayout } from '../layout/render_box'
+import { alignmentOffset, RenderBox, resolveChildLayout } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import { deriveEntryGridStyle } from '../theme/component_styles'
 import type { PaintContext } from '../rendering/paint_context'
-import { RenderFormField } from './form_field'
+import { formFieldPaintContext } from './form_field_shell'
+import { RenderFormField, FormFieldRow } from './form_field'
 
 export interface EntryGridTrackOptions {
   min?: number
@@ -152,7 +154,7 @@ export class RenderEntryGrid extends RenderBox {
   insertChild(index: number, child: RenderBox, data: EntryGridChildData = {}): void {
     this._assertInsertionIndex(index)
     this._assertCanAdopt(child)
-    this._adopt(child)
+    attachLayoutChild(this, child)
     this._children.splice(index, 0, child)
     this._childData.set(child, this._normalizeChildData(data))
     this._syncValidationPresentationOverride(child)
@@ -189,7 +191,7 @@ export class RenderEntryGrid extends RenderBox {
     if (index < 0) return false
     if (current === next) return this.setChildData(current, data)
     this._assertCanAdopt(next)
-    this._adopt(next)
+    attachLayoutChild(this, next)
     this._children[index] = next
     this._childData.delete(current)
     this._childData.set(next, this._normalizeChildData(data))
@@ -253,6 +255,7 @@ export class RenderEntryGrid extends RenderBox {
     }
 
     const rowHeights: number[] = []
+    const rows: FormFieldRow[] = []
     for (let index = 0; index < visibleChildren.length; index += 1) {
       const child = visibleChildren[index]!
       const placement = placements[index]!
@@ -266,7 +269,10 @@ export class RenderEntryGrid extends RenderBox {
       child.layout(childLayout.constraints, true, context)
 
       if (placement.rowSpan === 1) {
-        rowHeights[placement.row] = Math.max(rowHeights[placement.row] ?? 0, child.outerSize.height)
+        const height = child instanceof RenderFormField
+          ? (rows[placement.row] ??= new FormFieldRow()).include(child)
+          : child.outerSize.height
+        rowHeights[placement.row] = Math.max(rowHeights[placement.row] ?? 0, height)
         continue
       }
 
@@ -301,13 +307,20 @@ export class RenderEntryGrid extends RenderBox {
       }
       if (index < rowHeights.length - 1) cursorY += rowGap
     }
-    this._feedbackLayouts = feedbackLayouts
+    if (context.pass !== 'measure') this._feedbackLayouts = feedbackLayouts
 
     for (let index = 0; index < visibleChildren.length; index += 1) {
       const child = visibleChildren[index]!
       const placement = placements[index]!
       const spanHeight = this._spanExtent(rowHeights, placement.row, placement.rowSpan, rowGap)
       const childWidth = this._spanExtent(columnWidths, placement.col, placement.columnSpan, columnGap)
+      const slot = {
+        x: columnOffsets[placement.col] ?? 0,
+        y: rowOffsets[placement.row] ?? 0,
+        width: childWidth,
+        height: spanHeight,
+      }
+      if (placement.rowSpan === 1 && child instanceof RenderFormField && rows[placement.row]?.place(child, slot)) continue
       const childLayout = resolveChildLayout(
         child,
         { minWidth: childWidth, maxWidth: childWidth, minHeight: spanHeight, maxHeight: spanHeight },
@@ -315,12 +328,7 @@ export class RenderEntryGrid extends RenderBox {
         placement.rowSpan > 1 ? 'start' : 'center',
       )
       child.layout(childLayout.constraints, true, context)
-      child.positionInSlot({
-        x: columnOffsets[placement.col] ?? 0,
-        y: rowOffsets[placement.row] ?? 0,
-        width: childWidth,
-        height: spanHeight,
-      }, childLayout.horizontalAlignment, childLayout.verticalAlignment)
+      child.positionInSlot(slot, childLayout.horizontalAlignment, childLayout.verticalAlignment)
     }
 
     const totalHeight = rowOffsets.length > 0
@@ -544,11 +552,11 @@ export class RenderEntryGrid extends RenderBox {
       const targetRow = placement.row + placement.rowSpan - 1
       const spanWidth = this._spanExtent(columnWidths, placement.col, placement.columnSpan, columnGap)
       const spanX = columnOffsets[placement.col] ?? 0
-      const rawEditorInsetX = child.child ? child.child.offset.x : 0
-      const editorInsetX = Number.isFinite(rawEditorInsetX)
-        ? Math.max(0, Math.min(spanWidth, rawEditorInsetX))
-        : 0
-      const editorWidth = Math.max(0, spanWidth - editorInsetX)
+      // Feedback is measured before the final row positions are assigned.
+      const fieldInset = child.margin.left +
+        alignmentOffset(spanWidth, child.outerSize.width, child.resolveHorizontalAlignment('stretch'))
+      const editorInsetX = Math.max(0, fieldInset + (child.child?.offset.x ?? 0))
+      const editorWidth = Math.max(0, Math.min(spanWidth, fieldInset + child.size.width) - editorInsetX)
       const minReadableContentWidth = Math.max(
         TextMeasurer.measureWidth('W', style.feedbackFontSize, context.theme.fontFamily),
         TextMeasurer.measureWidth('国', style.feedbackFontSize, context.theme.fontFamily),
@@ -556,7 +564,7 @@ export class RenderEntryGrid extends RenderBox {
       const useEditorLane = editorWidth - style.feedbackPaddingX * 2 >= minReadableContentWidth
       const x = spanX + (useEditorLane ? editorInsetX : 0)
       const width = useEditorLane ? editorWidth : Math.max(0, spanWidth)
-      const text = `${child.label}: ${child.message}`
+      const text = child.label ? `${child.label}: ${child.message}` : child.message
       const lines = this._wrapFeedbackLines(
         text,
         Math.max(0, width - style.feedbackPaddingX * 2),
@@ -635,6 +643,7 @@ export class RenderEntryGrid extends RenderBox {
   }
 
   private _paintFeedback(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const style = deriveEntryGridStyle(context.theme)
     const dl = new DrawList(context)
     for (const layouts of this._feedbackLayouts.values()) {
@@ -734,16 +743,6 @@ export class RenderEntryGrid extends RenderBox {
     }
     if (child.owner !== undefined) {
       throw new Error('RenderEntryGrid cannot adopt a child that is already attached to a render tree')
-    }
-  }
-
-  private _adopt(child: RenderBox): void {
-    child.parent = this
-    try {
-      if (this.owner && !child.owner) child.attach(this.owner)
-    } catch (error) {
-      child.parent = undefined
-      throw error
     }
   }
 

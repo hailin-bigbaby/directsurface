@@ -1,3 +1,4 @@
+import { consumePromiseRejection, isAsyncFunction, isPromiseLike } from './promise_utils'
 // Store: 轻量级响应式状态管理
 // 状态变化自动通知订阅者，驱动重绘
 
@@ -174,22 +175,4 @@ export class Store<S extends object> {
 
 export function createStore<S extends object>(initialState: S): Store<S> {
   return new Store(initialState)
-}
-
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  if (
-    (typeof value !== 'object' || value === null)
-    && typeof value !== 'function'
-  ) {
-    return false
-  }
-  return typeof (value as { then?: unknown }).then === 'function'
-}
-
-function isAsyncFunction(value: Function): boolean {
-  return value.constructor?.name === 'AsyncFunction'
-}
-
-function consumePromiseRejection(value: PromiseLike<unknown>): void {
-  Promise.resolve(value).catch(() => {})
 }

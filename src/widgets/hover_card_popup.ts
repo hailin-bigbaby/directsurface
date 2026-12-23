@@ -1,5 +1,8 @@
+import { insetRect, intersectRects, rectsStrictlyIntersect } from '../core/geometry'
 import {
   resolveAnchoredPopupRect,
+  normalizeRect,
+  finiteNonNegative,
   type AnchoredPopupOverflowPreference,
   type AnchoredPopupPlacement,
 } from '../core/anchored_popup_layout'
@@ -12,7 +15,7 @@ import {
   resolvePopupAnchorRect,
   resolvePopupAnchorTarget,
   type PopupAnchor,
-  type PopupAnchorPlacement,
+  snapshotPopupAnchor,
 } from '../core/popup_anchor'
 import {
   PopupManager,
@@ -46,6 +49,7 @@ export interface HoverCardPopupOptions {
   placement?: AnchoredPopupPlacement
   fallbackPlacements?: readonly AnchoredPopupPlacement[]
   overflowPreference?: AnchoredPopupOverflowPreference
+  contentPadding?: number
   gap?: number
   inset?: number
   minWidth?: number
@@ -81,6 +85,7 @@ interface NormalizedHoverCardPopupOptions {
   placement: AnchoredPopupPlacement
   fallbackPlacements?: readonly AnchoredPopupPlacement[]
   overflowPreference: AnchoredPopupOverflowPreference
+  contentPadding?: number
   gap: number
   inset: number
   minWidth: number
@@ -519,7 +524,7 @@ export class HoverCardPopup extends PopupSurfaceShell {
     const panelBoundary = insetRect(rawBoundary, options.inset + shadowExtent)
     const maxPanelWidth = Math.min(panelBoundary.width, options.maxWidth)
     const maxPanelHeight = Math.min(panelBoundary.height, options.maxHeight)
-    const padding = Math.max(0, style.padding)
+    const padding = options.contentPadding ?? Math.max(0, style.padding)
     const measurePanel = (widthLimit: number, heightLimit: number): { width: number; height: number } | null => {
       const maxContentWidth = widthLimit - padding * 2
       const maxContentHeight = heightLimit - padding * 2
@@ -622,6 +627,7 @@ export class HoverCardPopup extends PopupSurfaceShell {
       options.inset,
       options.minWidth,
       options.maxWidth,
+      options.contentPadding,
       options.maxHeight,
     ].join('|')
   }
@@ -652,27 +658,15 @@ function normalizeHoverCardPopupOptions(options: HoverCardPopupOptions): Normali
     placement: options.placement ?? 'bottom-start',
     fallbackPlacements: options.fallbackPlacements ? [...options.fallbackPlacements] : undefined,
     overflowPreference: options.overflowPreference ?? 'largest-space',
-    gap: normalizeNonNegative(options.gap, 6),
-    inset: normalizeNonNegative(options.inset, 4),
-    minWidth: normalizeNonNegative(options.minWidth, 220),
+    contentPadding: options.contentPadding === undefined ? undefined : finiteNonNegative(options.contentPadding, 12),
+    gap: finiteNonNegative(options.gap, 6),
+    inset: finiteNonNegative(options.inset, 4),
+    minWidth: finiteNonNegative(options.minWidth, 220),
     maxWidth: normalizePositive(options.maxWidth, 560),
     maxHeight: normalizePositive(options.maxHeight, 360),
-    closeDelayMs: normalizeNonNegative(options.closeDelayMs, 150),
+    closeDelayMs: finiteNonNegative(options.closeDelayMs, 150),
     onDismiss: options.onDismiss,
   }
-}
-
-function snapshotPopupAnchor(anchor: PopupAnchor): PopupAnchor {
-  if (typeof anchor === 'object' && anchor !== null && 'target' in anchor) {
-    const placement = anchor as PopupAnchorPlacement
-    return { target: placement.target, data: placement.data }
-  }
-  return anchor
-}
-
-function normalizeNonNegative(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback
-  return Math.max(0, value)
 }
 
 function normalizePositive(value: number | undefined, fallback: number): number {
@@ -680,39 +674,6 @@ function normalizePositive(value: number | undefined, fallback: number): number 
   return value
 }
 
-function normalizeRect(rect: Rect): Rect {
-  return {
-    x: Number.isFinite(rect.x) ? rect.x : 0,
-    y: Number.isFinite(rect.y) ? rect.y : 0,
-    width: Number.isFinite(rect.width) ? Math.max(0, rect.width) : 0,
-    height: Number.isFinite(rect.height) ? Math.max(0, rect.height) : 0,
-  }
-}
-
 function normalizeRectFromAnchor(rect: { x: number; y: number; w: number; h: number }): Rect {
   return normalizeRect({ x: rect.x, y: rect.y, width: rect.w, height: rect.h })
-}
-
-function intersectRects(first: Rect, second: Rect): Rect {
-  const x = Math.max(first.x, second.x)
-  const y = Math.max(first.y, second.y)
-  const right = Math.min(first.x + first.width, second.x + second.width)
-  const bottom = Math.min(first.y + first.height, second.y + second.height)
-  return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) }
-}
-
-function insetRect(rect: Rect, inset: number): Rect {
-  return {
-    x: rect.x + inset,
-    y: rect.y + inset,
-    width: Math.max(0, rect.width - inset * 2),
-    height: Math.max(0, rect.height - inset * 2),
-  }
-}
-
-function rectsStrictlyIntersect(first: Rect, second: Rect): boolean {
-  return first.x < second.x + second.width &&
-    first.x + first.width > second.x &&
-    first.y < second.y + second.height &&
-    first.y + first.height > second.y
 }

@@ -1,5 +1,6 @@
+import type { RenderObject } from './render_object'
 import { DisposableBag, type DisposeFn } from './disposable'
-import { resolveDefaultTextInputPort } from './text_input_port_binding'
+import { availableTextInputPort, resolveDefaultTextInputPort } from './text_input_port_binding'
 import {
   cloneTextInputSessionState,
   createTextInputSessionState,
@@ -51,16 +52,25 @@ export class TextInputController {
   private _disposables = new DisposableBag()
   private readonly _onInvalidate: (reason: TextInputInvalidateReason) => void
   private readonly _directionalSelection: boolean
-  private readonly _port: TextInputPort
+  private readonly _source?: RenderObject
+  private readonly _configuredPort?: TextInputPort
+  private _sessionPort?: TextInputPort
 
   constructor(opts?: {
     onInvalidate?: (reason: TextInputInvalidateReason) => void
+    source?: RenderObject
     port?: TextInputPort
     directionalSelection?: boolean
   }) {
     this._directionalSelection = opts?.directionalSelection ?? false
     this._onInvalidate = opts?.onInvalidate ?? (() => {})
-    this._port = opts?.port ?? resolveDefaultTextInputPort()
+    this._source = opts?.source
+    this._configuredPort = opts?.port
+  }
+
+  private get _port(): TextInputPort {
+    // Resolve the contextual port after the control joins its window.
+    return this._sessionPort ?? this._configuredPort ?? resolveDefaultTextInputPort(this._source)
   }
 
   get cursorPos(): number { return this._cursorPos }
@@ -240,8 +250,9 @@ export class TextInputController {
   }
 
   updateComposerCaretRect(caretRect: TextInputSessionState['caretRect']): void {
-    if (!this._sessionHandle && isIdleCaretPort(this._port)) {
-      this._port.updateIdleCaretPosition(caretRect.x, caretRect.y)
+    if (!this._sessionHandle) {
+      const port = this._configuredPort ?? availableTextInputPort(this._source)
+      if (port && isIdleCaretPort(port)) port.updateIdleCaretPosition(caretRect.x, caretRect.y)
     }
     this._updatePortState({ caretRect })
   }

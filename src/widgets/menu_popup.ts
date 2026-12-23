@@ -15,6 +15,7 @@ import { PopupRenderNode } from '../core/popup_render_surface'
 import { PopupSurfaceShell } from '../core/popup_shell'
 import { drawPopupPanel } from '../rendering/popup_painter'
 import { TextMeasurer } from '../core/text_measurer'
+import { ellipsizeText } from '../core/text_overflow'
 import { isIconName, paintIconGlyph } from './icon'
 
 export interface ContextMenuItem {
@@ -53,6 +54,26 @@ export function isContextMenuItem(entry: ContextMenuEntry): entry is ContextMenu
 
 export function hasContextSubmenu(entry: ContextMenuEntry): entry is ContextMenuItem & { items: ContextMenuEntry[] } {
   return isContextMenuItem(entry) && Array.isArray(entry.items) && entry.items.length > 0
+}
+
+const itemInsetX = 2
+
+// Use the same gutters for measuring a row and drawing it. An unchecked
+// option still occupies a checkmark slot so selecting it never shifts text.
+function menuRowMetrics(entry: ContextMenuItem, style: ContextMenuStyleTokens) {
+  const { padding, fontSize, fontFamily, itemHeight, iconGap } = style
+  const glyph = Math.max(12, Math.min(fontSize + 2, itemHeight - 8))
+  const check = entry.checked === undefined ? 0 : glyph + iconGap
+  const icon = entry.icon
+    ? (isIconName(entry.icon) ? glyph : TextMeasurer.measureWidth(entry.icon, fontSize, fontFamily)) + iconGap
+    : 0
+  const arrow = hasContextSubmenu(entry) ? Math.max(12, Math.min(fontSize, itemHeight - 8)) : 0
+  const shortcut = entry.shortcut ? TextMeasurer.measureWidth(entry.shortcut, style.shortcutFontSize, fontFamily) : 0
+  const leading = padding * 2 + check + icon
+  const trailing = padding * 2 + (arrow ? arrow + padding : 0)
+  const label = TextMeasurer.measureWidth(entry.label, fontSize, fontFamily)
+  const width = Math.ceil(leading + label + (shortcut ? shortcut + padding : 0) + trailing)
+  return { glyph, check, arrow, shortcut, leading, trailing, width }
 }
 
 interface MenuPopupLayoutItem {
@@ -212,7 +233,12 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
 
   private _handleSurfacePointerMove(event: PointerEvent, popupContext: PopupContext = PopupManager.instance.context): void {
     const layout = this._layout(popupContext)
-    this._highlightItem(this._itemAt(event.position, layout))
+    const item = this._itemAt(event.position, layout)
+    // Submenus open against the panel edge, beyond the inset row hit area.
+    // Keep the branch open across either side gutter without expanding click targets.
+    const x = event.position.x - layout.pos.x
+    if (!item && this._child?.visible && (x < itemInsetX || x > layout.menuWidth - itemInsetX)) return
+    this._highlightItem(item)
   }
 
   private _handleSurfacePointerDown(event: PointerEvent, popupContext: PopupContext = PopupManager.instance.context): void {
@@ -360,55 +386,56 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
         dl.fillRect(x + 2, curY, w - 4, layout.itemHeight, resolveBgColor(s.itemBg, state), s.rowRadius)
       }
 
-      let textX = x + s.padding * 2
+      const metrics = menuRowMetrics(entry, s)
+      const checkX = x + s.padding * 2
       if (entry.checked !== undefined) {
-        const size = Math.max(12, Math.min(s.fontSize + 2, layout.itemHeight - 8))
+        const size = metrics.glyph
         const color = resolveTextColor(s.itemText, state)
-        if (entry.checked === true) paintIconGlyph(context, { name: 'check', x: textX, y: curY + (layout.itemHeight - size) / 2, size, color })
-        else if (entry.checked === 'mixed') dl.line(textX + 2, curY + layout.itemHeight / 2, textX + size - 2, curY + layout.itemHeight / 2, color, 2)
-        textX += size + s.iconGap
+        if (entry.checked === true) paintIconGlyph(context, { name: 'check', x: checkX, y: curY + (layout.itemHeight - size) / 2, size, color })
+        else if (entry.checked === 'mixed') dl.line(checkX + 2, curY + layout.itemHeight / 2, checkX + size - 2, curY + layout.itemHeight / 2, color, 2)
       }
       if (entry.icon) {
+        const iconX = checkX + metrics.check
         const iconColor = resolveTextColor(s.itemText, state)
         if (isIconName(entry.icon)) {
-          const iconSize = Math.max(12, Math.min(s.fontSize + 2, layout.itemHeight - 8))
+          const iconSize = metrics.glyph
           paintIconGlyph(context, {
             name: entry.icon,
-            x: textX,
+            x: iconX,
             y: curY + (layout.itemHeight - iconSize) / 2,
             size: iconSize,
             color: iconColor,
           })
-          textX += iconSize + s.iconGap
         } else {
-          dl.fillText(entry.icon, textX, curY + layout.itemHeight / 2,
+          dl.fillText(entry.icon, iconX, curY + layout.itemHeight / 2,
             iconColor, s.fontSize, s.fontFamily, 'left', 'middle')
-          textX += TextMeasurer.measureWidth(entry.icon, s.fontSize, s.fontFamily) + s.iconGap
         }
       }
 
       const labelColor = resolveTextColor(isDanger ? s.dangerItemText : s.itemText, state)
-      const rightInset = x + w - s.padding * 2
-      const shortcutX = hasContextSubmenu(entry) ? rightInset - s.fontSize * 0.9 : rightInset
-      const labelRight = entry.shortcut || hasContextSubmenu(entry) ? shortcutX - s.padding : rightInset
-      const labelWidth = Math.max(0, labelRight - textX)
+      const textX = x + metrics.leading
+      const available = w - metrics.leading - metrics.trailing
+      const showShortcut = entry.shortcut && (w >= metrics.width || available >= metrics.shortcut + s.padding + s.fontSize)
+      const labelWidth = available - (showShortcut ? metrics.shortcut + s.padding : 0)
       if (labelWidth > 0) {
+        const label = w >= metrics.width ? entry.label
+          : ellipsizeText(entry.label, labelWidth, value => TextMeasurer.measureWidth(value, s.fontSize, s.fontFamily))
         dl.pushClip(textX, curY, labelWidth, layout.itemHeight)
-        dl.fillText(entry.label, textX, curY + layout.itemHeight / 2,
+        dl.fillText(label, textX, curY + layout.itemHeight / 2,
           labelColor, s.fontSize, s.fontFamily, 'left', 'middle')
         dl.popClip()
       }
 
-      if (entry.shortcut) {
-        dl.fillText(entry.shortcut, shortcutX, curY + layout.itemHeight / 2,
+      if (entry.shortcut && showShortcut) {
+        dl.fillText(entry.shortcut, x + w - metrics.trailing, curY + layout.itemHeight / 2,
           resolveTextColor(s.shortcutText, state), s.shortcutFontSize, s.fontFamily, 'right', 'middle')
       }
 
       if (hasContextSubmenu(entry)) {
-        const iconSize = Math.max(12, Math.min(s.fontSize, layout.itemHeight - 8))
+        const iconSize = metrics.arrow
         paintIconGlyph(context, {
           name: 'chevron-right',
-          x: rightInset - iconSize,
+          x: x + w - s.padding * 2 - iconSize,
           y: curY + (layout.itemHeight - iconSize) / 2,
           size: iconSize,
           color: resolveTextColor(s.shortcutText, state),
@@ -449,11 +476,13 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
     const itemHeight = style.itemHeight
     const separatorHeight = style.separatorHeight
     const insetX = Math.min(4, Math.max(0, bounds.width / 2)), insetY = Math.min(4, Math.max(0, bounds.height / 2))
-    const menuWidth = Math.min(style.menuWidth, Math.max(0, bounds.width - insetX * 2))
+    let preferredWidth = style.menuWidth
     let contentHeight = style.padding * 2
     for (const item of this._items) {
       contentHeight += isContextMenuSeparator(item) ? separatorHeight : itemHeight
+      if (isContextMenuItem(item)) preferredWidth = Math.max(preferredWidth, menuRowMetrics(item, style).width)
     }
+    const menuWidth = Math.min(preferredWidth, Math.max(0, bounds.width - insetX * 2))
     const totalHeight = Math.min(contentHeight, Math.max(0, bounds.height - insetY * 2))
     this._scrollOffset = Math.max(0, Math.min(this._scrollOffset, contentHeight - totalHeight))
 
@@ -462,9 +491,9 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
     if (this._parentMenu && this._parentItemKey) {
       const anchor = this._parentMenu.itemRect(this._parentItemKey, popupContext)
       if (anchor) {
-        x = anchor.x + anchor.width - 2
-        y = anchor.y - 2
-        if (x + menuWidth > bounds.x + bounds.width - 4) x = anchor.x - menuWidth + 2
+        x = anchor.x + anchor.width + itemInsetX
+        y = anchor.y - style.padding
+        if (x + menuWidth > bounds.x + bounds.width - 4) x = anchor.x - menuWidth - itemInsetX
       }
     } else {
       const pos = this._position?.(popupContext, { menuWidth, totalHeight, bounds }) ?? { x: 0, y: 0 }
@@ -489,7 +518,10 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
         continue
       }
       const top = Math.max(curY, y + style.padding), bottom = Math.min(curY + itemHeight, y + totalHeight - style.padding)
-      if (bottom > top) itemLayouts.push({ entry, rect: { x: x + 2, y: top, width: Math.max(0, menuWidth - 4), height: bottom - top } })
+      if (bottom > top) itemLayouts.push({
+        entry,
+        rect: { x: x + itemInsetX, y: top, width: Math.max(0, menuWidth - 2 * itemInsetX), height: bottom - top },
+      })
       curY += itemHeight
     }
 

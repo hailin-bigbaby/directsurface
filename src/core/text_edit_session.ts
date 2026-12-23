@@ -52,6 +52,7 @@ export interface TextEditSessionStartOptions {
 export class TextEditSession {
   private readonly _delegate: TextEditSessionDelegate
   private readonly _api: TextEditSessionApi
+  private _pendingPosition?: string
 
   constructor(delegate: TextEditSessionDelegate) {
     this._delegate = delegate
@@ -98,6 +99,27 @@ export class TextEditSession {
 
   focusComposer(): void {
     this._delegate.controller.focusComposer()
+  }
+
+  // Parents position their children after layout. Coalesce both passes of a form row.
+  refreshLayout(hasParent: boolean): void {
+    const { controller } = this._delegate
+    if (!controller.hasSession || !this._delegate.isActive()) return
+    this._delegate.scrollToCursor?.()
+    if (!hasParent) {
+      this._delegate.updateComposerPosition?.()
+      return
+    }
+    const id = controller.sessionId
+    if (this._pendingPosition === id) return
+    this._pendingPosition = id
+    queueMicrotask(() => {
+      if (this._pendingPosition !== id) return
+      this._pendingPosition = undefined
+      if (controller.sessionId === id && controller.hasSession && this._delegate.isActive()) {
+        this._delegate.updateComposerPosition?.()
+      }
+    })
   }
 
   refresh(opts: TextEditRefreshOptions = {}): void {

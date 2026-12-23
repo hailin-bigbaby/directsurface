@@ -1,3 +1,4 @@
+import { unionRect } from '../core/geometry'
 import { Compositor, type DirtyRect, type LayerName } from '../rendering/compositor'
 import type { PaintContext } from '../rendering/paint_context'
 
@@ -174,12 +175,4 @@ function now(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
     : Date.now()
-}
-
-function unionRect(a: DirtyRect, b: DirtyRect): DirtyRect {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  const right = Math.max(a.x + a.width, b.x + b.width)
-  const bottom = Math.max(a.y + a.height, b.y + b.height)
-  return { x, y, width: right - x, height: bottom - y }
 }

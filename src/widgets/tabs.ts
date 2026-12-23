@@ -22,7 +22,8 @@ import {
   resolveTextColor,
 } from '../theme/component_styles'
 import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } from './focusable_control'
-import { MenuPopup, type ContextMenuEntry } from './menu_popup'
+import { TooltipManager, TooltipService } from './tooltip'
+import { MenuPopup, type ContextMenuItem } from './menu_popup'
 
 export interface TabItem {
   key: string
@@ -73,6 +74,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
 
   private _activeKey: string
   private _disabled: boolean
+  private _hoverX = 0
   private _hoveredTab = ''
   private _hoveredClose = ''
   private _hoveredOverflow = false
@@ -84,7 +86,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   private _moveFrameGeneration = 0
   private _dragStartPos?: Offset
   private _dragCurrentPos?: Offset
-  private _dragCurrentX = 0
+  private _dropTarget?: { key: string; after: boolean }
   private _dragTabPointerOffsetX = 0
   private _releasePointerCapture?: () => void
   private _tabBarHeight: number
@@ -94,6 +96,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   private _underlineFromW = 0
   private _underlineToW = 0
   private _overflowPopup: MenuPopup | null = null
+  private _overflowMatches?: (layout: VisibleTabLayout) => boolean
 
   constructor(opts: {
     tabs: TabItem[]
@@ -133,6 +136,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   get activeKey(): string { return this._activeKey }
   set activeKey(value: string) {
     if (value === this._activeKey) return
+    if (this._overflowPopup) this._dismissOverflowMenu()
     this._syncUnderline(value, true)
     this._activeKey = value
     this.markNeedsPaint()
@@ -154,14 +158,24 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       width: constraints.maxWidth === Infinity ? 400 : constraints.maxWidth,
       height: this._tabBarHeight,
     }
-    if (this._activeKey) this._syncUnderline(this._activeKey, false)
+    if (context.pass === 'measure') return
+    const layout = this._visibleTabLayout(s)
+    if (this._activeKey) this._syncUnderline(this._activeKey, false, layout)
+    if (this._hoveredTab || this._hoveredOverflow) {
+      const hit = this._hitAtX(this._hoverX, layout, true)
+      if (hit.key !== this._hoveredTab || hit.close !== this._hoveredClose ||
+          hit.overflow !== this._hoveredOverflow || hit.tooltip !== this.tooltip) {
+        this._clearHover()
+      }
+    }
+    if (this._overflowPopup && !this._overflowMatches?.(layout)) this._dismissOverflowMenu()
   }
 
   private _tabRects(s: ReturnType<typeof deriveTabsStyle>): MeasuredTabRect[] {
     const rects: MeasuredTabRect[] = []
     let x = s.stripStartInset
     for (const tab of this.tabs) {
-      const textW = TextMeasurer.measureWidth(tab.label, s.fontSize, s.fontFamily)
+      const textW = TextMeasurer.measureWidth(tab.label, s.fontSize, s.fontFamily, s.activeFontWeight)
       const iconSize = tab.icon ? s.fontSize : 0
       const iconGap = tab.icon ? Math.max(4, Math.round(s.itemSpacing * 0.5)) : 0
       const dirtySize = tab.dirty ? Math.max(6, Math.round(s.fontSize * 0.4)) : 0
@@ -311,7 +325,8 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
 
   performPaint(context: PaintContext, offset: Offset): void {
     this._underlineAnim.duration = resolveThemeMotion(context.theme).normalDuration
-    const s = deriveTabsStyle(context.theme)
+    const s = deriveTabsStyle(this.themeForLayoutMetrics(context.theme))
+    const colors = deriveTabsStyle(context.theme)
     const dl = new DrawList(context)
     const { x, y } = offset
     const { width: w, height: h } = this.size
@@ -322,7 +337,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     const tabH = Math.max(0, h - s.tabTopInset)
     const inactiveTabH = Math.max(0, tabH - 1)
 
-    dl.fillRect(x, y, w, h, s.barBg, 0)
+    dl.fillRect(x, y, w, h, colors.barBg, 0)
 
     const paintTab = (i: number): void => {
       const tab = this.tabs[i]!
@@ -338,14 +353,32 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
         pressed: !this.isDisabled && tab.key === this._pressedTab,
         focused: !this.isDisabled && this.isFocusVisible && isActive,
       }
-      const tabBg = resolveBgColor(s.tabBg, state)
+      const tabBg = resolveBgColor(colors.tabBg, state)
       const paintHeight = isActive ? tabH : inactiveTabH
 
       if (tabBg.a > 0 && paintHeight > 0) {
         dl.fillTopRoundedRect(tabX, tabY, rect.w, paintHeight, tabBg, s.tabRadius)
       }
-      if (isActive && s.indicatorHeight > 0) {
-        dl.fillRect(tabX, tabY, rect.w, s.indicatorHeight, s.indicatorBg, 0)
+      if (isActive && s.indicatorHeight > 0 && rect.w > 0 && paintHeight > 0) {
+        const indicatorInset = s.tabRadius > 0 ? Math.min(Math.floor(rect.w / 4), Math.max(4, s.tabRadius)) : 0
+        const ctx = context.ctx
+        const clipToTabCorner = s.tabRadius > 0 && typeof ctx.roundRect === 'function' && typeof ctx.clip === 'function'
+        if (clipToTabCorner) {
+          ctx.save()
+          ctx.beginPath()
+          const r = Math.min(s.tabRadius, rect.w / 2, paintHeight / 2)
+          ctx.roundRect(tabX, tabY, rect.w, paintHeight, [r, r, 0, 0])
+          ctx.clip()
+        }
+        dl.fillRect(
+          tabX + indicatorInset,
+          tabY,
+          Math.max(0, rect.w - indicatorInset * 2),
+          s.indicatorHeight,
+          colors.indicatorBg,
+          s.indicatorHeight / 2,
+        )
+        if (clipToTabCorner) ctx.restore()
       }
       if (this.isFocused && isActive && !this.isDisabled) {
         paintFocusRing(dl, context.theme.focusBorder, tabX + 1, tabY + 1, rect.w - 2, tabH - 2, s.tabRadius)
@@ -354,7 +387,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       const contentY = tabY + paintHeight / 2
       if (tab.dirty) {
         const dotX = contentX + rect.dirtySize / 2
-        dl.fillCircle(dotX, contentY, rect.dirtySize / 2, s.indicatorBg)
+        dl.fillCircle(dotX, contentY, rect.dirtySize / 2, colors.indicatorBg)
         contentX += rect.dirtySize + rect.dirtyGap
       }
       if (rect.compact) {
@@ -364,7 +397,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
             x: contentX,
             y: contentY - rect.iconSize / 2,
             size: rect.iconSize,
-            color: resolveTextColor(s.tabText, state),
+            color: resolveTextColor(colors.tabText, state),
           })
         } else {
           const fallback = tab.label.trim().slice(0, 2)
@@ -372,11 +405,12 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
             fallback,
             tabX + rect.w / 2,
             contentY,
-            resolveTextColor(s.tabText, state),
+            resolveTextColor(colors.tabText, state),
             Math.max(10, s.fontSize - 1),
             s.fontFamily,
             'center',
             'middle',
+            isActive ? s.activeFontWeight : s.fontWeight,
           )
         }
       } else if (tab.icon) {
@@ -385,7 +419,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
           x: contentX,
           y: contentY - rect.iconSize / 2,
           size: rect.iconSize,
-          color: resolveTextColor(s.tabText, state),
+          color: resolveTextColor(colors.tabText, state),
         })
         contentX += rect.iconSize + rect.iconGap
       }
@@ -398,11 +432,12 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
           tab.label,
           contentX,
           contentY,
-          resolveTextColor(s.tabText, state),
+          resolveTextColor(colors.tabText, state),
           s.fontSize,
           s.fontFamily,
           'left',
           'middle',
+          isActive ? s.activeFontWeight : s.fontWeight,
         )
         dl.popClip()
       }
@@ -411,11 +446,11 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
         const closeX = tabX + rect.w - rect.closeW
         const isCloseHovered = !this.isDisabled && tab.key === this._hoveredClose
         const closeState = this.isDisabled ? 'disabled' : isCloseHovered ? 'hovered' : 'normal'
-        const closeBg = resolveBgColor(s.closeBg, closeState)
+        const closeBg = resolveBgColor(colors.closeBg, closeState)
         if (closeBg.a > 0) {
           dl.fillCircle(closeX + s.fontSize / 2, contentY, s.fontSize / 2 + 2, closeBg)
         }
-        const closeColor = resolveTextColor(s.closeText, closeState)
+        const closeColor = resolveTextColor(colors.closeText, closeState)
         const cx = closeX + s.fontSize / 2
         const cy = contentY
         const r = s.fontSize * 0.3
@@ -430,18 +465,19 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       paintTab(i)
       if (i < this.tabs.length - 1 && i + 1 !== activeIdx && rects[i + 1]) {
         const rect = rects[i]!
-        dl.line(x + rect.x + rect.w, tabY + 5, x + rect.x + rect.w, y + h - 5, s.separator, 1)
+        dl.line(x + rect.x + rect.w, tabY + 5, x + rect.x + rect.w, y + h - 5, colors.separator, 1)
       }
     }
     if (activeIdx >= 0) paintTab(activeIdx)
 
     if (this._draggingTab && this._dragCurrentPos && this.hitTest(this._dragCurrentPos)) {
-      const targetIndex = this._reorderIndexAtX(this._dragCurrentX, this._draggingTab)
-      const insertionX = this._insertionXForIndex(targetIndex, this._draggingTab, rects, s)
-      if (insertionX !== null) {
-        dl.fillRect(x + insertionX - 1, tabY + 4, 2, Math.max(0, tabH - 8), s.indicatorBg, 0)
+      const target = this._dropTarget
+      const anchor = target && rects[this.tabs.findIndex(tab => tab.key === target.key)]
+      if (anchor) {
+        const insertionX = anchor.x + (target.after ? anchor.w : 0)
+        dl.fillRect(x + insertionX - 1, tabY + 4, 2, Math.max(0, tabH - 8), colors.indicatorBg, 0)
       }
-      this._paintDragGhost(context, dl, offset, s, rects)
+      this._paintDragGhost(dl, offset, s, colors, rects, this._dragCurrentPos.x)
     }
 
     if (layout.overflowRect) {
@@ -454,18 +490,18 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
         hovered: !this.isDisabled && this._hoveredOverflow,
         pressed: !this.isDisabled && this._pressedOverflow,
       }
-      const bg = resolveBgColor(s.tabBg, state)
+      const bg = resolveBgColor(colors.tabBg, state)
       if (bg.a > 0) dl.fillTopRoundedRect(tabX, tabY, rect.w, tabH, bg, s.tabRadius)
       paintIconGlyph(context, {
         name: 'chevron-down',
         x: tabX + rect.contentStartX,
         y: tabY + (tabH - rect.iconSize) / 2,
         size: rect.iconSize,
-        color: resolveTextColor(s.tabText, state),
+        color: resolveTextColor(colors.tabText, state),
       })
     }
 
-    dl.strokeRect(x, y, w, h, s.separator, 1, 0)
+    dl.strokeRect(x, y, w, h, colors.separator, 1, 0)
   }
 
   private _activateTab(key: string): boolean {
@@ -479,21 +515,17 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     return true
   }
 
-  private _syncUnderline(nextKey: string, animate: boolean): void {
-    const s = deriveTabsStyle(this.currentTheme)
-    const oldRects = this._visibleTabLayout(s, this._activeKey).rects
-    const nextRects = this._visibleTabLayout(s, nextKey).rects
+  private _syncUnderline(nextKey: string, animate: boolean, layout?: VisibleTabLayout): void {
+    const s = deriveTabsStyle(this.themeForLayoutMetrics())
+    const nextRects = (layout ?? this._visibleTabLayout(s, nextKey)).rects
+    const oldRects = animate ? this._visibleTabLayout(s).rects : nextRects
     const oldIdx = this.tabs.findIndex(tab => tab.key === this._activeKey)
     const nextIdx = this.tabs.findIndex(tab => tab.key === nextKey)
     const oldRect = oldIdx >= 0 ? oldRects[oldIdx] : undefined
     const nextRect = nextIdx >= 0 ? nextRects[nextIdx] : undefined
     if (!nextRect) return
     const canAnimate = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function'
-    if (animate && oldRect && canAnimate) {
-      if (sameUnderlineRect(oldRect, nextRect)) {
-        this._syncUnderline(nextKey, false)
-        return
-      }
+    if (animate && oldRect && canAnimate && !sameUnderlineRect(oldRect, nextRect)) {
       this._underlineFrom = oldRect.x
       this._underlineFromW = oldRect.w
       this._underlineTo = nextRect.x
@@ -516,23 +548,30 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     this._underlineAnim.resetValue(1)
   }
 
-  private _tabAtX(globalX: number): string {
-    const g = this.globalOffset
-    const s = deriveTabsStyle(this.currentTheme)
-    const rects = this._visibleTabLayout(s).rects
-    const localX = globalX - g.x
-    for (let i = 0; i < this.tabs.length; i++) {
-      const rect = rects[i]
-      if (!rect) continue
-      if (localX >= rect.x && localX < rect.x + rect.w) return this.tabs[i]!.key
+  private _hitAtX(globalX: number, layout: VisibleTabLayout, hovering = false) {
+    const x = globalX - this.globalOffset.x
+    for (let i = 0; i < layout.rects.length; i++) {
+      const rect = layout.rects[i]
+      if (!rect || x < rect.x || x >= rect.x + rect.w) continue
+      const tab = this.tabs[i]!
+      // Moving onto a tab reveals its close button. A first press alone must not.
+      const close = (hovering || this._isCloseVisible(tab.key)) &&
+        rect.closeW > 0 && rect.w >= rect.closeW && x >= rect.x + rect.w - rect.closeW
+      return { key: tab.key, close: close ? tab.key : '', overflow: false, tooltip: tab.tooltip, rect }
     }
-    return ''
+    const more = layout.overflowRect
+    const overflow = !!more && x >= more.x && x < more.x + more.w
+    return { key: '', close: '', overflow, tooltip: undefined, rect: undefined }
+  }
+
+  private _currentLayout(): VisibleTabLayout {
+    return this._visibleTabLayout(deriveTabsStyle(this.themeForLayoutMetrics()))
   }
 
   private _tabRectForKey(key: string): MeasuredTabRect | undefined {
     const index = this.tabs.findIndex(tab => tab.key === key)
     if (index < 0) return undefined
-    return this._visibleTabLayout(deriveTabsStyle(this.currentTheme)).rects[index]
+    return this._currentLayout().rects[index]
   }
 
   tabRect(key: string): Rect | undefined {
@@ -542,36 +581,17 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     return { x: offset.x + rect.x, y: offset.y, width: rect.w, height: this.size.height }
   }
 
-  private _overflowAtX(globalX: number): boolean {
-    const g = this.globalOffset
-    const s = deriveTabsStyle(this.currentTheme)
-    const rect = this._visibleTabLayout(s).overflowRect
-    if (!rect) return false
-    const localX = globalX - g.x
-    return localX >= rect.x && localX < rect.x + rect.w
+  private _isCloseVisible(tabKey: string): boolean {
+    return tabKey === this.activeKey || tabKey === this._hoveredTab
   }
 
-  private _isCloseVisible(tabKey: string, hoveredKey = this._hoveredTab): boolean {
-    return tabKey === this.activeKey || tabKey === hoveredKey || tabKey === this._hoveredClose
-  }
-
-  private _closeAtX(globalX: number, hoveredKey = this._hoveredTab): string {
-    const g = this.globalOffset
-    const s = deriveTabsStyle(this.currentTheme)
-    const rects = this._visibleTabLayout(s).rects
-    const localX = globalX - g.x
-    for (let i = 0; i < this.tabs.length; i++) {
-      const tab = this.tabs[i]!
-      if (!tab.closable) continue
-      if (!this._isCloseVisible(tab.key, hoveredKey)) continue
-      const rect = rects[i]
-      if (!rect || rect.compact || rect.closeW <= 0) continue
-      const closeW = rect.closeW
-      if (rect.w < closeW) continue
-      const closeX = rect.x + rect.w - closeW
-      if (localX >= closeX && localX < rect.x + rect.w) return tab.key
-    }
-    return ''
+  private _clearHover(): void {
+    this._hoveredTab = ''
+    this._hoveredClose = ''
+    this._hoveredOverflow = false
+    this.tooltip = undefined
+    const presenter = TooltipService.currentOrNull
+    if (presenter instanceof TooltipManager) presenter.hideForTarget(this)
   }
 
   onPointerDown(e: PointerEvent): void {
@@ -581,29 +601,26 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       e.preventActivation?.()
       return
     }
-    const pressedTabKey = this._tabAtX(e.position.x)
-    const closeKey = this._closeAtX(e.position.x)
-    if (closeKey) {
-      this.onTabClose?.(closeKey)
+    const layout = this._currentLayout()
+    const { key, close, overflow, rect } = this._hitAtX(e.position.x, layout)
+    if (close) {
+      this.onTabClose?.(close)
       return
     }
-    if (this._overflowAtX(e.position.x)) {
+    if (overflow) {
       this._pressedOverflow = true
       this._dragPointerKey = pointerKey(e)
       this._pointerGeneration++
-      this._openOverflowMenu()
+      this._openOverflowMenu(layout)
       this.markNeedsPaint()
       return
     }
-    const key = pressedTabKey
     if (!key) return
     this._pressedTab = key
     this._dragPointerKey = pointerKey(e)
     this._pointerGeneration++
     this._dragStartPos = { ...e.position }
     this._dragCurrentPos = { ...e.position }
-    this._dragCurrentX = e.position.x
-    const rect = this._tabRectForKey(key)
     const localX = e.position.x - this.globalOffset.x
     this._dragTabPointerOffsetX = rect ? localX - rect.x : 0
     e.setPointerCapture?.()
@@ -616,15 +633,16 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
 
   onContextMenu(position: Offset): boolean {
     if (this.isDisabled || !this.hitTest(position)) return false
-    const key = this._tabAtX(position.x)
+    const { key, tooltip } = this._hitAtX(position.x, this._currentLayout())
     if (!key) return false
     if (!this.onTabContextMenu) return false
     const handled = this.onTabContextMenu(key, position)
     if (handled === false) return false
     this.requestFocus()
+    this._hoverX = position.x
     this._hoveredTab = key
     this._hoveredClose = ''
-    this.tooltip = this.tabs.find(tab => tab.key === key)?.tooltip
+    this.tooltip = tooltip
     this.markNeedsPaint()
     return true
   }
@@ -639,7 +657,6 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       const isMoveFrameCurrent = (): boolean =>
         this._isPointerFrameCurrent(ownerKey, generation) &&
         this._moveFrameGeneration === moveFrameGeneration
-      this._dragCurrentX = e.position.x
       this._dragCurrentPos = { ...e.position }
       try {
         if (!this._draggingTab && this._dragStartPos) {
@@ -668,24 +685,22 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
         throw error
       }
     }
+    const layout = this._currentLayout()
+    if (this._draggingTab) this._dropTarget = this._dropTargetAt(e.position.x, layout.rects)
     if (!this.hitTest(e.position)) {
       if (this._hoveredTab || this._hoveredClose || this._hoveredOverflow) {
-        this._hoveredTab = ''
-        this._hoveredClose = ''
-        this._hoveredOverflow = false
-        this.tooltip = undefined
+        this._clearHover()
         this.markNeedsPaint()
       }
       return
     }
-    const tabKey = this._tabAtX(e.position.x)
-    const closeKey = this._closeAtX(e.position.x, tabKey)
-    const overflow = !closeKey && !tabKey && this._overflowAtX(e.position.x)
+    this._hoverX = e.position.x
+    const { key: tabKey, close: closeKey, overflow, tooltip } = this._hitAtX(this._hoverX, layout, true)
     const changed = closeKey !== this._hoveredClose || tabKey !== this._hoveredTab || overflow !== this._hoveredOverflow
     this._hoveredClose = closeKey
     this._hoveredTab = tabKey
     this._hoveredOverflow = overflow
-    this.tooltip = this.tabs.find(tab => tab.key === (closeKey || tabKey))?.tooltip
+    this.tooltip = tooltip
     if (changed) this.markNeedsPaint()
   }
 
@@ -729,12 +744,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     if (this._dragPointerKey && this._dragPointerKey !== pointerKey(e)) return
     const ownsPointer = this._dragPointerKey === pointerKey(e)
     const draggingTab = ownsPointer ? this._draggingTab : ''
-    const targetIndex = draggingTab
-      ? this._reorderIndexAtX(this._dragCurrentX, draggingTab)
-      : -1
-    const currentIndex = draggingTab
-      ? this.tabs.findIndex(tab => tab.key === draggingTab)
-      : -1
+    const target = this._dropTarget
     let firstError: unknown
     const attempt = (callback: () => void): void => {
       try {
@@ -746,8 +756,14 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     attempt(() => this._clearPointerInteraction())
     if (ownsPointer && !draggingTab) attempt(() => { this.requestFocus() })
     if (draggingTab) {
-      if (targetIndex >= 0 && targetIndex !== currentIndex) {
-        attempt(() => this.onTabReorder?.(draggingTab, targetIndex))
+      if (target) {
+        const source = this.tabs.findIndex(tab => tab.key === draggingTab)
+        const anchor = this.tabs.findIndex(tab => tab.key === target.key)
+        if (source >= 0 && anchor >= 0) {
+          // The host splices into the full list after removing the dragged tab.
+          const index = anchor - (source < anchor ? 1 : 0) + (target.after ? 1 : 0)
+          if (index !== source) attempt(() => this.onTabReorder?.(draggingTab, index))
+        }
       }
       attempt(() => this.onTabDragEnd?.(draggingTab, e.position))
     }
@@ -769,10 +785,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     }
     attempt(() => this._clearPointerInteraction())
     const hadState = !!this._hoveredTab || !!this._hoveredClose || this._hoveredOverflow
-    this._hoveredTab = ''
-    this._hoveredClose = ''
-    this._hoveredOverflow = false
-    this.tooltip = undefined
+    this._clearHover()
     if (hadState) attempt(() => this.markNeedsPaint())
     if (draggingTab) {
       attempt(() => this.onTabDragCancel?.(draggingTab, e.position))
@@ -795,10 +808,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     attempt(() => this._clearPointerInteraction())
     attempt(() => this._dismissOverflowMenu())
     const hadHover = !!this._hoveredTab || !!this._hoveredClose || this._hoveredOverflow
-    this._hoveredTab = ''
-    this._hoveredClose = ''
-    this._hoveredOverflow = false
-    this.tooltip = undefined
+    this._clearHover()
     if (hadHover) attempt(() => this.markNeedsPaint())
     if (draggingTab && dragCurrentPos) {
       attempt(() => this.onTabDragCancel?.(draggingTab, dragCurrentPos))
@@ -809,57 +819,35 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   onPointerLeave(_e: PointerEvent): void {
     if (this._dragPointerKey !== undefined) return
     const hadState = !!this._hoveredTab || !!this._hoveredClose || this._hoveredOverflow
-    this._hoveredTab = ''
-    this._hoveredClose = ''
-    this._hoveredOverflow = false
-    this.tooltip = undefined
+    this._clearHover()
     if (hadState) this.markNeedsPaint()
   }
 
-  private _reorderIndexAtX(globalX: number, dragKey: string): number {
-    if (!this.tabs.some(tab => tab.key === dragKey)) return -1
-    const g = this.globalOffset
-    const rects = this._visibleTabLayout(deriveTabsStyle(this.currentTheme)).rects
-    const localX = globalX - g.x
-    let insertionIndex = 0
-    for (let i = 0; i < this.tabs.length; i++) {
-      const tab = this.tabs[i]!
-      if (tab.key === dragKey) continue
+  private _dropTargetAt(globalX: number, rects: VisibleTabLayout['rects']) {
+    const source = this.tabs.findIndex(tab => tab.key === this._draggingTab)
+    if (source < 0) return
+    const x = globalX - this.globalOffset.x
+    // Only crossing a visible neighbour changes the order. Hidden tabs have no midpoint.
+    let target: number | undefined
+    for (let i = 0; i < rects.length; i++) {
       const rect = rects[i]
-      if (!rect) continue
-      if (localX < rect.x + rect.w / 2) return insertionIndex
-      insertionIndex += 1
+      if (!rect || i === source) continue
+      if (x < rect.x + rect.w / 2) {
+        if (i < source) target = i
+        break
+      }
+      if (i > source) target = i
     }
-    return insertionIndex
-  }
-
-  private _insertionXForIndex(
-    insertionIndex: number,
-    dragKey: string,
-    rects: Array<MeasuredTabRect | undefined>,
-    s: ReturnType<typeof deriveTabsStyle>,
-  ): number | null {
-    if (insertionIndex < 0) return null
-    let visibleIndex = 0
-    let lastRight = s.stripStartInset
-    for (let i = 0; i < this.tabs.length; i++) {
-      const tab = this.tabs[i]!
-      if (tab.key === dragKey) continue
-      const rect = rects[i]
-      if (!rect) continue
-      if (visibleIndex === insertionIndex) return rect.x
-      visibleIndex += 1
-      lastRight = rect.x + rect.w
-    }
-    return visibleIndex === insertionIndex ? lastRight : null
+    if (target !== undefined) return { key: this.tabs[target]!.key, after: target > source }
   }
 
   private _paintDragGhost(
-    context: PaintContext,
     dl: DrawList,
     offset: Offset,
     s: ReturnType<typeof deriveTabsStyle>,
-    rects: Array<MeasuredTabRect | undefined>,
+    colors: ReturnType<typeof deriveTabsStyle>,
+    rects: VisibleTabLayout['rects'],
+    globalX: number,
   ): void {
     const dragIndex = this.tabs.findIndex(tab => tab.key === this._draggingTab)
     if (dragIndex < 0) return
@@ -869,16 +857,16 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     const { x, y } = offset
     const tabY = y + s.tabTopInset
     const tabH = Math.max(0, this.size.height - s.tabTopInset)
-    const localX = this._dragCurrentX - this.globalOffset.x
+    const localX = globalX - this.globalOffset.x
     const ghostX = x + Math.max(s.stripStartInset, Math.min(this.size.width - rect.w, localX - this._dragTabPointerOffsetX))
-    dl.fillTopRoundedRect(ghostX, tabY + 2, rect.w, Math.max(0, tabH - 4), { ...s.activeTabBg, a: Math.min(0.92, s.activeTabBg.a) }, s.tabRadius)
-    dl.strokeRect(ghostX, tabY + 2, rect.w, Math.max(0, tabH - 4), { ...s.indicatorBg, a: 0.8 }, 1, s.tabRadius)
+    dl.fillTopRoundedRect(ghostX, tabY + 2, rect.w, Math.max(0, tabH - 4), { ...colors.activeTabBg, a: Math.min(0.92, colors.activeTabBg.a) }, s.tabRadius)
+    dl.strokeRect(ghostX, tabY + 2, rect.w, Math.max(0, tabH - 4), { ...colors.indicatorBg, a: 0.8 }, 1, s.tabRadius)
     const textX = ghostX + rect.contentStartX
     const textY = tabY + tabH / 2
     const textClipW = Math.max(0, rect.w - rect.contentStartX - s.padding)
     if (textClipW <= 0) return
     dl.pushClip(textX, tabY + 2, textClipW, Math.max(0, tabH - 4))
-    dl.fillText(tab.label, textX, textY, resolveTextColor(s.tabText, 'selected'), s.fontSize, s.fontFamily, 'left', 'middle')
+    dl.fillText(tab.label, textX, textY, resolveTextColor(colors.tabText, 'selected'), s.fontSize, s.fontFamily, 'left', 'middle')
     dl.popClip()
   }
 
@@ -891,18 +879,16 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     this._dragPointerKey = undefined
     this._dragStartPos = undefined
     this._dragCurrentPos = undefined
-    this._dragCurrentX = 0
+    this._dropTarget = undefined
     this._dragTabPointerOffsetX = 0
     if (hadDrag) this.markNeedsPaint()
   }
 
-  private _openOverflowMenu(): void {
-    const s = deriveTabsStyle(this.currentTheme)
-    const layout = this._visibleTabLayout(s)
+  private _openOverflowMenu(layout: VisibleTabLayout): void {
     if (!layout.overflowRect || layout.overflowTabs.length === 0) return
     this._dismissOverflowMenu()
 
-    const items: ContextMenuEntry[] = layout.overflowTabs.map(tab => ({
+    const items: ContextMenuItem[] = layout.overflowTabs.map(tab => ({
       key: `tab:${tab.key}`,
       label: tab.label,
       icon: tab.key === this.activeKey ? 'check' : undefined,
@@ -926,12 +912,16 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       },
       onClose: () => {
         if (this._overflowPopup === popup) {
+          this._overflowMatches = undefined
           this._overflowPopup = null
           this._hoveredOverflow = false
           this.markNeedsPaint()
         }
       },
     })
+    this._overflowMatches = next => next.overflowRect?.x === layout.overflowRect?.x &&
+      items.length === next.overflowTabs.length &&
+      next.overflowTabs.every((tab, i) => items[i]!.key === `tab:${tab.key}` && items[i]!.label === tab.label)
     this._overflowPopup = popup
     popup.open()
     this.markNeedsPaint()
@@ -940,6 +930,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   private _dismissOverflowMenu(): void {
     const popup = this._overflowPopup
     this._overflowPopup = null
+    this._overflowMatches = undefined
     popup?.dismiss()
   }
 
@@ -969,6 +960,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   }
 
   dispose(): void {
+    this._clearHover()
     this._dismissOverflowMenu()
     this._clearPointerInteraction()
     this._underlineAnim.dispose()

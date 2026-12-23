@@ -1,5 +1,7 @@
 # TimePicker
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 `RenderTimePicker` 用于从弹出式多列面板中选择一天内的时刻。它与 `RenderTimeEdit` 使用相同的 `HH:mm` / `HH:mm:ss` 值模型，但交互侧重点不同：`TimeEdit` 适合键盘分段录入，`TimePicker` 适合鼠标、触屏和候选值选择。
 
 
@@ -38,7 +40,6 @@ const picker = new RenderTimePicker({
 | `clearable` | `boolean` | `false` | 显示清除入口。 |
 | `onChange` | `(value:string) => void` | `undefined` | 确认选择或清空时调用。 |
 | `disabled` / `readonly` | `boolean` | `false` | 禁用或只读。 |
-| `status` / `helperText` | 表单字段属性 | — | 校验状态和帮助文本。 |
 
 未显式提供 `placeholder` 时，组件会按当前 `precision` 生成默认提示，运行时修改精度也会同步更新。显式配置或运行时赋值的自定义占位符保持不变。
 

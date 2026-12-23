@@ -1,5 +1,7 @@
 import { RenderObject, type Offset, type Rect } from '../core/render_object'
 import type { AnimationClock } from '../animation/animation_clock'
+import { AnimationController } from '../animation/animation_controller'
+import { Curves } from '../animation/curves'
 import { isPrimaryPointerButton, type PointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
 import {
   pointerKey,
@@ -7,7 +9,8 @@ import {
   type PointerType,
 } from '../gestures/pointer_identity'
 import { ImGuiDarkTheme } from '../theme/default_theme'
-import type { ResolvedTheme } from '../theme/theme'
+import { resolveThemeMotion, type ResolvedTheme } from '../theme/theme'
+import type { PaintContext } from '../rendering/paint_context'
 import { FocusManager, FocusScope, FocusScopeType, type Focusable } from './focus_manager'
 import { OverlayInvalidator, type OverlayPaintInvalidator } from './overlay_invalidator'
 
@@ -21,6 +24,8 @@ export interface PopupViewport {
 
 export interface PopupContext {
   animationClock?: AnimationClock
+  /** @internal Pause timers while the host is hidden. */
+  hostHidden?: boolean
   theme: ResolvedTheme
   viewport: PopupViewport
   setCursor?: (cursor: string) => void
@@ -35,6 +40,10 @@ export interface PopupPointerObservation {
 }
 
 export interface Popup {
+  /** @internal A global blocker paints in every window using that window's viewport. */
+  readonly paintInAllWindows?: boolean
+  /** Opt into PopupManager's choreographed micro-entrance fade & glide when opened. */
+  readonly enablePopupEntranceMotion?: boolean
   /** @internal Release host subscriptions when removed, without invoking close again. */
   onPopupUnregistered?(): void
   observePointer?(observation: PopupPointerObservation, context: PopupContext): void
@@ -56,6 +65,7 @@ export interface Popup {
 export interface PopupOpenOptions {
   anchorMode?: PopupAnchorMode
   anchorRoot?: RenderObject
+  animateEntrance?: boolean
   closeExisting?: boolean
   closeOnTransient?: boolean
   interactionMode?: PopupInteractionMode
@@ -71,6 +81,7 @@ export type PopupInteractionMode = 'passive' | 'nonmodal' | 'popup'
 export type PopupContextProvider = (
   anchorRoot?: RenderObject,
   anchorMode?: PopupAnchorMode,
+  popup?: Popup,
 ) => PopupContext
 
 interface PopupStackEntry {
@@ -78,6 +89,7 @@ interface PopupStackEntry {
   anchorRoot?: RenderObject
   popup: Popup
   closeOnTransient: boolean
+  entranceAnim?: AnimationController
   interactionMode: PopupInteractionMode
   owner?: object
   parent?: Popup
@@ -107,6 +119,23 @@ const DEFAULT_POPUP_CONTEXT: PopupContext = {
 }
 
 const MAX_ANCHORED_CLOSE_PASSES = 100
+
+function prefersReducedMotion(): boolean {
+  try {
+    return typeof globalThis.matchMedia === 'function' &&
+      globalThis.matchMedia('(prefers-reduced-motion: reduce)')?.matches === true
+  } catch {
+    return false
+  }
+}
+
+export function resolvePopupEntranceDuration(theme: ResolvedTheme): number {
+  if (theme.contrastMode === 'high') return 0
+  if (prefersReducedMotion()) return 0
+  const fastDuration = resolveThemeMotion(theme).fastDuration
+  if (!Number.isFinite(fastDuration) || fastDuration <= 0) return 0
+  return Math.min(100, Math.max(60, Math.round(fastDuration * 0.86)))
+}
 
 export function popupViewportRect(contextOrViewport: PopupContext | PopupViewport): Rect {
   const viewport = 'viewport' in contextOrViewport
@@ -266,6 +295,7 @@ export class PopupManager {
     if (options.interactionMode !== undefined && options.interactive !== undefined) {
       throw new Error('Popup interactionMode and legacy interactive cannot be used together.')
     }
+    const wasAlreadyOpen = this._entry(popup) !== undefined
     const hoverPointerKeys = [...this._pointerHoverOwners.entries()]
       .filter(([, entry]) => entry.popup === popup)
       .map(([key]) => key)
@@ -279,14 +309,34 @@ export class PopupManager {
     const contextAnchorRoot = this._contextPopup && anchorMode === 'stable'
       ? this._contextAnchorRoot
       : undefined
+    const anchorRoot = options.anchorRoot ??
+      parentEntry?.anchorRoot ??
+      contextAnchorRoot ??
+      (anchorMode === 'stable' ? this._anchorRootProvider?.() ?? undefined : undefined)
+    let entranceAnim: AnimationController | undefined
+    const shouldAnimate =
+      (options.animateEntrance ?? !wasAlreadyOpen) &&
+      popup.enablePopupEntranceMotion === true &&
+      OverlayInvalidator.instance.hasPaintInvalidator &&
+      typeof globalThis.requestAnimationFrame === 'function'
+    if (shouldAnimate) {
+      const popupCtx = this._contextProvider?.(anchorRoot, anchorMode, popup) ?? DEFAULT_POPUP_CONTEXT
+      const duration = resolvePopupEntranceDuration(popupCtx.theme)
+      if (duration > 0) {
+        entranceAnim = new AnimationController({
+          initialValue: 0,
+          duration,
+          curve: Curves.easeOutCubic,
+        })
+        entranceAnim.addListener(() => this.requestPaint())
+      }
+    }
     const entry: PopupStackEntry = {
       anchorMode,
-      anchorRoot: options.anchorRoot ??
-        parentEntry?.anchorRoot ??
-        contextAnchorRoot ??
-        (anchorMode === 'stable' ? this._anchorRootProvider?.() ?? undefined : undefined),
+      anchorRoot,
       popup,
       closeOnTransient: options.closeOnTransient ?? interactionMode !== 'nonmodal',
+      entranceAnim,
       interactionMode,
       owner: options.owner,
       parent,
@@ -295,6 +345,7 @@ export class PopupManager {
     this._insertEntry(entry)
     for (const key of hoverPointerKeys) this._pointerHoverOwners.set(key, entry)
     this._syncPopupScope()
+    entranceAnim?.forward()
   }
 
   /** Change input policy without rebinding the popup to the currently active window. */
@@ -313,8 +364,9 @@ export class PopupManager {
     this._closeEntries([...this._stack])
   }
 
-  closeTransient(): void {
-    this._closeEntries(this._transientEntriesToClose())
+  closeTransient(root?: RenderObject): void {
+    const entries = this._transientEntriesToClose()
+    this._closeEntries(root ? entries.filter(entry => entry.anchorRoot === root) : entries)
   }
 
   handlePointerDown(event: PointerEvent): boolean {
@@ -323,7 +375,7 @@ export class PopupManager {
       this._beginBlockedPointerSequence(key)
       return true
     }
-    if (!isPrimaryPointerButton(event)) return false
+    if (!isPrimaryPointerButton(event)) return this.blocksWindowInput
     if (this._stack.length === 0) return false
     const generation = ++this._nextPointerSequenceGeneration
     this._pointerCaptures.delete(key)
@@ -369,7 +421,7 @@ export class PopupManager {
         return true
       }
 
-      const popup = this.current
+      const popup = this._currentEntry()?.popup
       if (!popup) {
         this._clearPointerSequenceIfCurrent(key, generation)
         return false
@@ -514,7 +566,7 @@ export class PopupManager {
       if (generation !== undefined) this._clearPointerSequenceIfCurrent(key, generation)
       return
     }
-    const popup = hit?.popup ?? this.current
+    const popup = hit?.popup ?? this._currentEntry()?.popup
     if (!popup) return
     const context = hit?.context ?? this._context(popup)
     if (!isPointInsidePopupViewport(event.position, context)) return
@@ -580,6 +632,8 @@ export class PopupManager {
   }
 
   handleWheel(event: WheelPointerEvent): boolean {
+    // A sequence owner from before loading must not receive the wheel first.
+    if (this.blocksWindowInput) return true
     const key = pointerKey(event)
     if (this._terminatingPointers.has(key)) return true
     if (this._hasPendingSequenceOwner(key)) return true
@@ -664,8 +718,76 @@ export class PopupManager {
 
   get top(): Popup | null { return this._stack[this._stack.length - 1]?.popup ?? null }
   get hasOpen(): boolean { return this._stack.some(entry => entry.interactionMode === 'popup') }
+  /** @internal Save the opener before blur dismisses a transient popup. */
+  get focusRestoreTarget(): Focusable | null { return this._previousFocus }
+
+  get blocksWindowInput(): boolean {
+    return this._stack.some(entry => entry.popup.paintInAllWindows && entry.interactionMode === 'popup')
+  }
+
+  /** @internal */
+  get blockedFocus(): Focusable | null {
+    return this.blocksWindowInput ? this._previousFocus : null
+  }
+
+  /** @internal */
+  set blockedFocus(next: Focusable | null) {
+    if (this.blocksWindowInput) this._previousFocus = next
+  }
+
   get hasOverlays(): boolean { return this._stack.length > 0 }
   get stack(): readonly Popup[] { return this._stack.map(entry => entry.popup) }
+
+  hasOverlaysForRoot(root: RenderObject): boolean {
+    return this._stack.some(entry => entry.popup.paintInAllWindows ||
+      (entry.anchorRoot ?? this._anchorRootProvider?.()) === root)
+  }
+
+  paintLayer(context: PaintContext, layer: string, windowRoot?: RenderObject): void {
+    for (const entry of [...this._stack]) {
+      const shared = entry.popup.paintInAllWindows
+      if (windowRoot && !shared && (entry.anchorRoot ?? this._anchorRootProvider?.()) !== windowRoot) continue
+      const popup = entry.popup as Popup & { overlayLayer?: string; paint?(context: PaintContext): void }
+      if ((popup.overlayLayer || 'overlay') !== layer || !popup.paint) continue
+      const paint = () => this.withContextFor(popup, () => popup.paint!(context), shared ? windowRoot : entry.anchorRoot)
+      const anim = entry.entranceAnim
+      const t = anim ? anim.value : 1
+      const ctx = (context as { ctx?: CanvasRenderingContext2D }).ctx
+      const canTransform =
+        t < 0.999 &&
+        ctx !== undefined &&
+        typeof ctx.save === 'function' &&
+        typeof ctx.restore === 'function' &&
+        typeof ctx.translate === 'function'
+      if (canTransform) {
+        const popupCtx = this._context(popup)
+        if (resolvePopupEntranceDuration(popupCtx.theme) <= 0) {
+          anim?.resetValue(1)
+          paint()
+          continue
+        }
+        const dpr = Math.max(1, popupCtx.viewport.dpr || 1)
+        const alpha = 0.86 + 0.14 * t
+        const rawSlide = -(1 - t) * (entry.parent ? 3 : 3.5)
+        const snappedSlide = Math.round(rawSlide * dpr) / dpr
+        const prevAlpha = typeof ctx.globalAlpha === 'number' ? ctx.globalAlpha : 1
+        ctx.save()
+        try {
+          ctx.globalAlpha = Math.max(0, Math.min(1, prevAlpha * alpha))
+          if (entry.parent) {
+            ctx.translate(snappedSlide, 0)
+          } else {
+            ctx.translate(0, snappedSlide)
+          }
+          paint()
+        } finally {
+          ctx.restore()
+        }
+      } else {
+        paint()
+      }
+    }
+  }
 
   dispose(): void {
     if (this._disposed || this._disposing) return
@@ -709,6 +831,10 @@ export class PopupManager {
       })
     })
     this._disposed = true
+    for (const entry of this._stack) {
+      entry.entranceAnim?.dispose()
+      entry.entranceAnim = undefined
+    }
     this._stack = []
     this._pointerCaptures.clear()
     this._pointerSequenceOwners.clear()
@@ -753,7 +879,8 @@ export class PopupManager {
     const anchorMode = usesExecutionContext
       ? this._contextAnchorMode
       : entry?.anchorMode ?? 'stable'
-    return this._contextProvider?.(anchorRoot, anchorMode) ?? DEFAULT_POPUP_CONTEXT
+    const root = anchorRoot
+    return this._contextProvider?.(root, anchorMode, popup) ?? DEFAULT_POPUP_CONTEXT
   }
 
   private _normalizeParent(parent?: Popup): Popup | undefined {
@@ -781,6 +908,8 @@ export class PopupManager {
       if (removedEntries.has(entry)) this._pointerHoverOwners.delete(key)
     }
     for (const entry of entries) {
+      entry.entranceAnim?.dispose()
+      entry.entranceAnim = undefined
       try { entry.popup.onPopupUnregistered?.() }
       catch (error) { this._reportPopupCallbackError('unregister', error) }
     }
@@ -1108,7 +1237,7 @@ export class PopupManager {
   }
 
   private _handleOutsidePointerDown(event: PointerEvent): boolean {
-    const popup = this.current
+    const popup = this._currentEntry()?.popup
     if (!popup) return false
     const root = this._rootEntry(popup)?.popup ?? popup
     return this._closeSubtreeForOutside(root, event)
@@ -1187,23 +1316,29 @@ export class PopupManager {
 
   private _syncPopupScope(): void {
     if (this.hasOpen) {
-      this._ensurePopupScope()
+      const first = !this._popupScope
+      if (!this._popupScope) {
+        this._popupScope = new FocusScope(FocusScopeType.Popup, event => this.handleKeyDown(event))
+        this._previousFocus = FocusManager.instance.pushScope(this._popupScope)
+      }
+      // Install the barrier before blur or cancellation calls back into the app.
+      const scope = this._popupScope
+      const blocked = this.blocksWindowInput
+      const changed = scope.blocksBackgroundFocus !== blocked
+      scope.blocksBackgroundFocus = blocked
+      if (changed && blocked) FocusManager.instance.input.enterBlock()
+      if (changed && !blocked) FocusManager.instance.input.invalidate('unblock')
+      if (this._popupScope !== scope) return
+      if (first) FocusManager.instance.clearFocus()
       this._syncPopupFocusables()
     } else {
       this._releasePopupScope()
     }
   }
 
-  private _ensurePopupScope(): void {
-    if (this._popupScope) return
-    this._popupScope = new FocusScope(FocusScopeType.Popup, event => this.handleKeyDown(event))
-    this._previousFocus = FocusManager.instance.pushScope(this._popupScope)
-    FocusManager.instance.clearFocus()
-  }
-
   private _syncPopupFocusables(): void {
     if (!this._popupScope) return
-    const roots = this._popupFocusRoots()
+    const roots = this._popupScope.blocksBackgroundFocus ? [] : this._popupFocusRoots()
     this._popupScope.setFocusRoots(roots)
     this._popupScope.setFocusables(FocusManager.instance.focusablesWithinRoots(roots))
   }
@@ -1226,6 +1361,7 @@ export class PopupManager {
   private _releasePopupScope(): void {
     if (!this._popupScope) return
     const popupScope = this._popupScope
+    if (popupScope.blocksBackgroundFocus) FocusManager.instance.input.invalidate('unblock')
     const previousFocus = this._previousFocus
     this._popupScope = null
     this._previousFocus = null

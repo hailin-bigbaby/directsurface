@@ -30,6 +30,114 @@ class CommandScopeBox extends TestBox implements CommandScopeProvider {
 }
 
 describe('CommandManager', () => {
+  it.each(['permission', 'enabled', 'canExecute', 'visible', 'context'] as const)(
+    'rechecks an ordinary command after confirmation changes %s', async change => {
+      const context = new AppContextRegistry(undefined, { menu: 'a' })
+      const source = new TestBox()
+      source.attach(new PipelineOwner({ appContext: context }))
+      let allowed = true
+      const manager = new CommandManager({ permissionService: {
+        has: (_, ctx) => {
+          const menu = ctx.appContext.require('menu')
+          return (menu === 'a' || menu === 'b') && (change !== 'permission' || allowed)
+        },
+      } })
+      const execute = vi.fn()
+      manager.register({
+        id: 'save', title: 'Save', permission: 'write',
+        enabled: () => change !== 'enabled' || allowed,
+        canExecute: () => change !== 'canExecute' || allowed,
+        visible: () => change !== 'visible' || allowed,
+        execute,
+      })
+      let finish!: () => void
+      const remove = manager.addInterceptor({ beforeExecute: () => new Promise<void>(resolve => { finish = resolve }) })
+      const pending = manager.execute('save', { source, trigger: 'click' })
+      allowed = false
+      if (change === 'context') context.set('menu', 'b')
+      finish()
+      await pending
+      expect(execute).not.toHaveBeenCalled()
+      expect(manager.evaluate('save', { source }).executing).toBe(false)
+      remove()
+      allowed = true
+      await manager.execute('save', { source })
+      expect(execute).toHaveBeenCalledOnce()
+      source.dispose()
+      manager.dispose()
+      context.dispose()
+    },
+  )
+
+  it.each(['root', 'unrelated'] as const)('handles a %s context change during confirmation', async change => {
+    const root = new AppContextRegistry(undefined, { target: 'A', counter: 0 })
+    const owner = new PipelineOwner({ appContext: root })
+    const source = new TestBox()
+    source.attach(owner)
+    const calls: unknown[] = []
+    const manager = new CommandManager({
+      permissionService: { has: (_, ctx) => {
+        calls.push(ctx.appContext.require('target'))
+        return true
+      } },
+    })
+    manager.register({
+      id: 'save', title: 'Save', permission: 'write',
+      execute: ctx => calls.push('save ' + ctx.appContext.require('target')),
+    })
+    let resume!: () => void
+    manager.addInterceptor({ beforeExecute: () => new Promise<void>(resolve => { resume = resolve }) })
+    const pending = manager.execute('save', { source })
+    if (change === 'root') owner.setAppContext(new AppContextRegistry(undefined, { target: 'B' }))
+    else root.set('counter', 1)
+    resume()
+    await pending
+    expect(calls).toEqual(change === 'root' ? ['A'] : ['A', 'A', 'save A'])
+    source.dispose()
+    manager.dispose()
+    root.dispose()
+    owner.appContext.dispose()
+  })
+
+  it.each(['replace', 'revoke', 'delete', 'unrelated'] as const)(
+    'checks the original command binding across a same-turn %s without interceptors', async change => {
+      const context = new AppContextRegistry(undefined, { allowed: true, grant: undefined })
+      const owner = new PipelineOwner({ appContext: context })
+      const source = new TestBox()
+      source.attach(owner)
+      const manager = new CommandManager({
+        permissionService: {
+          has: (_, ctx) => ctx.appContext.has('grant') && ctx.appContext.get('allowed') === true,
+        },
+      })
+      const execute = vi.fn()
+      manager.register({ id: 'save', title: 'Save', permission: 'write', execute })
+      const pending = manager.execute('save', { source })
+      if (change === 'replace') owner.setAppContext(new AppContextRegistry())
+      if (change === 'revoke') context.set('allowed', false)
+      if (change === 'delete') context.delete('grant')
+      if (change === 'unrelated') context.set('counter', 1)
+      await pending
+      expect(execute).toHaveBeenCalledTimes(change === 'unrelated' ? 1 : 0)
+      source.dispose()
+      manager.dispose()
+      context.dispose()
+      owner.appContext.dispose()
+    },
+  )
+
+  it('checks permission at executor entry even without a before interceptor', async () => {
+    let allowed = true
+    const manager = new CommandManager({ permissionService: { has: () => allowed } })
+    const execute = vi.fn()
+    manager.register({ id: 'save', title: 'Save', permission: 'write', execute })
+    const pending = manager.execute('save')
+    allowed = false
+    await pending
+    expect(execute).not.toHaveBeenCalled()
+    manager.dispose()
+  })
+
   it('keeps its own guarded execution lock while rejecting duplicates', async () => {
     const manager = new CommandManager()
     const abort = new AbortController()

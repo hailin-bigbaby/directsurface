@@ -3,8 +3,9 @@
 // 通过 FocusScope 支持普通焦点、模态陷阱、弹出层临时焦点
 // keydown 事件通过 FocusScope 栈分发，替代全局优先级注册
 
+import { InputCoordinator } from './input_coordinator'
 import { DisposableBag, runCleanupSteps, type DisposeFn } from './disposable'
-import { dispatchKeyboardEvent } from './keyboard_event'
+import { dispatchKeyboardEvent, isImeCompositionKey } from './keyboard_event'
 import { RenderObject } from './render_object'
 import { ClipboardController, isCopyShortcut, isCopyableSelection } from './clipboard'
 
@@ -54,10 +55,14 @@ export enum FocusScopeType {
 
 export class FocusScope {
   readonly type: FocusScopeType
+  /** @internal An application-wide blocker must also reject programmatic focus. */
+  blocksBackgroundFocus = false
   private _focusables: Focusable[] = []
   private _focusRoots: RenderObject[] = []
   private _current: Focusable | null = null
   private _focusGeneration = 0
+  /** @internal */
+  get focusRevision(): number { return this._focusGeneration }
   private readonly _onKeyDown?: (event: KeyboardEvent) => boolean | void
 
   constructor(type: FocusScopeType, onKeyDown?: (event: KeyboardEvent) => boolean | void) {
@@ -101,21 +106,17 @@ export class FocusScope {
 
   setFocus(widget: Focusable): void {
     if (!this._focusables.includes(widget)) return
+    if (this._current === widget && widget.isFocused) return
     const generation = ++this._focusGeneration
     if (this._current === widget) {
-      if (!widget.isFocused) {
-        try {
-          widget.focusIn()
-        } catch (error) {
-          if (
-            this._focusGeneration === generation &&
-            this._current === widget
-          ) {
-            this._current = null
-            this._focusGeneration++
-          }
-          throw error
+      try {
+        widget.focusIn()
+      } catch (error) {
+        if (this._focusGeneration === generation && this._current === widget) {
+          this._current = null
+          this._focusGeneration++
         }
+        throw error
       }
       return
     }
@@ -177,10 +178,10 @@ export class FocusScope {
   get focusables(): Focusable[] { return this._focusables }
   get focusRoots(): readonly RenderObject[] { return this._focusRoots }
 
-  handleKeyDown(event: KeyboardEvent): boolean {
+  handleKeyDown(event: KeyboardEvent, isCurrent?: () => boolean): boolean {
     if (this._current && typeof this._current.onKeyDown === 'function') {
       const result = this._current.onKeyDown(event)
-      if (result === true) return true
+      if (result === true || event.defaultPrevented || isCurrent?.() === false) return true
     }
     if (this._current && isCopyShortcut(event) && isCopyableSelection(this._current)) {
       const text = this._current.getCopyText()
@@ -191,13 +192,48 @@ export class FocusScope {
     }
     if (this._onKeyDown) {
       const result = this._onKeyDown(event)
-      if (result === true) return true
+      if (result === true || event.defaultPrevented || isCurrent?.() === false) return true
     }
     return false
   }
 }
 
+/** Tracks the exact manager that registered a field, including across host disposal. */
+export class FocusRegistration {
+  private manager?: FocusManager
+
+  constructor(private readonly widget: Focusable, private readonly canFocus?: () => boolean) {}
+
+  get registered(): boolean { return !!this.manager }
+
+  refresh(): void {
+    if (FocusManager.available) this.sync(this.canFocus?.() ?? true)
+  }
+
+  sync(enabled: boolean): void {
+    if (!enabled) return this.release()
+    const manager = FocusManager.instance
+    if (this.manager === manager) return
+    this.release()
+    manager.register(this.widget)
+    this.manager = manager
+  }
+
+  release(): void {
+    const manager = this.manager
+    this.manager = undefined
+    manager?.unregister(this.widget)
+  }
+}
+
 export class FocusManager {
+  /** @internal */
+  readonly input = new InputCoordinator()
+
+  /** @internal Avoid installing browser listeners during text port teardown. */
+  static textSessionChanged(): void { FocusManager._instance?.input.invalidate('session') }
+
+  static get available(): boolean { return typeof window !== 'undefined' }
   private static _instance: FocusManager | null = null
 
   static get instance(): FocusManager {
@@ -224,6 +260,7 @@ export class FocusManager {
   private _disposables = new DisposableBag()
   private _keyHandler: (e: KeyboardEvent) => void
   private _rootResolver?: () => RenderObject[]
+  private _canFocusInHost?: (target: RenderObject) => boolean
   private _activeRoot?: RenderObject
   private readonly _auxiliaryRoots = new Map<RenderObject, number>()
   private _previousNonAuxiliaryFocus: Focusable | null = null
@@ -290,6 +327,10 @@ export class FocusManager {
     return this._scopeStack[this._scopeStack.length - 1]!
   }
 
+  private get _inputBlocked(): boolean {
+    return this._scopeStack.some(scope => scope.blocksBackgroundFocus)
+  }
+
   register(widget: Focusable): void {
     this._defaultScope.add(widget)
     for (let i = 1; i < this._scopeStack.length; i += 1) {
@@ -302,12 +343,15 @@ export class FocusManager {
     }
   }
 
-  setRootResolver(resolver?: () => RenderObject[]): void {
+  setRootResolver(resolver?: () => RenderObject[], canFocus?: (target: RenderObject) => boolean): void {
     this._rootResolver = resolver
+    this._canFocusInHost = canFocus
   }
 
   setActiveRoot(root?: RenderObject | null): void {
+    if (this._activeRoot === (root ?? undefined)) return
     this._activeRoot = root ?? undefined
+    this.input.invalidate('window')
   }
 
   registerAuxiliaryRoot(root: RenderObject, options: { order: number }): AuxiliaryFocusRootRegistration {
@@ -411,6 +455,12 @@ export class FocusManager {
     this._clearStaleAuxiliaryRestoreCandidate()
   }
 
+  /** Deactivate a document without erasing focus history in other scopes. */
+  clearCurrentFocusWithin(root: RenderObject): void {
+    const current = this.current
+    if (current && this._isWithinRoot(current, root)) this.clearFocus()
+  }
+
   clearFocusWithin(root: RenderObject): void {
     runCleanupSteps([
       () => { if (this.current && this._isWithinRoot(this.current, root)) this.prepareTransition(null, 'forced') },
@@ -447,6 +497,7 @@ export class FocusManager {
       this._activeScope.clearFocus()
     }
     this._scopeStack.push(scope)
+    this.input.invalidate('scope')
     return prev
   }
 
@@ -461,7 +512,10 @@ export class FocusManager {
       firstError = error
     }
     const currentIndex = this._scopeStack.lastIndexOf(scopeToPop)
-    if (currentIndex > 0) this._scopeStack.splice(currentIndex, 1)
+    if (currentIndex > 0) {
+      this._scopeStack.splice(currentIndex, 1)
+      this.input.invalidate('scope')
+    }
     if (restore && this._activeScope.contains(restore)) {
       try {
         this._setFocusInScope(this._activeScope, restore)
@@ -507,29 +561,37 @@ export class FocusManager {
   }
 
   private readonly _routedKeyboardEvents = new WeakMap<KeyboardEvent, boolean>()
-  private _shortcuts?: (e: KeyboardEvent, root?: RenderObject) => boolean
+  private _shortcuts?: (e: KeyboardEvent, root?: RenderObject, isCurrent?: () => boolean) => boolean
 
   /** @internal Shared shortcut stage between routed listeners and focused-control defaults. */
-  bindKeyboardShortcuts(handler: (e: KeyboardEvent, root?: RenderObject) => boolean): DisposeFn {
+  bindKeyboardShortcuts(handler: (e: KeyboardEvent, root?: RenderObject, isCurrent?: () => boolean) => boolean): DisposeFn {
     this._shortcuts = handler
     return () => { if (this._shortcuts === handler) this._shortcuts = undefined }
   }
 
-  handleKeyDownEvent(e: KeyboardEvent): boolean {
-    return this._routeKeyboardEvent(e, () =>
-      this._shortcuts?.(e) || this._handleDefaultKeyDown(e))
+  handleKeyDownEvent(e: KeyboardEvent, root?: RenderObject, dispatchControl = true): boolean {
+    return this._routeKeyboardEvent(e, isCurrent =>
+      this._shortcuts?.(e, root, isCurrent) || !isCurrent() ||
+      (dispatchControl && this._handleDefaultKeyDown(e, isCurrent)))
   }
 
   handleKeyUpEvent(e: KeyboardEvent): boolean {
     return this._routeKeyboardEvent(e, () => false)
   }
 
-  private _routeKeyboardEvent(e: KeyboardEvent, defaultAction: () => boolean): boolean {
+  private _routeKeyboardEvent(e: KeyboardEvent, defaultAction: (isCurrent: () => boolean) => boolean): boolean {
     const previous = this._routedKeyboardEvents.get(e)
     if (previous !== undefined) return previous
     this._routedKeyboardEvents.set(e, false)
+    if (this._inputBlocked) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      this._routedKeyboardEvents.set(e, true)
+      return true
+    }
     this._clearInactiveFocus()
     const scope = this._activeScope
+    const isCurrent = this.input.keyboardGuard(scope)
     const focused = scope.current
     const target = focused instanceof RenderObject ? focused
       : scope === this._defaultScope ? this._activeRoot : scope.focusRoots[0]
@@ -539,9 +601,13 @@ export class FocusManager {
       const route = target ? dispatchKeyboardEvent(target, e, boundary) : undefined
       // Closing a window or moving focus during capture must not send the same key
       // to the newly focused control through legacy default actions.
-      const invalidated = route?.invalidated || scope !== this._activeScope || focused !== scope.current
+      const invalidated = route?.invalidated || !isCurrent()
       handled = e.defaultPrevented || route?.defaultPrevented || invalidated || false
-      if (!handled) handled = defaultAction()
+      if (!handled) handled = defaultAction(isCurrent)
+      if (!isCurrent()) {
+        this.input.record('stale-key')
+        handled = true
+      }
     } catch (error) {
       // DOM dispatch continues after a listener throws. An aborted framework
       // dispatch must not fall through to InputComposer and submit/edit anyway.
@@ -558,10 +624,11 @@ export class FocusManager {
     return handled
   }
 
-  private _handleDefaultKeyDown(e: KeyboardEvent): boolean {
-    if (e.isComposing || e.keyCode === 229) return false
+  private _handleDefaultKeyDown(e: KeyboardEvent, isCurrent: () => boolean): boolean {
+    if (isImeCompositionKey(e)) return false
     if (this.current?.shouldIgnoreKeyDown?.(e) === true) return false
-    if (!e.isComposing && e.keyCode !== 229 && e.key && e.key !== 'Process' && !modifierKeys.has(e.key) &&
+    if (!isCurrent()) return true
+    if (e.key && e.key !== 'Process' && !modifierKeys.has(e.key) &&
       (focusNavigationKeys.has(e.key) || (!e.ctrlKey && !e.metaKey && !e.altKey))) {
       this._setInputModality('keyboard')
     }
@@ -570,7 +637,7 @@ export class FocusManager {
       const dir = e.shiftKey ? -1 : 1
       for (let i = this._scopeStack.length - 1; i >= 0; i--) {
         const scope = this._scopeStack[i]!
-        if (scope.handleKeyDown(e)) {
+        if (scope.handleKeyDown(e, isCurrent) || !isCurrent()) {
           e.preventDefault()
           e.stopImmediatePropagation()
           return true
@@ -593,7 +660,7 @@ export class FocusManager {
 
     for (let i = this._scopeStack.length - 1; i >= 0; i--) {
       const scope = this._scopeStack[i]!
-      if (scope.handleKeyDown(e)) {
+      if (scope.handleKeyDown(e, isCurrent) || !isCurrent()) {
         e.preventDefault()
         e.stopImmediatePropagation()
         return true
@@ -717,6 +784,8 @@ export class FocusManager {
   }
 
   private _setFocusInScope(scope: FocusScope, widget: Focusable): void {
+    if (this._inputBlocked) return
+    if (widget instanceof RenderObject && this._canFocusInHost && !this._canFocusInHost(widget)) return
     if (!this._isFocusableActiveInScope(scope, widget)) return
     if (!this.prepareTransition(widget, 'focus')) return
     if (scope === this._defaultScope && widget instanceof RenderObject) {
@@ -748,7 +817,7 @@ export class FocusManager {
     const roots = this._rootResolver?.()
     if (!roots) return
     const root = roots.find(candidate => this._isWithinRoot(widget, candidate))
-    if (root) this._activeRoot = root
+    if (root) this.setActiveRoot(root)
   }
 
   private _scopeContaining(widget: Focusable): FocusScope | null {
@@ -887,6 +956,8 @@ export class FocusManager {
         this._defaultScope = new FocusScope(FocusScopeType.Normal)
         this._scopeStack = [this._defaultScope]
         this._rootResolver = undefined
+        this._canFocusInHost = undefined
+        this.input.invalidate('scope')
         this._activeRoot = undefined
         this._auxiliaryRoots.clear()
         this._previousNonAuxiliaryFocus = null

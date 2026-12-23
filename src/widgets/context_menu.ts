@@ -40,7 +40,7 @@ export class ContextMenuManager {
   }
 
   get menuWidth(): number {
-    return deriveContextMenuStyle(PopupManager.instance.context.theme).menuWidth
+    return this._rootPopup?.debugState().menuWidth ?? deriveContextMenuStyle(PopupManager.instance.context.theme).menuWidth
   }
 
   get visible(): boolean {

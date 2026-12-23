@@ -1,15 +1,16 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 // DatePicker: 日期(时间)选择组件
 // 架构：
 //   RenderDatePicker — 分段输入框，点击日期段打开日历 popup，点击时间段直接键盘输入
 //   DatePickerPopup  — 日历弹出层（年/月/日视图），可按需显示时间选择
 
-import { RenderBox } from '../layout/render_box'
+import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { ResolvedTheme } from '../theme/theme'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
-import { RenderObject } from '../core/render_object'
+import { constrainSize, RenderObject } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
@@ -23,7 +24,7 @@ import {
   resolvePopupAnchorTarget,
   resolvePopupAnchorRect,
 } from '../core/popup_anchor'
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import {
   deriveDatePickerStyle,
@@ -37,7 +38,7 @@ import {
 import { drawPopupPanel } from '../rendering/popup_painter'
 import {
   layoutFormFieldInlineContent,
-  measureFormFieldHeight,
+  formFieldPaintContext,
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
@@ -681,7 +682,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
 
   onKeyDown(e: KeyboardEvent): boolean {
     if (this._ownerInput) {
-      if (e.isComposing || e.keyCode === 229) return false
+      if (isImeCompositionKey(e)) return false
       if (!this._activeSegment && !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Enter', 'Escape'].includes(e.key)) return false
       if (e.key === 'Enter' && !this._candidateActivated) return false
       if (e.key !== 'Escape') this._candidateActivated = true
@@ -964,11 +965,10 @@ export class RenderDatePicker extends RenderBox implements
   private _disabled: boolean
   private _readonly: boolean
   private _status: FormFieldStatus
-  private _helperText: string
   private _prefixText: string
   private _suffixText: string
   private _clearable: boolean
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && !this.readonly)
   private readonly _valueEditorEvents = new ValueEditorEventEmitter<
     ISODate,
     DatePickerValueChangeReason,
@@ -995,7 +995,7 @@ export class RenderDatePicker extends RenderBox implements
   private _second = 0
   private _hasDate = false  // 是否已有有效日期
 
-  constructor(opts: {
+  constructor(opts: RenderBoxOptions & {
     value?: ISODate
     placeholder?: string
     showTime?: boolean
@@ -1004,12 +1004,11 @@ export class RenderDatePicker extends RenderBox implements
     disabled?: boolean
     readonly?: boolean
     status?: FormFieldStatus
-    helperText?: string
     prefixText?: string
     suffixText?: string
     clearable?: boolean
   }) {
-    super()
+    super(opts)
     this._value = opts.value ?? ''
     this.placeholder = opts.placeholder ?? (opts.showTime ? '选择日期时间' : '选择日期')
     this.onChange = opts.onChange
@@ -1019,12 +1018,11 @@ export class RenderDatePicker extends RenderBox implements
     this._disabled = opts.disabled ?? false
     this._readonly = opts.readonly ?? false
     this._status = opts.status ?? 'default'
-    this._helperText = opts.helperText ?? ''
     this._prefixText = opts.prefixText ?? ''
     this._suffixText = opts.suffixText ?? ''
     this._clearable = opts.clearable ?? false
     this._parseValue()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get disabled(): boolean { return this._disabled }
@@ -1035,12 +1033,12 @@ export class RenderDatePicker extends RenderBox implements
       runCleanupSteps([
         () => { this._hovered = false },
         () => this._endLogicalFocusSession(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -1052,12 +1050,12 @@ export class RenderDatePicker extends RenderBox implements
       runCleanupSteps([
         () => { this._hovered = false },
         () => this._endLogicalFocusSession(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -1065,14 +1063,6 @@ export class RenderDatePicker extends RenderBox implements
   set status(status: FormFieldStatus) {
     if (this._status === status) return
     this._status = status
-    this.markNeedsPaint()
-  }
-
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (this._helperText === helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -1101,7 +1091,7 @@ export class RenderDatePicker extends RenderBox implements
 
   [GET_POPUP_ANCHOR_RECT](): { x: number; y: number; width: number; height: number } {
     const g = this.globalOffset
-    return { x: g.x, y: g.y, width: this.size.width, height: this._inputStyle().height }
+    return { x: g.x, y: g.y, width: this.size.width, height: this.size.height }
   }
 
   // ---- Focusable ----
@@ -1254,10 +1244,10 @@ export class RenderDatePicker extends RenderBox implements
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const inputStyle = this._inputTokens(context.theme)
-    this.size = {
+    this.size = constrainSize(constraints, {
       width: constraints.maxWidth === Infinity ? (this._showTime ? this._dateTimeWidthHint() : 140) : constraints.maxWidth,
-      height: measureFormFieldHeight(inputStyle, inputStyle.height, this.helperText),
-    }
+      height: inputStyle.height,
+    })
   }
 
   override getMinLayoutWidthHint(): number | undefined {
@@ -1503,6 +1493,7 @@ export class RenderDatePicker extends RenderBox implements
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
     const { x, y } = offset
     const { width: w } = this.size
@@ -1511,11 +1502,11 @@ export class RenderDatePicker extends RenderBox implements
     const textColor = resolveFormFieldTextColor(s, this.disabled)
     const placeholderColor = resolveFormFieldPlaceholderColor(s, this.disabled)
     const shell = paintTriggerFieldShell(context, offset, w, {
+      height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._focused || this._activeSegment !== null,
       hovered: readonlyVisual ? false : this._hovered,
       disabled: this.disabled,
       status: this.status,
-      helperText: this.helperText,
       leadingIcon: 'calendar',
       prefixText: this.prefixText,
       suffixText: this.suffixText,
@@ -1532,7 +1523,7 @@ export class RenderDatePicker extends RenderBox implements
     const isActive = this._activeSegment !== null
 
     if (shell.valueRect.w > 0) {
-      dl.pushClip(shell.valueRect.x, y + 2, shell.valueRect.w, fieldHeight - 4)
+      dl.pushClip(shell.valueRect.x, y + 2, shell.valueRect.w, Math.max(0, fieldHeight - 4))
 
       if (!this._hasDate && !this._activeSegment) {
         // placeholder
@@ -1577,7 +1568,7 @@ export class RenderDatePicker extends RenderBox implements
 
           // 激活段高亮背景
           if (isActiveSeg) {
-            dl.fillRect(x + rect.x - 2, y + 2, rect.w + 4, fieldHeight - 4, s.focusedBorder, s.borderRadius)
+            dl.fillRect(x + rect.x - 2, y + 2, rect.w + 4, Math.max(0, fieldHeight - 4), s.focusedBorder, s.borderRadius)
           }
 
           // 显示值
@@ -1665,10 +1656,7 @@ export class RenderDatePicker extends RenderBox implements
   }
 
   dispose(): void {
-    if (this._focusRegistered && typeof window !== 'undefined') {
-      FocusManager.instance.unregister(this)
-      this._focusRegistered = false
-    }
+    this._focusRegistration.release()
     this._popup.dispose()
     this._valueEditorEvents.dispose()
     this._hovered = false
@@ -1680,7 +1668,7 @@ export class RenderDatePicker extends RenderBox implements
   }
 
   private _inputStyle(): TextInputStyleTokens {
-    return this._inputTokens(this.currentTheme)
+    return this._inputTokens(this.themeForLayoutMetrics())
   }
 
   private _showClearButton(): boolean {
@@ -1700,7 +1688,7 @@ export class RenderDatePicker extends RenderBox implements
 
   private _triggerLayout() {
     const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, style.height, {
+    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
       leadingIcon: 'calendar',
       prefixText: this.prefixText,
       suffixText: this.suffixText,
@@ -1710,7 +1698,7 @@ export class RenderDatePicker extends RenderBox implements
   }
 
   private _triggerLocalLayout(style: TextInputStyleTokens = this._inputStyle()) {
-    return layoutFormFieldInlineContent(style, { x: 0, y: 0 }, this.size.width, style.height, {
+    return layoutFormFieldInlineContent(style, { x: 0, y: 0 }, this.size.width, this.size.height, {
       leadingIcon: 'calendar',
       prefixText: this.prefixText,
       suffixText: this.suffixText,
@@ -1719,24 +1707,9 @@ export class RenderDatePicker extends RenderBox implements
     })
   }
 
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || this.readonly) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
-  }
-
   private _hitField(position: Offset): boolean {
     const g = this.globalOffset
-    const fieldHeight = this._inputStyle().height
+    const fieldHeight = this.size.height
     return position.x >= g.x &&
       position.x <= g.x + this.size.width &&
       position.y >= g.y &&

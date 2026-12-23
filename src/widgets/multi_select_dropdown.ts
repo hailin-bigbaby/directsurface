@@ -1,3 +1,4 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import {
@@ -14,18 +15,18 @@ import {
   derivePopupStyle,
   deriveScrollbarStyle,
   deriveTextInputStyle,
-  deriveTreeStyle,
   resolveBgColor,
+  resolveContrastText,
   resolveTextColor,
 } from '../theme/component_styles'
-import { RenderObject } from '../core/render_object'
+import { constrainSize, RenderObject } from '../core/render_object'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
 import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
-import { pointerKey, type PointerKey } from '../gestures/pointer_identity'
-import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { pointerKey } from '../gestures/pointer_identity'
+import { OptionRowScroll } from './option_row_scroll'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import { PopupManager, type PopupContext } from '../core/popup_manager'
 import { PopupShell } from '../core/popup_shell'
@@ -44,7 +45,7 @@ import { resolveDropdownPopupLayout, type DropdownOption, type DropdownPopupLayo
 import { TooltipService } from './tooltip'
 import {
   layoutFormFieldInlineContent,
-  measureFormFieldHeight,
+  formFieldPaintContext,
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
@@ -138,10 +139,6 @@ type MultiSelectPointerAction =
   | { kind: 'clear' }
   | { kind: 'remove'; value: string }
 
-function isImeCompositionKey(event: KeyboardEvent): boolean {
-  return event.isComposing || event.keyCode === 229
-}
-
 export interface RenderMultiSelectDropdownOptions extends RenderBoxOptions {
   options: DropdownOption[]
   values?: string[]
@@ -152,7 +149,6 @@ export interface RenderMultiSelectDropdownOptions extends RenderBoxOptions {
   disabled?: boolean
   readonly?: boolean
   status?: FormFieldStatus
-  helperText?: string
   prefixText?: string
   suffixText?: string
   clearable?: boolean
@@ -176,11 +172,13 @@ export class MultiSelectDropdownPopup extends PopupShell {
   private _maxPopupWidth?: number
   private _commitOnChange = true
   private _showFooter = false
-  private _scrollOffset = 0
-  private _scrollbarDragging = false
-  private _scrollbarPointerKey?: PointerKey
-  private readonly _scrollbarController = new ScrollbarAxisController('vertical')
-
+  private readonly _rowsScroll = new OptionRowScroll(
+    () => this._popupRows().length,
+    () => this._popupLayout(this.popupContext).visibleRows,
+    () => this.requestPopupPaint(),
+  )
+  private get _scrollbarDragging() { return this._rowsScroll.axis.state.dragging }
+  private get _scrollbarPointerKey() { return this._rowsScroll.axis.activePointerKey }
   private _onChange?: (values: string[], options: DropdownOption[]) => void
   private _onConfirm?: (values: string[], options: DropdownOption[]) => void
   private _onClear?: () => void
@@ -211,7 +209,7 @@ export class MultiSelectDropdownPopup extends PopupShell {
       filteredOptions: [...this._filteredOptions],
       rows: this._popupRows(),
       keyboardIndex: this._keyboardIndex,
-      scrollOffset: this._scrollOffset,
+      scrollOffset: this._rowsScroll.offset,
       selectedValues: this.selectedValues,
       searchText: this._searchText,
       searchable: this._searchable,
@@ -262,7 +260,7 @@ export class MultiSelectDropdownPopup extends PopupShell {
     this._hoveredFooterAction = null
     this._keyboardActiveVisible = false
     this._keyboardIndex = this._firstEnabledIndex()
-    this._scrollOffset = 0
+    this._rowsScroll.offset = 0
     this._scrollToKeyboard()
     this.openPopup({ owner: resolvePopupAnchorTarget(opts.anchor), ...(this._ownerInput ? { interactionMode: 'nonmodal' as const } : {}) })
     if (previousFocus) FocusManager.instance.setFocus(previousFocus)
@@ -320,8 +318,11 @@ export class MultiSelectDropdownPopup extends PopupShell {
     if (isImeCompositionKey(event) || this._searchInput.composing) return false
     if (this._ownerInput && (!['ArrowDown', 'ArrowUp', 'Enter', ' ', 'Escape'].includes(event.key) || (event.key === 'Enter' || event.key === ' ') && !this._keyboardActiveVisible)) return false
     if (event.key === 'Tab') {
+      const owner = resolvePopupAnchorTarget(this._anchor)
       this.close()
-      return false
+      // Only the field owns traversal. Standalone popup hosts handle Tab themselves.
+      if (!(owner instanceof RenderMultiSelectDropdown) || event.ctrlKey || event.metaKey || event.altKey) return false
+      return FocusManager.instance.moveFocusFrom(owner, event.shiftKey ? -1 : 1)
     }
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -427,49 +428,16 @@ export class MultiSelectDropdownPopup extends PopupShell {
       ? this._options.filter(option => option.label.toLowerCase().includes(query))
       : [...this._options]
     this._keyboardIndex = this._firstEnabledIndex()
-    this._scrollOffset = 0
+    this._rowsScroll.offset = 0
   }
 
   private _scrollToKeyboard(): void {
     if (this._keyboardIndex < 0) return
-    const rowIndex = this._rowIndexForOptionIndex(this._keyboardIndex)
-    if (rowIndex < 0) return
-    const visibleRows = Math.max(1, this._popupLayout(this.popupContext).visibleRows)
-    if (rowIndex < this._scrollOffset) {
-      this._scrollOffset = rowIndex
-    } else if (rowIndex >= this._scrollOffset + visibleRows) {
-      this._scrollOffset = rowIndex - visibleRows + 1
-    }
-    this._scrollOffset = Math.max(0, Math.min(this._maxScrollOffset(), this._scrollOffset))
-  }
-
-  private _maxScrollOffset(): number {
-    const visibleRows = this._popupLayout(this.popupContext).visibleRows
-    return Math.max(0, this._popupRows().length - Math.max(1, visibleRows))
-  }
-
-  private _wheelStep(deltaY: number): number {
-    if (deltaY === 0) return 0
-    if (Math.abs(deltaY) < 8) return deltaY > 0 ? 1 : -1
-    return deltaY > 0 ? 3 : -3
+    this._rowsScroll.reveal(this._rowIndexForOptionIndex(this._keyboardIndex))
   }
 
   private _resetScrollbarDrag(point?: Offset): void {
-    const pointer = this._scrollbarPointerKey
-    this._scrollbarDragging = false
-    this._scrollbarPointerKey = undefined
-    const metrics = point ? this._scrollbarMetrics(this.popupContext) : null
-    const changed = point && metrics
-      ? this._scrollbarController.endPointer(point, metrics.geometry, pointer).stateChanged
-      : this._scrollbarController.cancelPointer(pointer)
-    if (changed) this.requestPopupPaint()
-  }
-
-  private _setScrollOffset(next: number): void {
-    const clamped = Math.max(0, Math.min(this._maxScrollOffset(), next))
-    if (clamped === this._scrollOffset) return
-    this._scrollOffset = clamped
-    this.requestPopupPaint()
+    this._rowsScroll.endDrag(point, point ? this._scrollbarMetrics(this.popupContext)?.geometry : undefined)
   }
 
   private _hideOverflowTooltip(): void {
@@ -684,7 +652,7 @@ export class MultiSelectDropdownPopup extends PopupShell {
       trackRect: { x, y: contentY, width: scrollbarStyle.gutterSize, height: listHeight },
       viewportSize: layout.visibleRows,
       contentSize: rows.length,
-      scrollOffset: this._scrollOffset,
+      scrollOffset: this._rowsScroll.offset,
       visualThickness: scrollbarStyle.thumbThickness,
       minThumbLength: scrollbarStyle.minThumbLength,
       endInset: scrollbarStyle.endInset,
@@ -753,18 +721,14 @@ export class MultiSelectDropdownPopup extends PopupShell {
       point.y >= scrollbar.y &&
       point.y <= scrollbar.y + scrollbar.h
     ) {
-      const result = this._scrollbarController.beginPointer(point, scrollbar.geometry, pointerKey(event))
-      if (result.dragStarted) {
-        this._scrollbarDragging = true
-        this._scrollbarPointerKey = pointerKey(event)
-      }
-      if (result.scrollOffset !== undefined) this._setScrollOffset(Math.round(result.scrollOffset))
+      const result = this._rowsScroll.axis.beginPointer(point, scrollbar.geometry, pointerKey(event))
+      if (result.scrollOffset !== undefined) this._rowsScroll.set(Math.round(result.scrollOffset))
       this.requestPopupPaint()
       return
     }
 
     if (point.y >= listY) {
-      const rowIndex = Math.floor((point.y - listY) / itemHeight) + this._scrollOffset
+      const rowIndex = Math.floor((point.y - listY) / itemHeight) + this._rowsScroll.offset
       const row = this._rowAtIndex(rowIndex)
       if (row?.kind === 'option') this._toggle(row.option)
     }
@@ -783,14 +747,14 @@ export class MultiSelectDropdownPopup extends PopupShell {
     if (this._scrollbarDragging && pointerKey(event) === this._scrollbarPointerKey) {
       const metrics = this._scrollbarMetrics(context)
       if (!metrics) return
-      const result = this._scrollbarController.updatePointer(point, metrics.geometry, pointerKey(event))
-      this._setScrollOffset(Math.round(result.scrollOffset ?? this._scrollOffset))
+      const result = this._rowsScroll.axis.updatePointer(point, metrics.geometry, pointerKey(event))
+      this._rowsScroll.set(Math.round(result.scrollOffset ?? this._rowsScroll.offset))
       return
     }
     const scrollbarMetrics = this._scrollbarMetrics(context)
     const scrollbarChanged = scrollbarMetrics
-      ? this._scrollbarController.updateHover(point, scrollbarMetrics.geometry)
-      : this._scrollbarController.clearHover()
+      ? this._rowsScroll.axis.updateHover(point, scrollbarMetrics.geometry)
+      : this._rowsScroll.axis.clearHover()
     if (scrollbarChanged) this.requestPopupPaint()
     const dropdownStyle = deriveDropdownStyle(context.theme)
     const checkboxStyle = deriveCheckboxStyle(context.theme)
@@ -830,7 +794,7 @@ export class MultiSelectDropdownPopup extends PopupShell {
       return
     }
 
-    const rowIndex = Math.floor((point.y - listY) / itemHeight) + this._scrollOffset
+    const rowIndex = Math.floor((point.y - listY) / itemHeight) + this._rowsScroll.offset
     const row = this._rowAtIndex(rowIndex)
     const nextHoveredKind = row?.kind ?? 'none'
     const key = row?.kind === 'option' ? row.option.value : ''
@@ -877,9 +841,9 @@ export class MultiSelectDropdownPopup extends PopupShell {
 
   onWheel(event: WheelPointerEvent, context: PopupContext): boolean {
     if (!this.visible || !this.hitTest(event.position, context)) return false
-    const maxScroll = this._maxScrollOffset()
+    const maxScroll = this._rowsScroll.max()
     if (maxScroll <= 0 || event.deltaY === 0) return false
-    this._setScrollOffset(this._scrollOffset + this._wheelStep(event.deltaY))
+    this._rowsScroll.wheel(event.deltaY)
     return true
   }
 
@@ -900,13 +864,12 @@ export class MultiSelectDropdownPopup extends PopupShell {
     const checkbox = deriveCheckboxStyle(context.theme)
     const scrollbarStyle = deriveScrollbarStyle(context.theme)
     const popupStyle = derivePopupStyle(context.theme)
-    const popupPanelStyle = { ...popupStyle, bgColor: deriveTreeStyle(context.theme).panelBg }
     const dl = new DrawList(context)
     const layout = this._popupLayout(popupContext)
     const rect = layout.rect
     const itemHeight = dropdown.itemHeight
 
-    drawPopupPanel(dl, rect.x, rect.y, rect.w, rect.h, popupPanelStyle)
+    drawPopupPanel(dl, rect.x, rect.y, rect.w, rect.h, popupStyle)
 
     let contentY = rect.y + popupStyle.padding
     if (this._searchable) {
@@ -923,27 +886,32 @@ export class MultiSelectDropdownPopup extends PopupShell {
 
     const rows = this._popupRows()
     const hasGroups = rows.some(row => row.kind === 'group')
-    const visibleCount = Math.min(rows.length - this._scrollOffset, layout.visibleRows)
+    const visibleCount = Math.min(rows.length - this._rowsScroll.offset, layout.visibleRows)
     const listHeight = Math.max(itemHeight, layout.visibleRows * itemHeight)
     const hasScrollbar = rows.length > layout.visibleRows
-    dl.pushClip(rect.x, contentY, rect.w, listHeight)
+    const insetX = dropdown.itemInsetX
+    const scrollbarReserve = hasScrollbar ? scrollbarStyle.gutterSize + 4 : 0
+    const itemX = rect.x + insetX
+    const itemW = Math.max(0, rect.w - insetX * 2 - scrollbarReserve)
+    dl.pushClip(rect.x + 1, contentY, Math.max(0, rect.w - 2), listHeight)
     for (let visibleIndex = 0; visibleIndex < visibleCount; visibleIndex++) {
-      const index = visibleIndex + this._scrollOffset
+      const index = visibleIndex + this._rowsScroll.offset
       const row = rows[index]
       if (!row) break
       const rowY = contentY + visibleIndex * itemHeight
 
       if (row.kind === 'group') {
         const input = deriveTextInputStyle(context.theme)
-        dl.fillRect(rect.x, rowY, rect.w, itemHeight, { ...context.theme.surfacePanel, a: 0.45 }, 0)
-        dl.line(
-          rect.x + dropdown.padding * 2,
-          rowY + itemHeight - 0.5,
-          rect.x + rect.w - dropdown.padding * 2,
-          rowY + itemHeight - 0.5,
-          dropdown.separator,
-          1,
-        )
+        if (visibleIndex > 0) {
+          dl.line(
+            rect.x + dropdown.padding * 2,
+            rowY + 0.5,
+            rect.x + rect.w - dropdown.padding * 2,
+            rowY + 0.5,
+            context.theme.borderSubtle,
+            1,
+          )
+        }
         dl.fillText(
           row.label,
           rect.x + dropdown.padding * 2,
@@ -953,6 +921,7 @@ export class MultiSelectDropdownPopup extends PopupShell {
           dropdown.fontFamily,
           'left',
           'middle',
+          500,
         )
         continue
       }
@@ -971,22 +940,31 @@ export class MultiSelectDropdownPopup extends PopupShell {
       const checkboxY = rowY + (itemHeight - checkboxSize) / 2
       const optionTextX = checkboxX + checkboxSize + checkbox.itemSpacing
 
-      if (itemState !== 'normal') {
-        dl.fillRect(rect.x, rowY, rect.w, itemHeight, resolveBgColor(dropdown.itemBg, itemState), 0)
+      const itemY = rowY + 1
+      const itemDrawH = Math.max(0, itemHeight - 2)
+      if (itemState !== 'normal' && itemW > 0 && itemDrawH > 0) {
+        dl.fillRect(itemX, itemY, itemW, itemDrawH, resolveBgColor(dropdown.itemBg, itemState), dropdown.itemRadius)
+      }
+      if (keyboardActive && !option.disabled && itemW > 2 && itemDrawH > 2) {
+        dl.strokeRect(itemX, itemY, itemW, itemDrawH, context.theme.focusBorder, 1.5, dropdown.itemRadius)
       }
 
       const boxBg = selected
         ? resolveBgColor(checkbox.checkedBoxBg, checkboxState)
         : resolveBgColor(checkbox.boxBg, checkboxState)
-      dl.fillRect(checkboxX, checkboxY, checkboxSize, checkboxSize, boxBg, checkbox.borderRadius)
-      dl.strokeRect(
+      const boxBorder = !selected || context.theme.contrastMode === 'high'
+        ? resolveBgColor(checkbox.boxBorder, checkboxState)
+        : undefined
+      dl.fillAndStrokeRect(
         checkboxX,
         checkboxY,
         checkboxSize,
         checkboxSize,
-        resolveBgColor(checkbox.boxBorder, checkboxState),
+        boxBg,
+        boxBorder,
         1,
         checkbox.borderRadius,
+        { hairline: true },
       )
       if (selected) {
         dl.drawCheckmark(
@@ -1016,16 +994,6 @@ export class MultiSelectDropdownPopup extends PopupShell {
         'left',
         'middle',
       )
-      if (visibleIndex < visibleCount - 1) {
-        dl.line(
-          rect.x + dropdown.padding * 2,
-          rowY + itemHeight - 0.5,
-          rect.x + rect.w - dropdown.padding * 2,
-          rowY + itemHeight - 0.5,
-          dropdown.separator,
-          1,
-        )
-      }
     }
     dl.popClip()
 
@@ -1039,8 +1007,8 @@ export class MultiSelectDropdownPopup extends PopupShell {
         trackH: listHeight,
         viewSize: layout.visibleRows,
         contentSize: rows.length,
-        scrollOffset: this._scrollOffset,
-        state: this._scrollbarController.state,
+        scrollOffset: this._rowsScroll.offset,
+        state: this._rowsScroll.axis.state,
       })
     }
 
@@ -1052,21 +1020,51 @@ export class MultiSelectDropdownPopup extends PopupShell {
         { action: 'cancel', text: '取消' },
         { action: 'clear', text: '清除' },
       ]
+      dl.line(
+        rect.x + 1,
+        footerY - 0.5,
+        rect.x + rect.w - 1,
+        footerY - 0.5,
+        dropdown.separator,
+        1,
+      )
       for (let i = 0; i < labels.length; i++) {
         const item = labels[i]!
         const buttonX = rect.x + i * buttonWidth
         const itemState = this._hoveredFooterAction === item.action ? 'hovered' : 'normal'
-        dl.fillRect(buttonX, footerY, buttonWidth, itemHeight, resolveBgColor(dropdown.itemBg, itemState), 0)
-        dl.strokeRect(buttonX, footerY, buttonWidth, itemHeight, dropdown.separator, 1, 0)
+        const btnX = buttonX + 4
+        const btnY = footerY + 2
+        const btnW = Math.max(0, buttonWidth - 8)
+        const btnH = Math.max(0, itemHeight - 4)
+        if (itemState !== 'normal' && btnW > 0 && btnH > 0) {
+          dl.fillRect(btnX, btnY, btnW, btnH, resolveBgColor(dropdown.itemBg, itemState), dropdown.itemRadius)
+        }
+        if (i > 0) {
+          dl.line(
+            buttonX + 0.5,
+            footerY + 6,
+            buttonX + 0.5,
+            footerY + itemHeight - 6,
+            dropdown.separator,
+            1,
+          )
+        }
+        const btnBg = itemState !== 'normal'
+          ? resolveBgColor(dropdown.itemBg, itemState)
+          : popupStyle.bgColor
+        const textColor = item.action === 'ok'
+          ? resolveContrastText(context.theme, btnBg, context.theme.textAccent, popupStyle.bgColor)
+          : resolveTextColor(dropdown.itemText, itemState)
         dl.fillText(
           item.text,
           buttonX + buttonWidth / 2,
           footerY + itemHeight / 2,
-          resolveTextColor(dropdown.itemText, itemState),
+          textColor,
           dropdown.fontSize,
           dropdown.fontFamily,
           'center',
           'middle',
+          item.action === 'ok' ? 500 : undefined,
         )
       }
     }
@@ -1115,12 +1113,11 @@ export class RenderMultiSelectDropdown extends RenderBox implements
   private _disabled: boolean
   private _readonly: boolean
   private _status: FormFieldStatus
-  private _helperText: string
   private _prefixText: string
   private _suffixText: string
   private _clearable: boolean
   private _displayMode: MultiSelectDropdownDisplayMode
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && !this.readonly)
 
   private _focused = false
   private _hovered = false
@@ -1147,13 +1144,12 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     this._disabled = opts.disabled ?? false
     this._readonly = opts.readonly ?? false
     this._status = opts.status ?? 'default'
-    this._helperText = opts.helperText ?? ''
     this._prefixText = opts.prefixText ?? ''
     this._suffixText = opts.suffixText ?? ''
     this._clearable = opts.clearable ?? false
     this._displayMode = opts.displayMode ?? 'chips'
     this._popup = new MultiSelectDropdownPopup()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get options(): DropdownOption[] { return this._options }
@@ -1211,12 +1207,12 @@ export class RenderMultiSelectDropdown extends RenderBox implements
       runCleanupSteps([
         () => this._clearPointerState(),
         () => this._endLogicalFocusSession(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -1228,12 +1224,12 @@ export class RenderMultiSelectDropdown extends RenderBox implements
       runCleanupSteps([
         () => this._clearPointerState(),
         () => this._endLogicalFocusSession(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -1241,14 +1237,6 @@ export class RenderMultiSelectDropdown extends RenderBox implements
   set status(status: FormFieldStatus) {
     if (this._status === status) return
     this._status = status
-    this.markNeedsPaint()
-  }
-
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (this._helperText === helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -1315,13 +1303,13 @@ export class RenderMultiSelectDropdown extends RenderBox implements
   }
 
   requestFocus(): void {
-    if (this.disabled || this.readonly || typeof window === 'undefined') return
+    if (this.disabled || this.readonly || !FocusManager.available) return
     FocusManager.instance.setFocus(this)
   }
 
   blur(): void {
     this._popup.close()
-    if (typeof window === 'undefined') {
+    if (!FocusManager.available) {
       this.focusOut()
       return
     }
@@ -1330,18 +1318,19 @@ export class RenderMultiSelectDropdown extends RenderBox implements
 
   [GET_POPUP_ANCHOR_RECT](): { x: number; y: number; width: number; height: number } {
     const global = this.globalOffset
-    return { x: global.x, y: global.y, width: this.size.width, height: this._inputStyle().height }
+    return { x: global.x, y: global.y, width: this.size.width, height: this.size.height }
   }
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const inputStyle = deriveTextInputStyle(context.theme)
-    this.size = {
+    this.size = constrainSize(constraints, {
       width: constraints.maxWidth === Infinity ? 200 : constraints.maxWidth,
-      height: measureFormFieldHeight(inputStyle, inputStyle.height, this.helperText),
-    }
+      height: inputStyle.height,
+    })
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
     const { x, y } = offset
     const { width } = this.size
@@ -1349,11 +1338,11 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     const dropdown = deriveDropdownStyle(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, width, {
+      height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._focused,
       hovered: readonlyVisual ? false : this._hovered,
       disabled: this.disabled,
       status: this.status,
-      helperText: this.helperText,
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
@@ -1407,33 +1396,14 @@ export class RenderMultiSelectDropdown extends RenderBox implements
       : readonlyVisual
         ? input.placeholderText
         : resolveTextColor(dropdown.arrowText, this._popup.visible || this._focused ? 'selected' : 'normal')
-    if (readonlyVisual) {
-      paintIconGlyph(context, {
-        name: 'lock',
-        x: arrowX - dropdown.fontSize / 2,
-        y: arrowY - dropdown.fontSize / 2,
-        size: dropdown.fontSize,
-        color: arrowColor,
-      })
-    } else {
-      const ctx = context.ctx
-      ctx.save()
-      ctx.fillStyle = `rgba(${arrowColor.r},${arrowColor.g},${arrowColor.b},${arrowColor.a})`
-      ctx.beginPath()
-      const arrowRadius = dropdown.fontSize * 0.3
-      if (this._popup.visible) {
-        ctx.moveTo(arrowX, arrowY - arrowRadius)
-        ctx.lineTo(arrowX - arrowRadius, arrowY + arrowRadius)
-        ctx.lineTo(arrowX + arrowRadius, arrowY + arrowRadius)
-      } else {
-        ctx.moveTo(arrowX, arrowY + arrowRadius)
-        ctx.lineTo(arrowX - arrowRadius, arrowY - arrowRadius)
-        ctx.lineTo(arrowX + arrowRadius, arrowY - arrowRadius)
-      }
-      ctx.closePath()
-      ctx.fill()
-      ctx.restore()
-    }
+    const iconSize = Math.max(12, Math.min(14, dropdown.fontSize))
+    paintIconGlyph(context, {
+      name: readonlyVisual ? 'lock' : this._popup.visible ? 'chevron-up' : 'chevron-down',
+      x: arrowX - iconSize / 2,
+      y: arrowY - iconSize / 2,
+      size: iconSize,
+      color: arrowColor,
+    })
   }
 
   private _openPopup(): void {
@@ -1514,11 +1484,11 @@ export class RenderMultiSelectDropdown extends RenderBox implements
 
   private _triggerLayout() {
     const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, style.height, {
+    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
-      reserveTrailingWidth: deriveDropdownStyle(this.currentTheme).fontSize,
+      reserveTrailingWidth: deriveDropdownStyle(this.themeForLayoutMetrics()).fontSize,
     })
   }
 
@@ -1644,24 +1614,9 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     if (hadPressedAction) this.markNeedsPaint()
   }
 
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || this.readonly) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
-  }
-
   private _hitField(position: Offset): boolean {
     const global = this.globalOffset
-    const fieldHeight = this._inputStyle().height
+    const fieldHeight = this.size.height
     return position.x >= global.x &&
       position.x <= global.x + this.size.width &&
       position.y >= global.y &&
@@ -1674,19 +1629,14 @@ export class RenderMultiSelectDropdown extends RenderBox implements
       () => this._valueEditorEvents.dispose(),
       () => this._resetPointerState(),
       () => this._popup.dispose(),
-      () => {
-        if (this._focusRegistered && typeof window !== 'undefined') {
-          FocusManager.instance.unregister(this)
-          this._focusRegistered = false
-        }
-      },
+      () => this._focusRegistration.release(),
       () => { this._focused = false },
       () => super.dispose(),
     )
   }
 
   private _inputStyle(): ReturnType<typeof deriveTextInputStyle> {
-    return deriveTextInputStyle(this.currentTheme)
+    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
   private _chipLayouts(valueRect: { x: number; y: number; w: number; h: number }): TriggerChipLayout[] {
@@ -1694,7 +1644,7 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     const selectedOptions = resolveSelectedOptions(this.options, this._values)
     if (selectedOptions.length === 0) return []
 
-    const chipHeight = Math.max(20, valueRect.h)
+    const chipHeight = Math.min(this.size.height, Math.max(20, valueRect.h))
     const chipY = valueRect.y + (valueRect.h - chipHeight) / 2
     const chipGap = 4
     const limit = valueRect.x + valueRect.w
@@ -1703,12 +1653,12 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     let hiddenCount = 0
 
     const overflowWidth = (count: number): number => {
-      return measureChipLayout(this.currentTheme, `+${count}`, { height: chipHeight }).width
+      return measureChipLayout(this.themeForLayoutMetrics(), `+${count}`, { height: chipHeight }).width
     }
 
     for (let index = 0; index < selectedOptions.length; index++) {
       const option = selectedOptions[index]!
-      const metrics = measureChipLayout(this.currentTheme, option.label, {
+      const metrics = measureChipLayout(this.themeForLayoutMetrics(), option.label, {
         removable: true,
         height: chipHeight,
       })

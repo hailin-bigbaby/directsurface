@@ -84,10 +84,6 @@ export interface ValueEditorStatusCapability {
   status: FormFieldStatus
 }
 
-export interface ValueEditorHelperTextCapability {
-  helperText: string
-}
-
 export type ValueEditorCommitResult = boolean | void
 
 /**
@@ -121,7 +117,6 @@ export type AdaptedValueEditor<
 > = ValueEditor<TValue, TReason, TDetail> & Partial<
   ValueEditorReadonlyCapability &
   ValueEditorStatusCapability &
-  ValueEditorHelperTextCapability &
   ValueEditorCommitCapability &
   ValueEditorCancelCapability &
   ValueEditorClearCapability
@@ -145,16 +140,6 @@ export function supportsValueEditorStatus<
   editor: ValueEditor<TValue, TReason, TDetail>,
 ): editor is ValueEditor<TValue, TReason, TDetail> & ValueEditorStatusCapability {
   return 'status' in editor
-}
-
-export function supportsValueEditorHelperText<
-  TValue,
-  TReason extends string,
-  TDetail,
->(
-  editor: ValueEditor<TValue, TReason, TDetail>,
-): editor is ValueEditor<TValue, TReason, TDetail> & ValueEditorHelperTextCapability {
-  return 'helperText' in editor
 }
 
 export function supportsValueEditorCommit<
@@ -278,7 +263,6 @@ export interface ValueEditorAdapterOptions<
   readonly blur: () => void
   readonly readonly?: ValueEditorMutableProperty<boolean>
   readonly status?: ValueEditorMutableProperty<FormFieldStatus>
-  readonly helperText?: ValueEditorMutableProperty<string>
   readonly commitEdit?: () => ValueEditorCommitResult
   readonly cancelEdit?: () => void
   readonly clear?: () => void
@@ -354,9 +338,6 @@ export function createValueEditorAdapter<
   }
   if (options.status) {
     defineMutableProperty(editorRecord, 'status', options.status, assertActive)
-  }
-  if (options.helperText) {
-    defineMutableProperty(editorRecord, 'helperText', options.helperText, assertActive)
   }
   if (options.commitEdit) {
     editorRecord.commitEdit = (): ValueEditorCommitResult => {

@@ -65,25 +65,29 @@ function createPaintContext(): PaintContext {
 }
 
 function paintButtonBg(button: RenderButton): string {
-  const gradient = { addColorStop: vi.fn() }
+  const fillStyles: string[] = []
+  let fillStyle = ''
   const ctx = {
     save: vi.fn(),
     restore: vi.fn(),
-    fillRect: vi.fn(),
+    fillRect: vi.fn(() => { if (fillStyle) fillStyles.push(fillStyle) }),
     strokeRect: vi.fn(),
     beginPath: vi.fn(),
     roundRect: vi.fn(),
-    fill: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
+    fill: vi.fn(() => { if (fillStyle) fillStyles.push(fillStyle) }),
     stroke: vi.fn(),
     fillText: vi.fn(),
     measureText: vi.fn(() => ({ width: 10 })),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
     arc: vi.fn(),
-    createLinearGradient: vi.fn(() => gradient),
+    set fillStyle(value: string) { fillStyle = value },
+    get fillStyle() { return fillStyle },
   } as unknown as CanvasRenderingContext2D
   button.performPaint(new PaintContext(ctx), { x: 0, y: 0 })
-  return gradient.addColorStop.mock.calls[1]?.[1] as string
+  return fillStyles[0] ?? 'rgba(0,0,0,0)'
 }
 
 function paintButtonLineCount(button: RenderButton): number {
@@ -116,7 +120,6 @@ afterEach(() => {
   FocusManager.disposeInstance()
   vi.useRealTimers()
   vi.restoreAllMocks()
-  vi.unstubAllGlobals()
 })
 
 describe('RenderButton lifecycle', () => {

@@ -4,13 +4,14 @@ import { pushSurfaceInnerClip } from './surface_appearance'
 
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
-import { colorToCSS, lerpColor, rgba, type Color } from '../theme/theme'
+import { snapRectToPixels } from '../rendering/pixel_geometry'
+import { colorToCSS, type Color } from '../theme/theme'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { ImGuiDarkTheme } from '../theme/default_theme'
 import { RenderObject } from '../core/render_object'
 import type { DisposeFn } from '../core/disposable'
-import { deriveProgressBarStyle } from '../theme/component_styles'
+import { compositeColor, deriveProgressBarStyle, resolveContrastText } from '../theme/component_styles'
 
 export interface RenderProgressBarOptions extends RenderBoxOptions {
   value?: number
@@ -99,60 +100,116 @@ export class RenderProgressBar extends RenderBox {
     pushSurfaceInnerClip(dl, { x, y, width: w, height: h }, r)
 
     const fillColor = this.color ?? s.fillBg
+    const effectiveTrackBg = compositeColor(s.trackBg, context.theme.surfacePanel)
+    const textOnFill = this.color
+      ? resolveContrastText(context.theme, fillColor, context.theme.textOnAccent, effectiveTrackBg)
+      : s.textOnFill
+    const displayText = this.label || (this.value >= 0 ? `${Math.round(this.value * 100)}%` : '')
+    const labelFontFamily = this.label ? s.fontFamily : s.numericFontFamily
+    const labelWeight = s.labelFontWeight
 
+    const trackRect = snapRectToPixels(context.ctx, x, y, w, h)
+    let activeFillX = x
+    let activeFillW = 0
     if (this.value < 0) {
-      // 不确定模式：滑动光条
       const barW = w * 0.35
       const travel = w + barW
-      const pos = x - barW + this._animOffset * travel
+      activeFillX = x - barW + this._animOffset * travel
+      activeFillW = barW
+    } else {
+      activeFillW = Math.max(0, Math.min(w, w * this.value))
+    }
+    // Share identical snapped (determinate) or subpixel (indeterminate) fill geometry between
+    // fill rendering and inverted label clipping so rounded edges match pixel-for-pixel at all DPRs.
+    const fillRect = this.value < 0
+      ? { x: activeFillX, y, w: activeFillW, h }
+      : snapRectToPixels(context.ctx, activeFillX, y, activeFillW, h)
+    const activeFillRadius = Math.min(r, fillRect.w / 2, fillRect.h / 2)
+    const textClipLeft = x + 2
+    const textClipW = Math.max(0, w - 4)
+    const centerX = x + w / 2
+    const centerY = y + h / 2
+    const opaqueFill = fillColor.a >= 0.99
+
+    const paintFillCapsule = (): void => {
+      if (fillRect.w <= 0 || fillRect.h <= 0) return
       dl.pushRoundedClip(x, y, w, h, r)
-      // Keep moving geometry subpixel-precise; only the stationary track is pixel aligned.
       const ctx = context.ctx
       ctx.save()
       ctx.fillStyle = colorToCSS(fillColor)
       ctx.beginPath()
-      ctx.roundRect(pos, y, barW, h, r)
-      ctx.fill()
-      ctx.fillStyle = colorToCSS(lerpColor(fillColor, rgba(255, 255, 255), 0.3))
-      ctx.beginPath()
-      ctx.roundRect(pos, y, barW * 0.4, h, r)
+      ctx.roundRect(fillRect.x, fillRect.y, fillRect.w, fillRect.h, activeFillRadius)
       ctx.fill()
       ctx.restore()
       dl.popClip()
-    } else {
-      // 确定模式
-      const fillW = Math.max(0, Math.min(w, w * this.value))
-      if (fillW > 0) {
-        dl.pushClip(x, y, w, h)
-        // 渐变填充
+    }
+
+    if (displayText && opaqueFill && textClipW > 0) {
+      // Paint unfilled label before opaque fill so the rounded fill covers it with exact pixel parity on all DPRs.
+      dl.pushClip(textClipLeft, y, textClipW, h)
+      dl.fillText(displayText, centerX, centerY, s.text, s.labelFontSize, labelFontFamily, 'center', 'middle', labelWeight)
+      dl.popClip()
+    }
+
+    paintFillCapsule()
+
+    if (displayText && textClipW > 0) {
+      if (!opaqueFill) {
         const ctx = context.ctx
-        ctx.save()
-        const grad = ctx.createLinearGradient(x, y, x, y + h)
-        grad.addColorStop(0, `rgba(${fillColor.r + 30},${fillColor.g + 30},${fillColor.b + 30},${fillColor.a})`)
-        grad.addColorStop(1, `rgba(${fillColor.r},${fillColor.g},${fillColor.b},${fillColor.a})`)
-        ctx.fillStyle = grad
-        ctx.beginPath()
-        ctx.roundRect(x, y, fillW, h, r)
-        ctx.fill()
-        ctx.restore()
+        const supportsWindingCutout =
+          fillRect.w > 0 &&
+          fillRect.h > 0 &&
+          typeof ctx.moveTo === 'function' &&
+          typeof ctx.lineTo === 'function' &&
+          typeof ctx.closePath === 'function' &&
+          typeof ctx.roundRect === 'function' &&
+          typeof ctx.clip === 'function'
+        dl.pushClip(textClipLeft, y, textClipW, h)
+        if (supportsWindingCutout) {
+          // Outer rect strictly encloses fillRect and is wound CCW so CW roundRect always subtracts cleanly
+          // under default nonzero winding on Canvas 2D.
+          const outerLeft = Math.min(trackRect.x, fillRect.x) - 1
+          const outerTop = Math.min(trackRect.y, fillRect.y) - 1
+          const outerRight = Math.max(trackRect.x + trackRect.w, fillRect.x + fillRect.w) + 1
+          const outerBottom = Math.max(trackRect.y + trackRect.h, fillRect.y + fillRect.h) + 1
+          ctx.save()
+          ctx.beginPath()
+          ctx.moveTo(outerLeft, outerTop)
+          ctx.lineTo(outerLeft, outerBottom)
+          ctx.lineTo(outerRight, outerBottom)
+          ctx.lineTo(outerRight, outerTop)
+          ctx.closePath()
+          ctx.roundRect(fillRect.x, fillRect.y, fillRect.w, fillRect.h, activeFillRadius)
+          ctx.clip()
+          dl.fillText(displayText, centerX, centerY, s.text, s.labelFontSize, labelFontFamily, 'center', 'middle', labelWeight)
+          ctx.restore()
+        } else {
+          dl.fillText(displayText, centerX, centerY, s.text, s.labelFontSize, labelFontFamily, 'center', 'middle', labelWeight)
+        }
+        dl.popClip()
+      }
+      if (fillRect.w > 0 && fillRect.h > 0) {
+        const ctx = context.ctx
+        dl.pushClip(textClipLeft, y, textClipW, h)
+        if (typeof ctx.roundRect === 'function' && typeof ctx.clip === 'function') {
+          ctx.save()
+          ctx.beginPath()
+          ctx.roundRect(fillRect.x, fillRect.y, fillRect.w, fillRect.h, activeFillRadius)
+          ctx.clip()
+          dl.fillText(displayText, centerX, centerY, textOnFill, s.labelFontSize, labelFontFamily, 'center', 'middle', labelWeight)
+          ctx.restore()
+        } else {
+          dl.pushRoundedClip(fillRect.x, fillRect.y, fillRect.w, fillRect.h, activeFillRadius)
+          dl.fillText(displayText, centerX, centerY, textOnFill, s.labelFontSize, labelFontFamily, 'center', 'middle', labelWeight)
+          dl.popClip()
+        }
         dl.popClip()
       }
     }
-
-    // 标签文字（居中显示在进度条上）
-    if (this.label) {
-      dl.pushClip(x + 2, y, w - 4, h)
-      dl.fillText(this.label, x + w / 2, y + h / 2, s.text, s.labelFontSize, s.fontFamily, 'center', 'middle')
-      dl.popClip()
-    } else if (this.value >= 0) {
-      // 百分比
-      const pct = `${Math.round(this.value * 100)}%`
-      dl.pushClip(x + 2, y, w - 4, h)
-      dl.fillText(pct, x + w / 2, y + h / 2, s.text, s.labelFontSize, s.fontFamily, 'center', 'middle')
-      dl.popClip()
-    }
     dl.popClip()
-    dl.strokeRect(x, y, w, h, s.trackBorder, 1, r)
+    if (s.trackBorder.a > 0) {
+      dl.strokeRect(x, y, w, h, s.trackBorder, 1, r)
+    }
   }
 
   dispose(): void {

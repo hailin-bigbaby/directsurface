@@ -40,6 +40,13 @@ describe('resolveWordSelectionRange', () => {
     expect(resolveWordSelectionRange('月经史 规律', 5)).toEqual({ start: 4, end: 6 })
   })
 
+  it('includes combining marks and supplementary letters without splitting the word', () => {
+    for (const index of [0, 3, 4, 5, 6]) {
+      expect(resolveWordSelectionRange('Cafe\u0301𠀀!', index)).toEqual({ start: 0, end: 7 })
+    }
+    expect(resolveWordSelectionRange('👩‍💻!', 2)).toBeNull()
+  })
+
   it('treats punctuation as a word boundary', () => {
     expect(resolveWordSelectionRange('10.00', 0)).toEqual({ start: 0, end: 2 })
     expect(resolveWordSelectionRange('10.00', 3)).toEqual({ start: 3, end: 5 })

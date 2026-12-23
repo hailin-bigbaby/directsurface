@@ -1,5 +1,7 @@
 # TimeEdit
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`TimeEditOptions` 继承 `RenderBoxOptions`，可在构造时配置 `width`、`height`、min/max、`margin` 和槽位对齐，也可在创建后通过对应属性调整。详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderTimeEdit` 用于编辑一天中的时刻。它使用固定的 `HH:mm` 或 `HH:mm:ss` 字符串，不附带日期和时区，也不会把时间转换成 JavaScript `Date`。
@@ -53,7 +55,6 @@ const preciseTime = new RenderTimeEdit({
 | `disabled` | `boolean` | `false` | 禁用输入和焦点。 |
 | `readonly` | `boolean` | `false` | 只读显示。 |
 | `status` | `FormFieldStatus` | `'default'` | 成功、警告和错误状态。 |
-| `helperText` | `string` | `''` | 字段下方提示。 |
 | `prefixText` | `string` | `''` | 输入区前缀。 |
 | `suffixText` | `string` | `''` | 输入区后缀。 |
 | `clearable` | `boolean` | `false` | 有值时显示清除入口。 |

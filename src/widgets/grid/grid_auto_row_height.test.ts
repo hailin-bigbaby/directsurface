@@ -381,7 +381,7 @@ describe('DataGrid automatic row height', () => {
     expect(rect.y).toBe(24)
     expect(rect.h).toBe(g.viewport.viewHeight)
     const inputCall = paint(g).mock.calls.find(call => call[0] === g.rows[0]!.text)
-    expect(inputCall?.[2]).toBe(24 + rect.h / 2)
+    expect(inputCall?.[2]).toBe(Math.round(24 + rect.h / 2))
     g.viewport.setScrollY(1, 120)
     g.viewport.scrollToRow(1, 0)
     expect(g.viewport.scrollY).toBe(120)

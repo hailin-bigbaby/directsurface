@@ -1,7 +1,9 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 // TextArea: 多行文本输入框
 // 支持自动折行（word wrap）、垂直滚动、光标定位、选区、键盘导航、IME 组字
 
-import { RenderBox } from '../layout/render_box'
+import { unionRect } from '../core/geometry'
+import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import {
@@ -19,8 +21,8 @@ import type { GestureArenaMember } from '../gestures/gesture_arena'
 import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
 import { pointerKey } from '../gestures/pointer_identity'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
-import { FocusManager, type Focusable } from '../core/focus_manager'
-import { graphemeBoundaries, nextGraphemeBoundary, previousGraphemeBoundary, snapColumnToGraphemeBoundary } from '../core/grapheme'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
+import { graphemeBoundaries, hitTestGrapheme, nextGraphemeBoundary, previousGraphemeBoundary, snapColumnToGraphemeBoundary } from '../core/grapheme'
 import { SelectionController } from '../core/selection_controller'
 import { limitTextEdit, normalizeUtf16ScalarRange, resolveWordSelectionRange, utf16ScalarBoundary } from '../core/text_selection'
 import { historyCommand, TextEditHistory, type TextEditSnapshot } from '../core/text_edit_history'
@@ -33,10 +35,9 @@ import {
   type TextInputStyleTokens,
 } from '../theme/component_styles'
 import {
-  measureFormFieldHelperHeight,
+  formFieldPaintContext,
   paintFormFieldShell,
   pointInFormFieldRect,
-  resolveFormFieldHelperColor,
   resolveFormFieldPlaceholderColor,
   resolveFormFieldTextColor,
   type FormFieldStatus,
@@ -87,7 +88,6 @@ export class RenderTextArea extends RenderBox implements
   onCommit?: (value: string) => void
   private _disabled: boolean
   private _status: FormFieldStatus
-  private _helperText: string
   private _clearable: boolean
   private _maxLength: number | null
   private _showCount: boolean
@@ -95,8 +95,8 @@ export class RenderTextArea extends RenderBox implements
   private _lines: string[] = ['']
   private _focused = false
   private _hovered = false
-  private _focusRegistered = false
-  private _textInput = new TextInputController({ directionalSelection: true, onInvalidate: () => this._invalidateCaret() })
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled)
+  private _textInput = new TextInputController({ source: this, directionalSelection: true, onInvalidate: () => this._invalidateCaret() })
   private _editSession = new TextEditSession({
     controller: this._textInput,
     isActive: () => this._focused,
@@ -135,7 +135,7 @@ export class RenderTextArea extends RenderBox implements
   private _lineStartFlat: number[] = []
   private _lastCaretDirtyRect?: Rect
 
-  constructor(opts: {
+  constructor(opts: RenderBoxOptions & {
     value?: string
     placeholder?: string
     readonly?: boolean
@@ -143,24 +143,22 @@ export class RenderTextArea extends RenderBox implements
     onCommit?: (value: string) => void
     disabled?: boolean
     status?: FormFieldStatus
-    helperText?: string
     clearable?: boolean
     maxLength?: number
     showCount?: boolean
   }) {
-    super()
+    super(opts)
     this._placeholder = opts.placeholder ?? ''
     this._readonly = opts.readonly ?? false
     this.onChange = opts.onChange
     this.onCommit = opts.onCommit
     this._disabled = opts.disabled ?? false
     this._status = opts.status ?? 'default'
-    this._helperText = opts.helperText ?? ''
     this._clearable = opts.clearable ?? false
     this._maxLength = normalizeMaxLength(opts.maxLength)
     this._showCount = opts.showCount ?? false
     if (opts.value !== undefined) this._lines = normalizeTextLength(opts.value, this._maxLength).split('\n')
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get value(): string { return this._lines.join('\n') }
@@ -206,7 +204,7 @@ export class RenderTextArea extends RenderBox implements
         if (this._focused) this._blur()
         else this._resetPointerInteraction()
       },
-      () => this._syncFocusRegistration(),
+      () => this._focusRegistration.refresh(),
       () => this.markNeedsPaint(),
     ])
   }
@@ -233,14 +231,6 @@ export class RenderTextArea extends RenderBox implements
   set status(status: FormFieldStatus) {
     if (this._status === status) return
     this._status = status
-    this.markNeedsPaint()
-  }
-
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (this._helperText === helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -288,19 +278,15 @@ export class RenderTextArea extends RenderBox implements
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const s = deriveTextInputStyle(context.theme)
-    const helperHeight = this._footerHeight(s)
-    const fieldHeight = constraints.maxHeight === Infinity
-      ? s.fontSize * 6 + s.padding * 2
-      : Math.max(s.height, constraints.maxHeight - helperHeight)
+    const natural = s.fontSize * 6 + s.padding * 2 + (this.showCount ? s.helperGap + s.helperLineHeight : 0)
     this.size = {
       width: constraints.maxWidth === Infinity ? 300 : constraints.maxWidth,
-      height: fieldHeight + helperHeight,
+      height: constraints.maxHeight === Infinity ? Math.max(constraints.minHeight, natural) : constraints.maxHeight,
     }
     this._invalidateAllLines()  // 宽度可能变化，失效缓存
     if (context.pass === 'measure') return
     if (this._focused) {
-      this._scrollToCursor()
-      this._updateTextareaPos()
+      this._editSession.refreshLayout(!!this.parent)
     } else {
       this._clampScrollY()
     }
@@ -311,7 +297,7 @@ export class RenderTextArea extends RenderBox implements
   // 始终预留滚动条宽度，避免折行与滚动条显示之间的循环依赖
   private get _innerW(): number {
     const inputStyle = this._inputStyle()
-    return this.size.width - inputStyle.padding * 2 - this._scrollbarStyle().gutterSize - this._clearReservedWidth(inputStyle)
+    return Math.max(0, this.size.width - inputStyle.padding * 2 - this._scrollbarStyle().gutterSize - this._clearReservedWidth(inputStyle))
   }
 
   private get _totalContentH(): number {
@@ -319,7 +305,7 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private get _viewH(): number {
-    return this._fieldHeight() - this._inputStyle().padding * 2
+    return Math.max(0, this._fieldHeight() - this._inputStyle().padding * 2)
   }
 
   private get _maxScrollY(): number {
@@ -349,7 +335,7 @@ export class RenderTextArea extends RenderBox implements
         x: origin.x + this.size.width - scrollbarStyle.gutterSize,
         y: origin.y + inputStyle.padding,
         width: scrollbarStyle.gutterSize,
-        height: this._fieldHeight(inputStyle) - inputStyle.padding * 2,
+        height: this._viewH,
       },
       viewportSize: this._viewH,
       contentSize: this._totalContentH,
@@ -377,13 +363,9 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private _fieldHeight(style: TextInputStyleTokens = this._inputStyle()): number {
-    const helperHeight = this._footerHeight(style)
-    const current = this.size.height > 0 ? this.size.height - helperHeight : style.fontSize * 6 + style.padding * 2
-    return Math.max(style.height, current)
-  }
-
-  private _footerHeight(style: TextInputStyleTokens): number {
-    return measureFormFieldHelperHeight(style, this.helperText || (this.showCount ? ' ' : ''))
+    const footer = style.helperGap + style.helperLineHeight
+    const fits = this.size.height >= style.padding * 2 + style.lineHeight + footer
+    return this.showCount && fits ? this.size.height - footer : this.size.height
   }
 
   private _showClearButton(): boolean {
@@ -525,7 +507,7 @@ export class RenderTextArea extends RenderBox implements
 
   private _positionOnLine(vl: VLine, x: number): CursorPos {
     const line = vl.logicLine
-    const col = vl.startCol + snapColumnToGraphemeBoundary(vl.text, this._hitCol(vl.text, x))
+    const col = vl.startCol + this._hitGrapheme(vl.text, x).caret
     return col === vl.startCol + vl.text.length && col < this._lines[line]!.length
       ? { line, col, atWrapEnd: true }
       : { line, col }
@@ -573,33 +555,12 @@ export class RenderTextArea extends RenderBox implements
     const visualLine = Math.floor((localY + this._scrollY) / this._lineHeight)
     if (visualLine < 0 || visualLine >= vlines.length) return null
     const line = vlines[visualLine]!
-    const text = line.text
-    const totalWidth = this._measureText(text)
-    if (text.length === 0 || localX < 0 || localX >= totalWidth) return null
-
-    let low = 0
-    let high = text.length - 1
-    while (low < high) {
-      const middle = (low + high) >> 1
-      if (this._measureText(text.slice(0, middle + 1)) > localX) high = middle
-      else low = middle + 1
-    }
-    return { line: line.logicLine, col: line.startCol + low }
+    const { character } = this._hitGrapheme(line.text, localX)
+    return character === null ? null : { line: line.logicLine, col: line.startCol + character }
   }
 
-  private _hitCol(text: string, localX: number): number {
-    if (localX <= 0) return 0
-    const totalW = this._measureText(text)
-    if (localX >= totalW) return text.length
-    let lo = 0, hi = text.length
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1
-      if (this._measureText(text.slice(0, mid)) <= localX) lo = mid
-      else hi = mid - 1
-    }
-    const wL = this._measureText(text.slice(0, lo))
-    const wR = lo < text.length ? this._measureText(text.slice(0, lo + 1)) : wL
-    return (localX - wL < wR - localX) ? lo : Math.min(lo + 1, text.length)
+  private _hitGrapheme(text: string, x: number) {
+    return hitTestGrapheme(text, x, end => this._measureText(text.slice(0, end)))
   }
 
   private _selRange(): { start: CursorPos; end: CursorPos } | null {
@@ -747,6 +708,7 @@ export class RenderTextArea extends RenderBox implements
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
     const { x, y } = offset
     const { width: w, height: h } = this.size
@@ -761,9 +723,9 @@ export class RenderTextArea extends RenderBox implements
       hovered: this._hovered,
       disabled: this.disabled,
       status: this.status,
-      helperText: this.showCount ? '' : this.helperText,
     })
-    if (this.showCount) this._paintCountFooter(context, offset, fieldHeight, s)
+    if (fieldHeight < h) this._paintCountFooter(context, offset, fieldHeight, s)
+    if (this._viewH <= 0 || this._innerW <= 0) return
 
     const px = s.padding
     const sbW = sb.gutterSize  // 始终预留，与 _innerW 一致
@@ -862,20 +824,12 @@ export class RenderTextArea extends RenderBox implements
     const count = this.maxLength === null ? `${length}` : `${length} / ${this.maxLength}`
     const width = Math.max(0, this.size.width - 2)
     const countWidth = Math.min(width, TextMeasurer.measureWidth(count, style.helperFontSize, style.fontFamily))
-    const helperWidth = Math.max(0, width - countWidth - style.itemSpacing)
     const top = offset.y + fieldHeight + style.helperGap
     const centerY = top + style.helperLineHeight / 2
-    if (this.helperText && helperWidth > 0) {
-      dl.pushClip(offset.x + 1, top, helperWidth, style.helperLineHeight)
-      dl.fillText(this.helperText, offset.x + 1, centerY,
-        resolveFormFieldHelperColor(style, this.status, this.disabled),
-        style.helperFontSize, style.fontFamily, 'left', 'middle')
-      dl.popClip()
-    }
     if (countWidth > 0) {
       dl.pushClip(offset.x + 1 + width - countWidth, top, countWidth, style.helperLineHeight)
       dl.fillText(count, offset.x + 1 + width, centerY,
-        resolveFormFieldHelperColor(style, 'default', this.disabled),
+        this.disabled ? style.helperTextDisabled : style.helperText,
         style.helperFontSize, style.fontFamily, 'right', 'middle')
       dl.popClip()
     }
@@ -886,7 +840,8 @@ export class RenderTextArea extends RenderBox implements
     const caret = this._caretGeometry(offset)
     if (!caret) return
     const dl = new DrawList(context)
-    const style = deriveTextInputStyle(context.theme)
+    if (this._viewH <= 0 || this._innerW <= 0) return
+    const style = this._inputStyle()
     const fieldHeight = this._fieldHeight(style)
     dl.pushClip(offset.x + style.padding, offset.y + style.padding, this._innerW, fieldHeight - style.padding * 2)
     dl.line(caret.x, caret.y, caret.x, caret.y + caret.height, style.caretColor, 1.5)
@@ -894,7 +849,7 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private _inputStyle(): TextInputStyleTokens {
-    return deriveTextInputStyle(this.currentTheme)
+    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
   private _shouldPaintPlaceholder(): boolean {
@@ -905,22 +860,7 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private _scrollbarStyle(): ScrollbarStyleTokens {
-    return deriveScrollbarStyle(this.currentTheme)
-  }
-
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
+    return deriveScrollbarStyle(this.themeForLayoutMetrics())
   }
 
   private _hitField(position: Offset): boolean {
@@ -971,7 +911,7 @@ export class RenderTextArea extends RenderBox implements
         this._applyLineValue(lineValue, 'composition')
       },
       onKeyDown: (e, session) => {
-        if (e.isComposing || this._textInput.composing || e.keyCode === 229) return
+        if (isImeCompositionKey(e) || this._textInput.composing) return
         this._flushNativeSelection()
         const command = historyCommand(e)
         if (command) {
@@ -1371,12 +1311,7 @@ export class RenderTextArea extends RenderBox implements
       () => this._history.clear(),
       () => this._textInput.dispose(),
       () => this._valueEditorEvents.dispose(),
-      () => {
-        if (this._focusRegistered && typeof window !== 'undefined') {
-          FocusManager.instance.unregister(this)
-          this._focusRegistered = false
-        }
-      },
+      () => this._focusRegistration.release(),
       () => super.dispose(),
     )
   }
@@ -1415,12 +1350,4 @@ function normalizeMaxLength(value?: number | null): number | null {
 function normalizeTextLength(value: string, maxLength: number | null): string {
   if (maxLength === null) return value
   return value.length <= maxLength ? value : value.slice(0, utf16ScalarBoundary(value, maxLength))
-}
-
-function unionRect(a: Rect, b: Rect): Rect {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  const right = Math.max(a.x + a.width, b.x + b.width)
-  const bottom = Math.max(a.y + a.height, b.y + b.height)
-  return { x, y, width: right - x, height: bottom - y }
 }

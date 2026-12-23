@@ -54,10 +54,12 @@ export class RenderBreadcrumb extends FocusableControl implements InteractiveRen
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
-    const style = deriveBreadcrumbStyle(context.theme)
+    const theme = this.themeForLayoutMetrics(context.theme)
+    const style = deriveBreadcrumbStyle(theme)
+    const colors = deriveBreadcrumbStyle(context.theme)
     const dl = new DrawList(context)
     dl.pushClip(offset.x, offset.y, this.size.width, this.size.height)
-    const rects = this._itemRects(style, context.theme.fontFamily)
+    const rects = this._itemRects(style, theme.fontFamily)
     for (let index = 0; index < this.items.length; index += 1) {
       const item = this.items[index]!
       const rect = rects[index]!
@@ -78,7 +80,7 @@ export class RenderBreadcrumb extends FocusableControl implements InteractiveRen
         item.label,
         offset.x + rect.x,
         offset.y + this.size.height / 2,
-        resolveTextColor(style.itemText, state),
+        resolveTextColor(colors.itemText, state),
         style.fontSize,
         style.fontFamily,
         'left',
@@ -90,7 +92,7 @@ export class RenderBreadcrumb extends FocusableControl implements InteractiveRen
           x: offset.x + rect.right + style.separatorGap - style.fontSize * 0.25,
           y: offset.y + (this.size.height - style.fontSize) / 2,
           size: style.fontSize,
-          color: style.separatorColor,
+          color: colors.separatorColor,
           strokeWidth: Math.max(1.2, style.fontSize * 0.09),
         })
       }
@@ -220,8 +222,8 @@ export class RenderBreadcrumb extends FocusableControl implements InteractiveRen
   }
 
   private _itemIndexAt(globalX: number): number {
-    const style = deriveBreadcrumbStyle(this.currentTheme)
-    const rects = this._itemRects(style, this.currentTheme.fontFamily)
+    const theme = this.themeForLayoutMetrics()
+    const rects = this._itemRects(deriveBreadcrumbStyle(theme), theme.fontFamily)
     const localX = globalX - this.globalOffset.x
     for (let index = 0; index < rects.length; index += 1) {
       const rect = rects[index]!

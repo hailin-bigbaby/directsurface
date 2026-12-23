@@ -43,6 +43,21 @@ export function snapRectToPixels(ctx: CanvasRenderingContext2D, x: number, y: nu
   return { x: left, y: top, w: Math.max(0, snap(x + w, axes.x) - left), h: Math.max(0, snap(y + h, axes.y) - top) }
 }
 
+export function resolveHairlineWidth(ctx: CanvasRenderingContext2D, width: number): number {
+  if (!Number.isFinite(width) || width <= 0) return width
+  const axes = pixelAxes(ctx)
+  if (!axes) return width
+  const scale = Math.min(Math.abs(axes.x.scale), Math.abs(axes.y.scale))
+  if (!Number.isFinite(scale) || scale <= 0) return width
+  // On Windows 125% / 150% fractional DPR, nominal 1px borders become blurry 1.25px / 1.5px strokes.
+  // Snap thin strokes (<= 1px) to an exact integer physical pixel count so borders stay razor-sharp.
+  if (width <= 1) {
+    const physical = scale >= 1.75 ? Math.max(1, Math.round(width * scale)) : Math.max(1, Math.floor(width * scale))
+    return physical / scale
+  }
+  return width
+}
+
 export function snapStrokeRectToPixels(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, width: number) {
   const axes = pixelAxes(ctx)
   if (!axes) return { x, y, w: Math.max(0, w), h: Math.max(0, h) }

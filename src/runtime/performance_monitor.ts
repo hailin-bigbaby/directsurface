@@ -1,3 +1,4 @@
+import { pointInRect } from '../core/geometry'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { rgba } from '../theme/theme'
@@ -173,8 +174,8 @@ export class RuntimePerformanceMonitor {
   hitTest(position: Offset): boolean {
     if (!this._visible) return false
     const layout = this._layout()
-    if (this._minimized) return rectContains(layout.bounds, position)
-    return rectContains(layout.headerRect, position) || rectContains(layout.toggleButtonRect, position)
+    if (this._minimized) return pointInRect(position, layout.bounds)
+    return pointInRect(position, layout.headerRect) || pointInRect(position, layout.toggleButtonRect)
   }
 
   onPointerDown(event: PointerEvent): boolean {
@@ -184,13 +185,13 @@ export class RuntimePerformanceMonitor {
       return true
     }
     const layout = this._layout()
-    if (rectContains(layout.toggleButtonRect, event.position)) {
+    if (pointInRect(event.position, layout.toggleButtonRect)) {
       this._rememberHandledPointerDown(event)
       this.minimized = !this._minimized
       return true
     }
     const dragArea = this._minimized ? layout.bounds : layout.headerRect
-    if (!rectContains(dragArea, event.position)) return false
+    if (!pointInRect(event.position, dragArea)) return false
     this._rememberHandledPointerDown(event)
     this._dragging = true
     this._dragPointerKey = pointerKey(event)
@@ -383,13 +384,6 @@ export class RuntimePerformanceMonitor {
 
 function formatMs(value: number): string {
   return `${Math.round(value * 10) / 10}ms`
-}
-
-function rectContains(rect: RuntimePerformanceOverlayRect, position: Offset): boolean {
-  return position.x >= rect.x &&
-    position.x <= rect.x + rect.width &&
-    position.y >= rect.y &&
-    position.y <= rect.y + rect.height
 }
 
 function clamp(value: number, min: number, max: number): number {

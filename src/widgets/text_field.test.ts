@@ -7,7 +7,9 @@ import { GestureArenaManager, type GestureArenaMember } from '../gestures/gestur
 import { ImGuiDarkTheme, ImGuiLightTheme } from '../theme/default_theme'
 import { colorToCSS } from '../theme/theme'
 import { deriveTextInputStyle, resolveBgColor } from '../theme/component_styles'
+import { DrawList } from '../rendering/draw_list'
 import { PaintContext } from '../rendering/paint_context'
+import { RenderFormField } from './form_field'
 import { RenderTextBox } from './text_field'
 import type { ValueEditor } from './value_editor'
 
@@ -378,6 +380,57 @@ describe('RenderTextBox input lifecycle', () => {
     })
     input.dispatchEvent(normalKey)
     expect(onKeyDown).toHaveBeenCalledTimes(1)
+    field.dispose()
+  })
+
+  it('keeps local geometry during independent paints and uses the latest painted caret color', () => {
+    const text = vi.spyOn(DrawList.prototype, 'fillText')
+    const line = vi.spyOn(DrawList.prototype, 'line').mockImplementation(() => {})
+    const field = new RenderTextBox({ value: 'ABC' })
+    const local = { ...ImGuiLightTheme, fontSize: 13, controlHeight: 22 }
+    field.attach(new PipelineOwner({}, ImGuiDarkTheme))
+    field.layout(constraints, false, { theme: local })
+    field.focusIn()
+    paintTextFieldShell(field, ImGuiDarkTheme)
+    const drawn = text.mock.calls.find(([value]) => value === 'ABC')!
+    expect(drawn[2]).toBe(11)
+    expect(drawn[4]).toBe(13)
+    const context = new PaintContext({
+      save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(),
+    } as unknown as CanvasRenderingContext2D)
+    field.performTransientPaint(context, field.globalOffset)
+    expect(line.mock.calls.at(-1)?.[4]).toEqual(ImGuiDarkTheme.textPrimary)
+    paintTextFieldShell(field, local)
+    field.performTransientPaint(context, field.globalOffset)
+    expect(line.mock.calls.at(-1)?.[4]).toEqual(local.textPrimary)
+    field.dispose()
+  })
+
+  it('keeps the caret and IME aligned across local font changes and temporary measurements', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation((text, size) => text.length * size)
+    const line = vi.spyOn(DrawList.prototype, 'line').mockImplementation(() => {})
+    const field = new RenderTextBox({ value: 'AB' })
+    field.attach(new PipelineOwner({}, ImGuiDarkTheme))
+    field.layout(constraints)
+    field.focusIn()
+    const input = inputElement()
+    input.setSelectionRange(2, 2)
+    input.dispatchEvent(new CompositionEvent('compositionstart'))
+    input.dispatchEvent(new CompositionEvent('compositionupdate', { data: '中' }))
+    const context = new PaintContext({
+      save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(),
+    } as unknown as CanvasRenderingContext2D)
+    for (const [fontSize, controlHeight] of [[13, 22], [15, 32]] as const) {
+      const theme = { ...ImGuiLightTheme, fontSize, controlHeight }
+      field.layout(constraints, false, { theme })
+      const x = theme.framePadding + 3 * fontSize
+      expect(input.style.left).toBe(`${x}px`)
+      field.measure({ ...constraints, maxWidth: 18 }, { theme: ImGuiDarkTheme })
+      expect(input.style.left).toBe(`${x}px`)
+      field.performTransientPaint(context, field.globalOffset)
+      expect(line).toHaveBeenLastCalledWith(x, 4, x, controlHeight - 4, theme.textPrimary, 1.5)
+      expect(field.value).toBe('AB')
+    }
     field.dispose()
   })
 
@@ -862,41 +915,92 @@ describe('RenderTextBox input lifecycle', () => {
     field.dispose()
   })
 
-  it('keeps disabled fields unfocusable and expands layout for helper text', () => {
+  it.each(['paste', 'input', 'composition'] as const)('preserves the suffix and caret on over-limit %s', source => {
+    const onChange = vi.fn()
+    const listener = vi.fn()
+    const field = new RenderTextBox({ value: 'ABCDE', maxLength: 6, onChange })
+    field.subscribeValueChange(listener)
+    field.focusIn()
+    const ta = inputElement()
+    ta.setSelectionRange(2, 2)
+    if (source === 'paste') ta.dispatchEvent(pasteEvent('XYZ'))
+    else {
+      if (source === 'composition') ta.dispatchEvent(new CompositionEvent('compositionstart'))
+      ta.value = 'ABXYZCDE'
+      ta.setSelectionRange(5, 5)
+      ta.dispatchEvent(source === 'input' ? new Event('input') : new CompositionEvent('compositionend', { data: 'XYZ' }))
+    }
+    expect(field.value).toBe('ABXCDE')
+    expect(ta.value).toBe('ABXCDE')
+    expect(ta.selectionStart).toBe(3)
+    expect(ta.selectionEnd).toBe(3)
+    expect(onChange).toHaveBeenCalledOnce()
+    expect(listener).toHaveBeenCalledOnce()
+    onChange.mockClear()
+    listener.mockClear()
+    ta.dispatchEvent(pasteEvent('Z'))
+    expect(field.value).toBe('ABXCDE')
+    expect(ta.selectionStart).toBe(3)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(listener).not.toHaveBeenCalled()
+    field.dispose()
+  })
+
+  it.each([
+    ['ABCDE', 5, 1, 3, 'xyz', 'AxyDE', 3],
+    ['AB', 3, 1, 1, '😀', 'AB', 1],
+    ['AB', 4, 1, 1, '😀Z', 'A😀B', 3],
+    ['A😀B', 4, 2, 3, 'XYZ', 'AXYB', 3],
+    ['AAAA', 4, 1, 1, 'A', 'AAAA', 1],
+    ['', 0, 0, 0, 'X', '', 0],
+  ] as const)('preserves nonselected text when pasting into %s', (value, maxLength, start, end, paste, expected, caret) => {
+    const field = new RenderTextBox({ value, maxLength })
+    field.focusIn()
+    const ta = inputElement()
+    ta.setSelectionRange(start, end)
+    ta.dispatchEvent(pasteEvent(paste))
+    expect(field.value).toBe(expected)
+    expect(ta.selectionStart).toBe(caret)
+    field.dispose()
+  })
+
+  it('keeps disabled fields unfocusable', () => {
     const field = new RenderTextBox({
       value: 'text',
       disabled: true,
-      helperText: '这是帮助文案',
     })
     const style = deriveTextInputStyle(ImGuiDarkTheme)
 
     field.layout(constraints)
     field.onPointerDown({ pointerId: 1, position: { x: 10, y: 10 }, type: 'down' })
 
-    expect(field.size.height).toBe(style.height + style.helperGap + style.helperLineHeight)
+    expect(field.size.height).toBe(style.height)
     expect(field.isFocused).toBe(false)
 
     field.dispose()
   })
 
-  it('separates the field body height from the shared total height constraint', () => {
-    const style = deriveTextInputStyle(ImGuiDarkTheme)
+  it('keeps the field body height independent from the outer helper', () => {
     const field = new RenderTextBox({
       value: 'text',
-      helperText: 'help',
-      fieldHeight: 44,
+      height: 44,
     })
+    const wrapper = new RenderFormField({ child: field, helperText: 'help' })
     const looseConstraints = { ...constraints, maxHeight: 100 }
-
-    field.layout(looseConstraints)
-    expect(field.size.height).toBe(44 + style.helperGap + style.helperLineHeight)
-
-    field.height = 48
-    field.layout(looseConstraints)
-    expect(field.size.height).toBe(48)
-    expect(field.fieldHeight).toBe(44)
-
-    field.dispose()
+    wrapper.layout(looseConstraints)
+    expect(wrapper.size.height).toBeGreaterThan(44)
+    expect(field.size.height).toBe(44)
+    expect(field.height).toBe(44)
+    expect(field).not.toHaveProperty('fieldHeight')
+    field.height = 18
+    wrapper.layout(looseConstraints)
+    expect(field.size.height).toBe(18)
+    expect(wrapper.size.height).toBeGreaterThan(18)
+    field.height = 44
+    wrapper.helperText = ''
+    wrapper.layout(looseConstraints)
+    expect(wrapper.size.height).toBe(44)
+    wrapper.dispose()
   })
 
   it('uses status border colors from the shared field shell', () => {

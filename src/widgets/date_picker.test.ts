@@ -904,14 +904,13 @@ describe('RenderDatePicker contexts', () => {
     const picker = new RenderDatePicker({
       value: '2026-04-14',
       disabled: true,
-      helperText: '日期已锁定',
     })
     const style = deriveTextInputStyle(ImGuiDarkTheme)
 
     picker.layout(constraints, false, { theme: ImGuiDarkTheme })
     picker.onPointerDown({ pointerId: 1, position: { x: 10, y: 10 }, type: 'down' })
 
-    expect(picker.size.height).toBe(style.height + style.helperGap + style.helperLineHeight)
+    expect(picker.size.height).toBe(style.height)
     expect(picker[GET_POPUP_ANCHOR_RECT]().height).toBe(style.height)
     expect((picker as any)._popup.visible).toBe(false)
 

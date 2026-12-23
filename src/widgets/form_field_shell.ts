@@ -1,7 +1,8 @@
+import { pointInRect } from '../core/geometry'
 import type { Offset } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import { DrawList } from '../rendering/draw_list'
-import type { PaintContext } from '../rendering/paint_context'
+import { PaintContext } from '../rendering/paint_context'
 import {
   blendColor,
   deriveTextInputStyle,
@@ -9,19 +10,17 @@ import {
   type InteractionState,
   type TextInputStyleTokens,
 } from '../theme/component_styles'
-import type { Color } from '../theme/theme'
+import { rgba, themeMetricSignature, type Color, type ResolvedTheme } from '../theme/theme'
 import { paintIconGlyph, type IconName } from './icon'
 
 export type FormFieldStatus = 'default' | 'success' | 'warning' | 'error'
 
 export interface FormFieldShellMetrics {
   fieldHeight: number
-  totalHeight: number
   contentX: number
   contentY: number
   contentWidth: number
   contentHeight: number
-  helperTextY: number | null
 }
 
 export interface FormFieldRect {
@@ -41,19 +40,15 @@ export interface FormFieldInlineLayout {
   trailingRect: FormFieldRect | null
 }
 
-export function measureFormFieldHelperHeight(
-  style: TextInputStyleTokens,
-  helperText?: string,
-): number {
-  return helperText ? style.helperGap + style.helperLineHeight : 0
-}
-
-export function measureFormFieldHeight(
-  style: TextInputStyleTokens,
-  fieldHeight: number,
-  helperText?: string,
-): number {
-  return fieldHeight + measureFormFieldHelperHeight(style, helperText)
+// A standalone paint can come directly from the owner instead of the themed parent.
+// Keep the caller's colors and the same field metrics used for layout and hit testing.
+export function formFieldPaintContext(context: PaintContext, layout: ResolvedTheme): PaintContext {
+  const paint = context.theme
+  if (paint === layout || themeMetricSignature(paint) === themeMetricSignature(layout)) return context
+  const { fontSize, fontFamily, controlHeight, framePadding, itemSpacing, frameBorderSize, typography, radius } = layout
+  return new PaintContext(context.ctx, {
+    ...paint, fontSize, fontFamily, controlHeight, framePadding, itemSpacing, frameBorderSize, typography, radius,
+  })
 }
 
 export function resolveFormFieldState(opts: {
@@ -88,20 +83,6 @@ export function resolveFormFieldDecorationColor(
   return disabled ? style.textDisabled : style.placeholderText
 }
 
-export function resolveFormFieldHelperColor(
-  style: TextInputStyleTokens,
-  status: FormFieldStatus = 'default',
-  disabled = false,
-): Color {
-  if (disabled) return style.helperTextDisabled
-  switch (status) {
-    case 'success': return style.successText
-    case 'warning': return style.warningText
-    case 'error': return style.errorText
-    default: return style.helperText
-  }
-}
-
 export function resolveFormFieldBorderColor(
   style: TextInputStyleTokens,
   state: InteractionState,
@@ -124,7 +105,6 @@ export function paintFormFieldShell(
     hovered?: boolean
     disabled?: boolean
     status?: FormFieldStatus
-    helperText?: string
   },
 ): FormFieldShellMetrics {
   const dl = new DrawList(context)
@@ -142,48 +122,39 @@ function _paintFormFieldShell(
     hovered?: boolean
     disabled?: boolean
     status?: FormFieldStatus
-    helperText?: string
   },
 ): FormFieldShellMetrics {
   const s = deriveTextInputStyle(context.theme)
   const state = resolveFormFieldState(opts)
   const borderColor = resolveFormFieldBorderColor(s, state, opts.status ?? 'default')
-  const helperHeight = measureFormFieldHelperHeight(s, opts.helperText)
 
-  dl.fillRect(offset.x, offset.y, width, fieldHeight, resolveBgColor(s.inputBg, state), s.borderRadius)
-  dl.strokeRect(
+  const borderWidth = state === 'focused' ? 1.5 : Math.max(1, s.borderWidth)
+  const fieldFill = resolveBgColor(s.inputBg, state)
+  const isLightField = (fieldFill.r * 0.299 + fieldFill.g * 0.587 + fieldFill.b * 0.114) >= 140
+  const showInsetTopEdge = state !== 'focused' && state !== 'disabled' && context.theme.contrastMode !== 'high' && fieldFill.a > 0
+  dl.fillAndStrokeRect(
     offset.x,
     offset.y,
     width,
     fieldHeight,
+    fieldFill,
     borderColor,
     state === 'focused' ? 1.5 : Math.max(1, s.borderWidth),
     s.borderRadius,
+    {
+      hairline: state !== 'focused',
+      topHighlightColor: showInsetTopEdge
+        ? (isLightField ? rgba(15, 23, 42, 0.042) : rgba(0, 0, 0, 0.22))
+        : undefined,
+    },
   )
-
-  let helperTextY: number | null = null
-  if (opts.helperText) {
-    helperTextY = offset.y + fieldHeight + s.helperGap + s.helperLineHeight / 2
-    dl.fillText(
-      opts.helperText,
-      offset.x + 1,
-      helperTextY,
-      resolveFormFieldHelperColor(s, opts.status ?? 'default', opts.disabled ?? false),
-      s.helperFontSize,
-      s.fontFamily,
-      'left',
-      'middle',
-    )
-  }
 
   return {
     fieldHeight,
-    totalHeight: fieldHeight + helperHeight,
     contentX: offset.x + s.padding,
     contentY: offset.y + s.padding,
     contentWidth: width - s.padding * 2,
     contentHeight: fieldHeight - s.padding * 2,
-    helperTextY,
   }
 }
 
@@ -205,7 +176,7 @@ export function layoutFormFieldInlineContent(
   const gap = Math.max(4, Math.round(style.itemSpacing * 0.75))
   const centerY = offset.y + fieldHeight / 2
   const textY = centerY
-  const clearSize = Math.max(style.fontSize, fieldHeight - style.padding * 2)
+  const clearSize = Math.min(fieldHeight, Math.max(style.fontSize, fieldHeight - style.padding * 2))
   const trailingWidth = Math.max(0, opts?.reserveTrailingWidth ?? 0)
 
   let right = offset.x + width - style.padding
@@ -399,11 +370,7 @@ export function paintFormFieldInlineDecorations(
 }
 
 export function pointInFormFieldRect(rect: FormFieldRect | null, point: Offset): boolean {
-  if (!rect) return false
-  return point.x >= rect.x &&
-    point.x <= rect.x + rect.w &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.h
+  return !!rect && pointInRect(point, rect)
 }
 
 function resolveFormFieldStatusBorder(

@@ -24,12 +24,10 @@ export interface RenderButtonEditOptions extends RenderBoxOptions {
   readonly?: boolean
   disabled?: boolean
   status?: FormFieldStatus
-  helperText?: string
   prefixText?: string
   suffixText?: string
   clearable?: boolean
   maxLength?: number
-  fieldHeight?: number
 }
 
 export class RenderButtonEdit extends RenderTextBox {

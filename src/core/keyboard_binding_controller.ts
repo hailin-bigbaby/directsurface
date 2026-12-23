@@ -1,3 +1,4 @@
+import { isImeCompositionKey } from './keyboard_event'
 import { FocusManager } from './focus_manager'
 import type { RenderObject } from './render_object'
 
@@ -33,7 +34,7 @@ export class KeyboardBindingController {
   private _nextOrder = 0
 
   private constructor() {
-    this._unroute = FocusManager.instance.bindKeyboardShortcuts((event, root) => this.handleKeyDown(event, root))
+    this._unroute = FocusManager.instance.bindKeyboardShortcuts((event, root, current) => this.handleKeyDown(event, root, current))
   }
 
   addBinding(handler: KeyboardBindingHandler, priority = 0, options?: KeyboardBindingOptions): () => void {
@@ -59,8 +60,8 @@ export class KeyboardBindingController {
     KeyboardBindingController._instance = null
   }
 
-  handleKeyDown(event: KeyboardEvent, root?: RenderObject): boolean {
-    if (event.isComposing || event.keyCode === 229) return false
+  handleKeyDown(event: KeyboardEvent, root?: RenderObject, isCurrent?: () => boolean): boolean {
+    if (isImeCompositionKey(event)) return false
     const bindings = [...this._bindings].sort((a, b) => {
       if (a.priority !== b.priority) return b.priority - a.priority
       return b.order - a.order
@@ -71,7 +72,7 @@ export class KeyboardBindingController {
       if (source && !FocusManager.instance.isInActiveWindow(source,root)) continue
       if (!FocusManager.instance.allowsKeyboardBindingSource(source)) continue
       const consumed = binding.handler(event)
-      if (consumed || event.defaultPrevented) {
+      if (consumed || event.defaultPrevented || isCurrent?.() === false) {
         // A consumed shortcut must not reach another capture listener on window.
         // It may have just opened a modal which would otherwise receive the same Enter.
         event.stopImmediatePropagation()

@@ -1,3 +1,4 @@
+import { pointInRect, intersectRects, rectsStrictlyIntersect } from '../core/geometry'
 import {
   RenderPlainTextEditor,
   type PlainTextEditorDecoration,
@@ -25,6 +26,7 @@ import {
   type CompletionSelectionPolicy,
 } from './code_editor_completion_session'
 import {
+  cloneSignatureHelp,
   CodeEditorSignatureHelpSession,
   type CodeEditorSignatureHelpRequestHandle,
 } from './code_editor_signature_help_session'
@@ -2008,7 +2010,7 @@ export class RenderCodeEditor<TContext = unknown>
       return
     }
     const presentationSeq = ++this._signatureTooltipPresentationSeq
-    const snapshot = cloneSignatureHelpSnapshot(help)
+    const snapshot = cloneSignatureHelp(help)
     this._signatureTooltipContent = null
     this._signatureTooltipContentPresentationSeq = 0
     this._signatureTooltip.showAnchored(() => {
@@ -2320,14 +2322,6 @@ function positionsEqual(left: TextPosition, right: TextPosition): boolean {
   return left.line === right.line && left.column === right.column
 }
 
-function pointInRect(
-  point: Offset,
-  rect: { x: number; y: number; width: number; height: number },
-): boolean {
-  return point.x >= rect.x && point.x <= rect.x + rect.width &&
-    point.y >= rect.y && point.y <= rect.y + rect.height
-}
-
 function normalizeTextEdits(edits: CodeEditorTextEdit[]): CodeEditorTextEdit[] {
   return edits.map(edit => ({
     ...edit,
@@ -2463,26 +2457,6 @@ function cloneRange(range: TextRange): TextRange {
   }
 }
 
-function rectsStrictlyIntersect(first: Rect, second: Rect): boolean {
-  return first.x < second.x + second.width &&
-    first.x + first.width > second.x &&
-    first.y < second.y + second.height &&
-    first.y + first.height > second.y
-}
-
-function intersectRects(first: Rect, second: Rect): Rect {
-  const x = Math.max(first.x, second.x)
-  const y = Math.max(first.y, second.y)
-  const right = Math.min(first.x + first.width, second.x + second.width)
-  const bottom = Math.min(first.y + first.height, second.y + second.height)
-  return {
-    x,
-    y,
-    width: Math.max(0, right - x),
-    height: Math.max(0, bottom - y),
-  }
-}
-
 function visibleCaretAnchor(caret: Rect, bounds: Rect): Rect {
   const maxX = Math.max(bounds.x, bounds.x + bounds.width - 1)
   const top = Math.max(caret.y, bounds.y)
@@ -2492,24 +2466,6 @@ function visibleCaretAnchor(caret: Rect, bounds: Rect): Rect {
     y: top,
     width: 1,
     height: Math.max(0, bottom - top),
-  }
-}
-
-function cloneSignatureHelpSnapshot(help: CodeEditorSignatureHelp): CodeEditorSignatureHelp {
-  return {
-    signatures: help.signatures.map(signature => ({
-      label: signature.label,
-      documentation: signature.documentation,
-      parameters: signature.parameters.map(parameter => ({
-        label: parameter.label,
-        documentation: parameter.documentation,
-      })),
-    })),
-    activeSignature: help.activeSignature,
-    activeParameter: help.activeParameter,
-    range: help.range
-      ? { start: { ...help.range.start }, end: { ...help.range.end } }
-      : undefined,
   }
 }
 

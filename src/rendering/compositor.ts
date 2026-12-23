@@ -1,5 +1,6 @@
 // Compositor: 多层 Canvas 合成 + 脏矩形局部重绘
 
+import { unionRect } from '../core/geometry'
 import { PaintContext } from './paint_context'
 
 export type LayerName = string
@@ -14,14 +15,6 @@ export interface DirtyRect {
 }
 
 type LayerCanvas = OffscreenCanvas | HTMLCanvasElement
-
-function unionRect(a: DirtyRect, b: DirtyRect): DirtyRect {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  const right = Math.max(a.x + a.width, b.x + b.width)
-  const bottom = Math.max(a.y + a.height, b.y + b.height)
-  return { x, y, width: right - x, height: bottom - y }
-}
 
 export class Compositor {
   private layers = new Map<LayerName, LayerCanvas>()

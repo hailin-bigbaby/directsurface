@@ -3,6 +3,7 @@ import { PaintContext } from '../rendering/paint_context'
 import { ImGuiLightTheme } from '../theme/default_theme'
 import { colorToCSS } from '../theme/theme'
 import { RenderImagePreview } from './image_preview'
+import { resolveImageLoader } from '../core/image_loader_binding'
 import { RenderMarkdownViewer } from './markdown_viewer'
 
 class StubImage {
@@ -62,6 +63,20 @@ afterEach(() => {
 })
 
 describe('RenderImagePreview', () => {
+  it('omits thumbnail hints when switching to a natural-size crop', () => {
+    const cancel = vi.fn()
+    const load = vi.fn(() => ({cancel}))
+    const spy = vi.spyOn(resolveImageLoader(), 'load').mockImplementation(load)
+    try {
+      const view = new RenderImagePreview({src:'scan.png',size:176})
+      expect(load).toHaveBeenCalledWith('scan.png', expect.objectContaining({targetWidth:176}), expect.any(Function))
+      view.fit = 'none'
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(load).toHaveBeenLastCalledWith('scan.png', {crossOrigin:undefined}, expect.any(Function))
+      view.dispose()
+    } finally { spy.mockRestore() }
+  })
+
   it('keeps a shared external image alive when the other preview switches or disposes', () => {
     const close = vi.fn(), source = { width: 96, height: 64, close } as unknown as CanvasImageSource
     const first = new RenderImagePreview({ source }), second = new RenderImagePreview({ source })

@@ -21,7 +21,9 @@ function help(): CodeEditorSignatureHelp {
 
 describe('RenderCodeEditorSignatureTooltipContent', () => {
   it('lays out the active overload, parameter, docs, and adjacent overloads', () => {
-    const content = new RenderCodeEditorSignatureTooltipContent(help())
+    const source = help()
+    const content = new RenderCodeEditorSignatureTooltipContent(source)
+    source.signatures[0]!.parameters[1]!.label = 'changed after construction'
     content.layout({ minWidth: 0, maxWidth: 360, minHeight: 0, maxHeight: 220 }, false, { theme: ImGuiDarkTheme })
 
     expect(content.size.width).toBeGreaterThan(0)

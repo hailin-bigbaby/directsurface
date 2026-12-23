@@ -169,7 +169,7 @@ export abstract class RenderBox extends RenderObject {
 
   override layout(constraints: BoxConstraints, parentUsesSize = false, context?: LayoutContext): void {
     const resolved = this._resolveBoxConstraints(constraints)
-    super.layout(resolved, parentUsesSize, context)
+    this.layoutWithConstraints(resolved, constraints, context)
     if (this.visible) this.size = this._constrainOwnSize(resolved, this.size)
   }
 
@@ -220,8 +220,8 @@ export abstract class RenderBox extends RenderObject {
     const availableWidth = Math.max(0, slot.width - this._layoutMargin.left - this._layoutMargin.right)
     const availableHeight = Math.max(0, slot.height - this._layoutMargin.top - this._layoutMargin.bottom)
     this.offset = {
-      x: slot.x + this._layoutMargin.left + this._alignmentOffset(availableWidth, this.size.width, horizontalAlignment),
-      y: slot.y + this._layoutMargin.top + this._alignmentOffset(availableHeight, this.size.height, verticalAlignment),
+      x: slot.x + this._layoutMargin.left + alignmentOffset(availableWidth, this.size.width, horizontalAlignment),
+      y: slot.y + this._layoutMargin.top + alignmentOffset(availableHeight, this.size.height, verticalAlignment),
     }
   }
 
@@ -291,12 +291,6 @@ export abstract class RenderBox extends RenderObject {
       max = resolved
     }
     return { min, max }
-  }
-
-  private _alignmentOffset(available: number, actual: number, alignment: BoxAlignment): number {
-    if (alignment === 'center') return Math.max(0, (available - actual) / 2)
-    if (alignment === 'end') return Math.max(0, available - actual)
-    return 0
   }
 
   getMinLayoutWidthHint(): number | undefined {
@@ -427,6 +421,12 @@ export abstract class RenderPanel extends RenderBox {
       height: Math.max(0, this.size.height - this._padding.top - this._padding.bottom),
     }
   }
+}
+
+export function alignmentOffset(available: number, actual: number, alignment: BoxAlignment): number {
+  if (alignment === 'center') return Math.max(0, (available - actual) / 2)
+  if (alignment === 'end') return Math.max(0, available - actual)
+  return 0
 }
 
 export interface ResolvedChildLayout {

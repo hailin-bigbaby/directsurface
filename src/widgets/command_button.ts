@@ -1,15 +1,11 @@
-import {
-  commandManagerContextKey,
-  type CommandManager,
-  type CommandState,
-  type CommandTrigger,
-} from '../core/command'
+import type { RenderBoxOptions } from '../layout/render_box'
+import type { CommandManager, CommandState, CommandTrigger } from '../core/command'
 import type { BoxConstraints, LayoutContext, PipelineOwner } from '../core/render_object'
-import type { DisposeFn } from '../core/disposable'
+import { CommandBinding } from './command_binding'
 import { RenderButton } from './button'
 import type { ButtonVariant } from '../theme/component_styles'
 
-export interface RenderCommandButtonOptions {
+export interface RenderCommandButtonOptions extends RenderBoxOptions {
   commandId: string
   commandManager?: CommandManager
   label?: string
@@ -21,26 +17,29 @@ export class RenderCommandButton extends RenderButton {
   static override debugTypeName = 'RenderCommandButton'
   readonly commandId: string
 
-  private readonly _commandManager?: CommandManager
+  private readonly _binding: CommandBinding
   private readonly _explicitLabel?: string
   private readonly _explicitTooltip?: string
-  private _commandSubscription?: DisposeFn
   private _lastVersion = -1
   private _lastState?: CommandState
 
   constructor(options: RenderCommandButtonOptions) {
     super({
+      ...options,
       label: options.label ?? options.commandId,
-      tooltip: options.tooltip,
-      variant: options.variant,
       disabled: true,
     })
     this.commandId = options.commandId
-    this._commandManager = options.commandManager
+    this._binding = new CommandBinding(this, options.commandManager, rebound => {
+      if (rebound) this.resetPointerInteraction()
+      this._lastVersion = -1
+      this.refreshCommandState(true)
+      this.markNeedsLayout()
+    })
     this._explicitLabel = options.label
     this._explicitTooltip = options.tooltip
     this.onClick = () => {
-      void this.executeCommand('click')
+      this._dispatchCommand('click')
     }
   }
 
@@ -51,13 +50,15 @@ export class RenderCommandButton extends RenderButton {
 
   override attach(owner: PipelineOwner): void {
     super.attach(owner)
-    this._syncCommandSubscription()
+    this._lastVersion = -1
+    this._binding.attach()
     this.refreshCommandState(true)
   }
 
   override detach(): void {
-    this._commandSubscription?.()
-    this._commandSubscription = undefined
+    this.resetPointerInteraction()
+    this._binding.detach()
+    this._lastVersion = -1
     super.detach()
   }
 
@@ -74,26 +75,36 @@ export class RenderCommandButton extends RenderButton {
     if (event.key !== 'Enter' && event.key !== ' ') return false
     if (!this.refreshCommandState()) return false
     event.preventDefault()
-    void this.executeCommand('keyboard', event)
+    this._dispatchCommand('keyboard', event)
     return true
   }
 
+  private _dispatchCommand(trigger: CommandTrigger, event?: unknown): void {
+    const manager = this._binding.resolve()
+    if (!manager) return
+    this.refreshCommandState(true)
+    manager.executeFromUI(this.commandId, { source: this, trigger, event })
+  }
+
   async executeCommand(trigger: CommandTrigger = 'api', event?: unknown): Promise<unknown> {
-    const manager = this._resolveCommandManager()
+    const manager = this._binding.resolve()
     if (!manager) return undefined
     this.refreshCommandState(true)
     return manager.execute(this.commandId, { source: this, trigger, event })
   }
 
   refreshCommandState(force = false): boolean {
-    const manager = this._resolveCommandManager()
+    if (this.owner && this._binding.sync()) force = true
+    const manager = this._binding.resolve()
     if (!manager) {
+      this._lastVersion = -1
+      this._lastState = undefined
       this.visible = true
       this.setDisabled(true)
       this.setLoading(false)
       return false
     }
-    if (!force && this._lastVersion === manager.version && this._lastState) return this._lastState.visible && this._lastState.enabled
+    if (!force && this.owner && this._lastVersion === manager.version && this._lastState) return this._lastState.visible && this._lastState.enabled
     const state = manager.evaluate(this.commandId, { source: this })
     this._lastVersion = manager.version
     this._lastState = state
@@ -104,26 +115,5 @@ export class RenderCommandButton extends RenderButton {
     this.visible = state.visible
     this.setDisabled(!state.enabled)
     return state.visible && state.enabled
-  }
-
-  override dispose(): void {
-    this._commandSubscription?.()
-    this._commandSubscription = undefined
-    super.dispose()
-  }
-
-  private _syncCommandSubscription(): void {
-    this._commandSubscription?.()
-    const manager = this._resolveCommandManager()
-    if (!manager) return
-    this._commandSubscription = manager.subscribe(() => {
-      this._lastVersion = -1
-      this.refreshCommandState(true)
-      this.markNeedsLayout()
-    })
-  }
-
-  private _resolveCommandManager(): CommandManager | undefined {
-    return this._commandManager ?? this.getAppContext(commandManagerContextKey)
   }
 }

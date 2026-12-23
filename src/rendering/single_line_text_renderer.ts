@@ -61,13 +61,14 @@ export function paintSingleLineEditableText(options: SingleLineTextRendererOptio
     showCaret = true,
   } = options
 
+  const hasLine = lineBottom > lineTop
   const layout = resolveSingleLineEditableTextLayout({
     controller,
     displayText,
     measureText,
   })
 
-  if (showSelection && !layout.compositionText && controller.selStart !== controller.selEnd) {
+  if (hasLine && showSelection && !layout.compositionText && controller.selStart !== controller.selEnd) {
     const selStart = Math.min(controller.selStart, controller.selEnd)
     const selEnd = Math.max(controller.selStart, controller.selEnd)
     const selX0 = textX + measureText(displayText.slice(0, selStart))
@@ -81,10 +82,10 @@ export function paintSingleLineEditableText(options: SingleLineTextRendererOptio
 
     if (layout.prefix) dl.fillText(layout.prefix, textX, textY, textColor, fontSize, fontFamily, 'left', 'middle')
     dl.fillText(layout.compositionText, textX + prefixW, textY, compositionTextColor, fontSize, fontFamily, 'left', 'middle')
-    dl.line(textX + prefixW, lineBottom + 1, textX + prefixW + compW, lineBottom + 1, compositionUnderlineColor, 1.5)
+    if (hasLine) dl.line(textX + prefixW, lineBottom + 1, textX + prefixW + compW, lineBottom + 1, compositionUnderlineColor, 1.5)
     if (layout.suffix) dl.fillText(layout.suffix, textX + prefixW + compW, textY, textColor, fontSize, fontFamily, 'left', 'middle')
 
-    if (showCaret && controller.cursorVisible) {
+    if (hasLine && showCaret && controller.cursorVisible) {
       const caretX = textX + prefixW + compW
       dl.line(caretX, lineTop, caretX, lineBottom, caretColor, 1.5)
     }
@@ -97,7 +98,7 @@ export function paintSingleLineEditableText(options: SingleLineTextRendererOptio
     dl.fillText(placeholder, textX, textY, placeholderColor, fontSize, fontFamily, 'left', 'middle')
   }
 
-  if (showCaret && controller.cursorVisible) {
+  if (hasLine && showCaret && controller.cursorVisible) {
     const caretX = textX + measureText(displayText.slice(0, controller.cursorPos))
     dl.line(caretX, lineTop, caretX, lineBottom, caretColor, 1.5)
   }

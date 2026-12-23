@@ -1,39 +1,40 @@
+import { BoundedCache } from './bounded_cache'
+
 // TextMeasurer: 文字测量 LRU 缓存
 // 避免每次 performLayout 都创建临时 canvas
 
 const CACHE_SIZE = 4096
 
-interface CacheEntry {
-  width: number
-  key: string
+/** Font and ink bounds are distances from the alphabetic baseline in logical pixels. */
+export interface TextMeasureResult {
+  readonly width: number
+  readonly fontBoundingBoxAscent?: number
+  readonly fontBoundingBoxDescent?: number
+  readonly actualBoundingBoxAscent?: number
+  readonly actualBoundingBoxDescent?: number
+  readonly actualBoundingBoxLeft?: number
+  readonly actualBoundingBoxRight?: number
 }
 
-class LRUCache {
-  private map = new Map<string, number>()
-  private readonly maxSize: number
+type Measure = (font: string, text: string) => TextMeasureResult
 
-  constructor(maxSize: number) {
-    this.maxSize = maxSize
-  }
+/** CSS font, logical pixels and alphabetic baseline. Never estimate print geometry. */
+export function measureTextMetrics(font: string, text: string): TextMeasureResult {
+  const measure = canvasTextMeasurer()
+  if (!measure) throw new Error('Text measurement requires a browser canvas')
+  return measure(font, text)
+}
 
-  get(key: string): number | undefined {
-    const val = this.map.get(key)
-    if (val === undefined) return undefined
-    // 移到末尾（最近使用）
-    this.map.delete(key)
-    this.map.set(key, val)
-    return val
-  }
+/** The same CSS font shorthand and typed key are used by measurement and drawing. */
+export function formatCanvasFont(size: number, family: string, weight?: string | number, style?: 'normal' | 'italic'): string {
+  return [style === 'italic' ? 'italic' : '', weight ?? '', size + 'px', family].filter(Boolean).join(' ')
+}
 
-  set(key: string, val: number): void {
-    if (this.map.has(key)) this.map.delete(key)
-    else if (this.map.size >= this.maxSize) {
-      // 删除最久未使用（Map 迭代顺序是插入顺序）
-      const firstKey = this.map.keys().next().value
-      if (firstKey !== undefined) this.map.delete(firstKey)
-    }
-    this.map.set(key, val)
-  }
+export function textCacheKey(
+  size: number, family: string, weight?: string | number, style?: 'normal' | 'italic',
+  text?: string, maxWidth?: number,
+): string {
+  return JSON.stringify([String(size), family, typeof weight, String(weight), style, text, String(maxWidth)])
 }
 
 // 全局共享一个离屏 canvas 用于测量
@@ -56,13 +57,23 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
   return _measureCtx
 }
 
+/** Use the same canvas as controls when a caller needs full font metrics. */
+export function canvasTextMeasurer() {
+  const ctx = getMeasureCtx()
+  if (!ctx) return undefined
+  return (font: string, text: string): TextMetrics => {
+    ctx.font = font
+    return ctx.measureText(text)
+  }
+}
+
 function estimateTextWidth(text: string, fontSize: number): number {
   // 在 jsdom 等没有 2D canvas 的环境里给出稳定的近似宽度，
   // 这样 layout 相关测试不需要额外 mock 文字测量。
   return text.length * fontSize * 0.6
 }
 
-const _cache = new LRUCache(CACHE_SIZE)
+const _cache = new BoundedCache<string, number>(CACHE_SIZE)
 let _revision = 0
 
 export const TextMeasurer = {
@@ -79,19 +90,20 @@ export const TextMeasurer = {
     fontStyle?: 'normal' | 'italic',
   ): number {
     if (!text) return 0
-    const key = `${fontStyle ?? ''}|${fontWeight ?? ''}|${fontSize}|${fontFamily}|${text}`
+    const key = textCacheKey(fontSize, fontFamily, fontWeight, fontStyle, text)
     const cached = _cache.get(key)
     if (cached !== undefined) return cached
 
+    const revision = _revision
     const ctx = getMeasureCtx()
     let width: number
     if (!ctx) {
       width = estimateTextWidth(text, fontSize)
     } else {
-      ctx.font = [fontStyle === 'italic' ? 'italic' : '', fontWeight ?? '', `${fontSize}px`, fontFamily].filter(Boolean).join(' ')
+      ctx.font = formatCanvasFont(fontSize, fontFamily, fontWeight, fontStyle)
       width = ctx.measureText(text).width
     }
-    _cache.set(key, width)
+    if (revision === _revision) _cache.set(key, width)
     return width
   },
 
@@ -107,7 +119,7 @@ export const TextMeasurer = {
    */
   clearCache(): void {
     _revision++
-    _cache['map'].clear()
+    _cache.clear()
     _measureCanvas = null
     _measureCtx = null
   },

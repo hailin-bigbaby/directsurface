@@ -21,15 +21,14 @@ const geometry = {
   projectAtlas: [94, 274],
   newTask: [274, 247],
   drawerTitle: [984, 138],
-  drawerCreate: [925, 451],
-  drawerDateClear: [1216, 379],
-  drawerCalendar: [1235, 379],
-  calendarToday: [914, 634],
-  calendarConfirm: [978, 634],
-  firstTask: [432, 518],
-  drawerStatus: [1100, 318],
-  statusDone: [919, 405],
-  drawerSave: [931, 451],
+  drawerCreate: [925, 462],
+  drawerDateClear: [1215, 388],
+  drawerCalendar: [1235, 388],
+  calendarToday: [920, 695],
+  firstTask: [432, 547],
+  drawerStatus: [1100, 326],
+  statusDone: [919, 421],
+  drawerSave: [931, 462],
   settings: [1210, 36],
   darkTheme: [1181, 150],
   controlsTab: [139, 91],
@@ -91,21 +90,20 @@ try {
   const filteredTotal = await hash(page, totalArea)
   await page.mouse.click(...geometry.newTask)
   await page.waitForTimeout(350)
-  const dueArea = { x: 904, y: 366, width: 145, height: 27 }
+  const dueArea = { x: 904, y: 380, width: 145, height: 17 }
   const dueBeforeClear = await hash(page, dueArea)
   await page.mouse.click(...geometry.drawerDateClear)
   await expectCanvasChange(page, dueArea, dueBeforeClear)
   const dueCleared = await hash(page, dueArea)
   await page.mouse.click(...geometry.drawerTitle)
   await page.keyboard.type('Launch readiness review')
-  const errorArea = { x: 882, y: 397, width: 185, height: 28 }
+  const errorArea = { x: 882, y: 407, width: 185, height: 27 }
   const beforeError = await hash(page, errorArea)
   await page.mouse.click(...geometry.drawerCreate)
   await expectCanvasChange(page, errorArea, beforeError)
   await page.mouse.click(...geometry.drawerCalendar)
   await page.waitForTimeout(180)
   await page.mouse.click(...geometry.calendarToday)
-  await page.mouse.click(...geometry.calendarConfirm)
   await expectCanvasChange(page, dueArea, dueCleared)
   await page.mouse.click(...geometry.drawerCreate)
   await page.waitForTimeout(350)
@@ -176,13 +174,13 @@ try {
       ? { x: 66, y: 399, width: 188, height: 250 }
       : { x: 372, y: 399, width: 188, height: 250 }
     const beforeCalendar = await hash(responsive, calendarArea)
-    await responsive.mouse.click(width === 390 ? 345 : 724, 379)
+    await responsive.mouse.click(width === 390 ? 345 : 724, 388)
     await responsive.waitForTimeout(180)
     await expectCanvasChange(responsive, calendarArea, beforeCalendar)
-    await responsive.mouse.click(width === 390 ? 220 : 528, 634) // Cancel calendar selection.
+    await responsive.mouse.click(width === 390 ? 260 : 538, 695) // Cancel calendar selection.
     await responsive.mouse.click(width === 390 ? 170 : 590, 138)
     await responsive.keyboard.type(`Responsive task ${width}`)
-    await responsive.mouse.click(width === 390 ? 106 : 410, 451)
+    await responsive.mouse.click(width === 390 ? 106 : 410, 462)
     await responsive.waitForTimeout(500)
     await expectCanvasChange(responsive, responsiveMetric, beforeCreate)
     const beforeWorkspace = await hash(responsive, { x: 30, y: 184, width: 250, height: 125 })

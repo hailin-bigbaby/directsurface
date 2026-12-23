@@ -1,6 +1,7 @@
 // Window: ImGui 风格可拖拽浮动窗口
 // 支持标题栏拖拽移动、边缘/角落拖拽 resize、鼠标 cursor 提示
 
+import { pointInRect } from '../core/geometry'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import { FocusManager } from '../core/focus_manager'
@@ -11,6 +12,7 @@ import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset, Rect } from '../core/render_object'
 import {
   APP_CONTEXT_PROVIDER,
+  notifyContextChange,
   AppContextRegistry,
 } from '../core/app_context'
 import { ImGuiDarkTheme } from '../theme/default_theme'
@@ -352,6 +354,9 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     this.markNeedsPaint()
   }
 
+  /** @internal Hosts without an explicit window context should create their own registry. */
+  get providedAppContext(): AppContextRegistry | undefined { return this._appContext }
+
   [APP_CONTEXT_PROVIDER](): AppContextRegistry {
     return this._appContext ?? RenderWindow._emptyAppContext
   }
@@ -363,7 +368,13 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     const disposePrevious = this._disposeAppContextOnDispose
     this._appContext = context
     this._disposeAppContextOnDispose = disposeOnDispose
-    if (previousContext && previousContext !== context && disposePrevious) previousContext.dispose()
+    if (previousContext !== context) {
+      try {
+        notifyContextChange(this)
+      } finally {
+        if (disposePrevious) previousContext?.dispose()
+      }
+    }
   }
 
   setPresentation(presentation: RenderWindowPresentation): void {
@@ -487,31 +498,11 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   }
 
   manage(dispose: () => void): () => void {
-    let active = true
-    const remove = this._managed.add(() => {
-      if (!active) return
-      active = false
-      dispose()
-    })
-    return () => {
-      active = false
-      remove()
-    }
+    return this._managed.register(dispose)
   }
 
   manageDisposable(disposable: { dispose(): void }): () => void {
-    let active = true
-    const remove = this._managed.addDisposable({
-      dispose() {
-        if (!active) return
-        active = false
-        disposable.dispose()
-      },
-    })
-    return () => {
-      active = false
-      remove()
-    }
+    return this.manage(() => disposable.dispose())
   }
 
   getOwnedWindows(): readonly RenderWindow[] {
@@ -1042,11 +1033,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   }
 
   private _pointInRect(point: Offset, rect?: Rect): boolean {
-    return !!rect &&
-      point.x >= rect.x &&
-      point.x <= rect.x + rect.width &&
-      point.y >= rect.y &&
-      point.y <= rect.y + rect.height
+    return !!rect && pointInRect(point, rect)
   }
 
   private _toggleMaximize(): void {

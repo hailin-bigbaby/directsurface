@@ -1,3 +1,4 @@
+import { isImeCompositionKey } from '../../../core/keyboard_event'
 import { DisposableBag } from '../../../core/disposable'
 import { PopupManager, clampRectToPopupViewport, type Popup, type PopupContext } from '../../../core/popup_manager'
 import {
@@ -545,7 +546,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
   }
 
   private _handleNavigationKey(event: KeyboardEvent): boolean {
-    if (!this.visible || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' || this._searchInput.composing) return false
+    if (!this.visible || event.defaultPrevented || isImeCompositionKey(event) || event.key === 'Process' || this._searchInput.composing) return false
     if (event.key === 'Tab') {
       this.close()
       return false

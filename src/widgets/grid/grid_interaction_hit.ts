@@ -1,3 +1,4 @@
+import { pointInHalfOpenRect } from '../../core/geometry'
 import type { Offset } from '../../core/render_object'
 import {
   resolveNumberStepperDirection as resolveSharedNumberStepperDirection,
@@ -134,13 +135,4 @@ function createHit<T extends Record<string, any>>(
     cellRect: { ...context.rect },
     regionRect,
   }
-}
-
-function pointInHalfOpenRect(position: Offset, rect: GridInteractionRect): boolean {
-  return rect.w > 0 &&
-    rect.h > 0 &&
-    position.x >= rect.x &&
-    position.x < rect.x + rect.w &&
-    position.y >= rect.y &&
-    position.y < rect.y + rect.h
 }

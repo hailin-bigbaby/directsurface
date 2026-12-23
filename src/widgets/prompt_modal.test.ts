@@ -223,7 +223,8 @@ describe('RenderPromptModal', () => {
     modal.paint(createRecordingPaintContext().context, { x: 0, y: 0 })
 
     const style = deriveModalStyle(ImGuiLightTheme)
-    const call = shadowSpy.mock.calls.at(-1)
+    // The dialog buttons also paint shadows after the panel.
+    const call = shadowSpy.mock.calls.find(([, , width]) => width === modal.modalWidth)
     expect(call?.[4]).toBe(style.shadowBlur)
     expect(call?.[5]).toEqual(style.shadowColor)
     expect(call?.[6]).toBe(style.borderRadius)

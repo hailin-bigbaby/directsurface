@@ -1,3 +1,4 @@
+import { intrinsicImageSize } from './image_source'
 import { drawableImageBrand, isDrawableImage, type DrawableImage, type ImageLoader, type ImageLoadOptions, type ImageLoadResult, type ImageLoadSource, type ImageRequest } from './image_loader'
 
 class WebImageUse implements DrawableImage {
@@ -9,8 +10,8 @@ class WebImageUse implements DrawableImage {
     if (this.closed || !this.value) throw new Error('Image use is released')
     return this.value
   }
-  get width(): number { const value = this.value as { naturalWidth?: number; videoWidth?: number; width?: number } | null; return value?.naturalWidth ?? value?.videoWidth ?? value?.width ?? 0 }
-  get height(): number { const value = this.value as { naturalHeight?: number; videoHeight?: number; height?: number } | null; return value?.naturalHeight ?? value?.videoHeight ?? value?.height ?? 0 }
+  get width(): number { return intrinsicImageSize(this.value)?.width ?? 0 }
+  get height(): number { return intrinsicImageSize(this.value)?.height ?? 0 }
   borrow(): DrawableImage { return new WebImageUse(this.source) }
   release(): void { this.closed = true; this.value = null }
 }

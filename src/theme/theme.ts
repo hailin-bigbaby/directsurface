@@ -13,13 +13,53 @@ export interface ThemeTypographyTokens {
   readonly bodyFontSize: number
   readonly bodyLineHeight: number
   readonly bodyFontWeight: number
+  readonly labelFontWeight: number
   readonly titleFontSize: number
   readonly titleLineHeight: number
   readonly titleFontWeight: number
   readonly secondaryFontSize: number
   readonly secondaryLineHeight: number
   readonly secondaryFontWeight: number
+  readonly captionFontSize: number
+  readonly captionLineHeight: number
   readonly monoFontFamily: string
+  readonly numericFontFamily: string
+}
+
+export interface ThemeRadiusTokens {
+  readonly xs: number
+  readonly sm: number
+  readonly md: number
+  readonly lg: number
+  readonly xl: number
+  readonly pill: number
+}
+
+export function deriveConcentricRadius(frameRounding: number, windowRounding: number): ThemeRadiusTokens {
+  const safeWindow = Math.max(0, windowRounding)
+  if (frameRounding <= 0) {
+    return {
+      xs: 0,
+      sm: 0,
+      md: 0,
+      lg: 0,
+      xl: safeWindow,
+      pill: 999,
+    }
+  }
+  const md = Math.max(0, frameRounding)
+  const xs = Math.max(2, Math.min(md, Math.round(md * 0.5)))
+  const sm = Math.max(2, md - 2)
+  const lg = Math.max(md + 2, sm + 4)
+  const xl = Math.max(lg, safeWindow)
+  return {
+    xs,
+    sm,
+    md,
+    lg,
+    xl,
+    pill: 999,
+  }
 }
 
 export interface ThemeMotionTokens {
@@ -208,6 +248,7 @@ interface ResolvedThemeShape {
   // Resolved design-system layers. Runtime code consumes these complete values
   // and never fills missing authoring input on demand.
   typography: ThemeTypographyTokens
+  radius: ThemeRadiusTokens
   motion: ThemeMotionTokens
   elevation: ThemeElevationTokens
   editor: ThemeEditorTokens
@@ -217,6 +258,7 @@ interface ResolvedThemeShape {
 
 export type ResolvedTheme = Readonly<Omit<ResolvedThemeShape,
   | 'typography'
+  | 'radius'
   | 'motion'
   | 'elevation'
   | 'editor'
@@ -224,6 +266,7 @@ export type ResolvedTheme = Readonly<Omit<ResolvedThemeShape,
   | 'syntax'
 >> & {
   readonly typography: Readonly<ThemeTypographyTokens>
+  readonly radius: Readonly<ThemeRadiusTokens>
   readonly motion: Readonly<ThemeMotionTokens>
   readonly elevation: Readonly<ThemeElevationTokens>
   readonly editor: Readonly<ThemeEditorTokens>
@@ -237,6 +280,7 @@ export type ResolvedTheme = Readonly<Omit<ResolvedThemeShape,
  */
 export interface ThemeDefinition extends Partial<Omit<ResolvedTheme,
   | 'typography'
+  | 'radius'
   | 'motion'
   | 'elevation'
   | 'editor'
@@ -244,6 +288,7 @@ export interface ThemeDefinition extends Partial<Omit<ResolvedTheme,
   | 'syntax'
 >> {
   typography?: Partial<ThemeTypographyTokens>
+  radius?: Partial<ThemeRadiusTokens>
   motion?: Partial<ThemeMotionTokens>
   elevation?: Partial<ThemeElevationTokens>
   editor?: Partial<ThemeEditorTokens>
@@ -392,16 +437,29 @@ const typographyNumberTokens: Readonly<Record<PrimitiveTokenKey<ThemeTypographyT
   bodyFontSize: true,
   bodyLineHeight: true,
   bodyFontWeight: true,
+  labelFontWeight: true,
   titleFontSize: true,
   titleLineHeight: true,
   titleFontWeight: true,
   secondaryFontSize: true,
   secondaryLineHeight: true,
   secondaryFontWeight: true,
+  captionFontSize: true,
+  captionLineHeight: true,
 }
 
 const typographyStringTokens: Readonly<Record<PrimitiveTokenKey<ThemeTypographyTokens, string>, true>> = {
   monoFontFamily: true,
+  numericFontFamily: true,
+}
+
+const radiusNumberTokens: Readonly<Record<PrimitiveTokenKey<ThemeRadiusTokens, number>, true>> = {
+  xs: true,
+  sm: true,
+  md: true,
+  lg: true,
+  xl: true,
+  pill: true,
 }
 
 const motionNumberTokens: Readonly<Record<PrimitiveTokenKey<ThemeMotionTokens, number>, true>> = {
@@ -530,6 +588,10 @@ export function resolveThemeTypography(theme: ResolvedTheme): ThemeTypographyTok
   return theme.typography
 }
 
+export function resolveThemeRadius(theme: ResolvedTheme): ThemeRadiusTokens {
+  return theme.radius
+}
+
 export function resolveThemeMotion(theme: ResolvedTheme): ThemeMotionTokens {
   return theme.motion
 }
@@ -591,7 +653,7 @@ export function themeMetricSignature(theme: ResolvedTheme): string {
     : undefined
   if (cached) return cached
   const metrics = Object.fromEntries(ThemeMetricKeys.map(key => [key, theme[key]]))
-  const signature = stableThemeValue({ metrics, typography: theme.typography })
+  const signature = stableThemeValue({ metrics, typography: theme.typography, radius: theme.radius })
   if (isCompiledTheme(theme)) frozenThemeMetricSignatures.set(theme, signature)
   return signature
 }
@@ -717,6 +779,12 @@ function assertResolvedThemeStructure(theme: ResolvedTheme): void {
     typographyStringTokens,
     'string',
   )
+  assertPrimitiveTokenGroup<ThemeRadiusTokens, number>(
+    theme.radius,
+    'radius',
+    radiusNumberTokens,
+    'number',
+  )
   assertPrimitiveTokenGroup<ThemeMotionTokens, number>(
     theme.motion,
     'motion',
@@ -775,6 +843,7 @@ export function compileTheme(
         bodyLineHeight: typographyDefinition.bodyLineHeight ??
           (fontSizeOverridden ? baseTypography.bodyLineHeight + fontSizeDelta : baseTypography.bodyLineHeight),
         bodyFontWeight: typographyDefinition.bodyFontWeight ?? baseTypography.bodyFontWeight,
+        labelFontWeight: typographyDefinition.labelFontWeight ?? baseTypography.labelFontWeight,
         titleFontSize: typographyDefinition.titleFontSize ??
           (fontSizeOverridden ? baseTypography.titleFontSize + fontSizeDelta : baseTypography.titleFontSize),
         titleLineHeight: typographyDefinition.titleLineHeight ??
@@ -785,14 +854,36 @@ export function compileTheme(
         secondaryLineHeight: typographyDefinition.secondaryLineHeight ??
           (fontSizeOverridden ? baseTypography.secondaryLineHeight + fontSizeDelta : baseTypography.secondaryLineHeight),
         secondaryFontWeight: typographyDefinition.secondaryFontWeight ?? baseTypography.secondaryFontWeight,
+        captionFontSize: typographyDefinition.captionFontSize ??
+          (fontSizeOverridden ? Math.max(10, baseTypography.captionFontSize + fontSizeDelta) : baseTypography.captionFontSize),
+        captionLineHeight: typographyDefinition.captionLineHeight ??
+          (fontSizeOverridden ? Math.max(12, baseTypography.captionLineHeight + fontSizeDelta) : baseTypography.captionLineHeight),
         monoFontFamily: typographyDefinition.monoFontFamily ?? baseTypography.monoFontFamily,
+        numericFontFamily: typographyDefinition.numericFontFamily ?? baseTypography.numericFontFamily,
       }
     : baseTypography
+  const baseRadius = resolveThemeRadius(base)
+  const nextFrameRounding = definition.frameRounding ?? base.frameRounding
+  const nextWindowRounding = definition.windowRounding ?? base.windowRounding
+  const frameChanged = nextFrameRounding !== base.frameRounding
+  const windowChanged = nextWindowRounding !== base.windowRounding
+  const frameRadius = frameChanged
+    ? deriveConcentricRadius(nextFrameRounding, nextWindowRounding)
+    : baseRadius
+  const radius = {
+    ...frameRadius,
+    xl: windowChanged || frameChanged
+      ? Math.max(frameRadius.lg, windowChanged ? nextWindowRounding : baseRadius.xl)
+      : baseRadius.xl,
+    pill: baseRadius.pill,
+    ...withoutUndefined(definition.radius ?? {}),
+  }
   const rootDefinition = withoutUndefined(definition)
   const composed: ResolvedTheme = {
     ...base,
     ...rootDefinition,
     typography,
+    radius,
     motion: {
       ...resolveThemeMotion(base),
       ...withoutUndefined(definition.motion ?? {}),

@@ -138,6 +138,7 @@ form.addField(notes, {
 | `labelWidth` / `labelGap` | 单字段 label lane 配置。FormPanel 的统一配置优先。 |
 | `labelOverflow` | `expand`、`clip` 或 `ellipsis`。 |
 | `labelPlacement` | `inline` 或 `top`。 |
+| `helperText` | 显示在编辑器下方的常驻提示。行内校验消息优先显示。 |
 | `status` / `message` | 手动设置字段状态和说明。 |
 | `validationDisplay` | `compact`、`inline`、`status-only` 或 `none`。 |
 

@@ -1,5 +1,7 @@
 # DateRangeEdit
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`DateRangeEditOptions` 继承 `RenderBoxOptions`，可在构造时配置 `width`、`height`、min/max、`margin` 和槽位对齐，也可在创建后通过对应属性调整。详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderDateRangeEdit` 是一个日期范围编辑组件。它使用一个输入框展示结果，点击后打开一个横向双日历 popup。左右两侧都是与 `DatePicker` 一致的完整日历面板，支持日、月、年三级切换；每侧各自选择一个日期，确认时组件比较两个日期，较小值写入 `start`，较大值写入 `end`。
@@ -66,7 +68,6 @@ interface DateRangeValue {
 | `disabled` | `boolean` | `false` | 禁用焦点、popup 和清除。 |
 | `readonly` | `boolean` | `false` | 只读显示，不允许打开 popup。 |
 | `status` | `FormFieldStatus` | `'default'` | 成功、警告和错误状态。 |
-| `helperText` | `string` | `''` | 字段下方提示。 |
 | `prefixText` | `string` | `''` | 输入区前缀。 |
 | `suffixText` | `string` | `''` | 输入区后缀。 |
 | `clearable` | `boolean` | `false` | 有值时显示清除入口。 |
@@ -103,7 +104,6 @@ popup 打开后：
 | `commitEdit()` | 提交 popup 中的两个日期；任一日期为空时返回 `false`。 |
 | `cancelEdit()` | 关闭 popup 并丢弃尚未确认的选择。 |
 | `disabled` / `readonly` | 动态改变交互状态。 |
-| `status` / `helperText` | 动态设置字段状态。 |
 | `debugState()` | 返回当前值和双日历 popup 的诊断状态。 |
 
 `DateRangePickerPopup` 也公开导出，供特殊宿主复用。普通表单页面应优先使用 `RenderDateRangeEdit`。

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.6.0
+
+- **Breaking** – Input controls use layout height and delegate hints and validation messages to RenderFormField. See the [migration guide](docs/migration-0.6.md).
+- Generate light and dark themes from OKLCH seeds, switch density independently, and customize typography and corner radii.
+- Keep keyboard focus and commands scoped to the active window, cancel pending gestures during loading, and position menus within the allocated window bounds.
+- Improve text measurement, image loading, grid painting, and docking behavior.
+
 ## 0.5.1 — 2026-12-15
 
 - Date-time pickers with second precision now show “此刻” (Now). Clicking it confirms the current local date and time immediately. Selecting a calendar day still allows time editing before confirmation.

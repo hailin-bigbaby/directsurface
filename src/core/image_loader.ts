@@ -14,6 +14,8 @@ export interface DrawableImage {
   readonly height: number
   readonly source: CanvasImageSource
   readonly released: boolean
+  /** A sampled image can request a larger backing bitmap when its view grows. */
+  needsResample?(width: number, height: number): boolean
   borrow(): DrawableImage
   release(): void
 }
@@ -21,7 +23,7 @@ export type ImageLoadSource = string | EncodedImage
 export type ImageSource = ImageLoadSource | CanvasImageSource | DrawableImage
 export type ImageLoadResult = { readonly image: DrawableImage; readonly error?: undefined } | { readonly image?: undefined; readonly error: Error }
 export interface ImageRequest { cancel(): void }
-export interface ImageLoadOptions { readonly crossOrigin?: string }
+export interface ImageLoadOptions { readonly crossOrigin?: string; readonly targetWidth?: number; readonly targetHeight?: number }
 export interface ImageLoader {
   load(source: ImageLoadSource, options: ImageLoadOptions, complete: (result: ImageLoadResult) => void): ImageRequest
   borrow(source: CanvasImageSource | DrawableImage): DrawableImage

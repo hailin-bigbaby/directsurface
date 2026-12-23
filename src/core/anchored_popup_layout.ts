@@ -1,4 +1,7 @@
+import { intersectRects } from './geometry'
 import type { Rect, Size } from './render_object'
+
+export { intersectRects } from './geometry'
 
 export type AnchoredPopupPlacement =
   | 'top-start'
@@ -35,30 +38,17 @@ function finiteCoordinate(value: number): number {
   return Number.isFinite(value) ? value : 0
 }
 
-function finiteNonNegative(value: number | undefined, fallback = 0): number {
+export function finiteNonNegative(value: number | undefined, fallback = 0): number {
   if (value === undefined) return fallback
   return Number.isFinite(value) ? Math.max(0, value) : fallback
 }
 
-function normalizeRect(rect: Rect): Rect {
+export function normalizeRect(rect: Rect): Rect {
   return {
     x: finiteCoordinate(rect.x),
     y: finiteCoordinate(rect.y),
     width: finiteNonNegative(rect.width),
     height: finiteNonNegative(rect.height),
-  }
-}
-
-function intersectRects(first: Rect, second: Rect): Rect {
-  const x = Math.max(first.x, second.x)
-  const y = Math.max(first.y, second.y)
-  const right = Math.min(first.x + first.width, second.x + second.width)
-  const bottom = Math.min(first.y + first.height, second.y + second.height)
-  return {
-    x,
-    y,
-    width: Math.max(0, right - x),
-    height: Math.max(0, bottom - y),
   }
 }
 

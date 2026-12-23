@@ -1,3 +1,4 @@
+import { rectsStrictlyIntersect } from '../core/geometry'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import type { ScrollViewport, ScrollViewportClient } from '../core/scroll_viewport_client'
 import { RenderBox, RenderPanel, type BoxAlignment, type RenderPanelOptions } from './render_box'
@@ -138,16 +139,9 @@ export class RenderMasonryPanel extends RenderPanel implements ScrollViewportCli
     let painted = 0
     for (const child of this.children) {
       if (!child.visible) continue
-      if (visibleRect && !rectsIntersect(
-        child.offset.x,
-        child.offset.y,
-        child.size.width,
-        child.size.height,
-        visibleRect.x,
-        visibleRect.y,
-        visibleRect.width,
-        visibleRect.height,
-      )) continue
+      if (visibleRect && !rectsStrictlyIntersect({
+        x: child.offset.x, y: child.offset.y, width: child.size.width, height: child.size.height,
+      }, visibleRect)) continue
       child.prepareForRenderOrHitTest()
       child.paint(context, {
         x: offset.x + child.offset.x,
@@ -233,20 +227,4 @@ export class RenderMasonryPanel extends RenderPanel implements ScrollViewportCli
 function normalizeColumnCount(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return 1
   return Math.max(1, Math.floor(value))
-}
-
-function rectsIntersect(
-  ax: number,
-  ay: number,
-  aw: number,
-  ah: number,
-  bx: number,
-  by: number,
-  bw: number,
-  bh: number,
-): boolean {
-  return ax < bx + bw &&
-    ax + aw > bx &&
-    ay < by + bh &&
-    ay + ah > by
 }

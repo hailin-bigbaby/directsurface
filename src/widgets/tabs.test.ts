@@ -283,9 +283,86 @@ describe('RenderTabs runtime invalidation', () => {
     expect(stripIndex).toBeGreaterThanOrEqual(0)
     expect(hoverIndex).toBeGreaterThan(stripIndex)
     expect(activeIndex).toBeGreaterThan(hoverIndex)
-    expect(style.tabRadius).toBe(0)
+    expect(style.tabRadius).toBe(Math.min(6, ImGuiDarkTheme.frameRounding))
     expect(style.indicatorHeight).toBe(2)
     expect(style.activeTabBg).toEqual(ImGuiDarkTheme.surfaceContent)
+  })
+
+  it('targets the label actually drawn under a local theme for hover, activation and context menu', () => {
+    const onTabClose = vi.fn()
+    const onTabContextMenu = vi.fn()
+    const tabs = new RenderTabs({
+      tabs: ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'].map(key => ({
+        key, label: key, tooltip: key, closable: true,
+      })),
+      activeKey: 'echo', onTabClose, onTabContextMenu,
+    })
+    const theme = { ...ImGuiDarkTheme, fontSize: 11 }
+    tabs.attach(new PipelineOwner({}, ImGuiDarkTheme))
+    tabs.offset = { x: 32, y: 6 }
+    tabs.layout({ ...constraints, maxWidth: 700 }, false, { theme })
+    const paint = createPaintContext().setTheme(theme)
+    tabs.paint(paint, tabs.globalOffset)
+    const [, x, y] = vi.mocked(paint.ctx.fillText).mock.calls.find(([text]) => text === 'foxtrot')!
+    const position = { x: x + 2, y }
+    tabs.measure({ ...constraints, maxWidth: 100 }, { theme: ImGuiLightTheme })
+    tabs.onPointerMove({ pointerId: 1, position, type: 'move' })
+    expect(tabs.tooltip).toBe('foxtrot')
+    tabs.onPointerDown({ pointerId: 1, position, type: 'down' })
+    tabs.onPointerUp({ pointerId: 1, position, type: 'up' })
+    expect(tabs.activeKey).toBe('foxtrot')
+    expect(onTabClose).not.toHaveBeenCalled()
+    tabs.onContextMenu(position)
+    expect(onTabContextMenu).toHaveBeenCalledWith('foxtrot', position)
+    tabs.dispose()
+  })
+
+  it('keeps local label positions but uses the current colors on an independent paint', () => {
+    const owner = new PipelineOwner({}, ImGuiLightTheme)
+    const tabs = new RenderTabs({
+      tabs: ['Alpha', 'Beta', 'Gamma'].map(key => ({ key, label: key })),
+      activeKey: 'Alpha',
+    })
+    tabs.attach(owner)
+    const local = { ...ImGuiDarkTheme, fontSize: 11 }
+    tabs.layout({ ...constraints, maxWidth: 420 }, false, { theme: local })
+    const painted = createRecordingPaintContext()
+    const text = vi.mocked(painted.context.ctx.fillText)
+    tabs.paint(painted.context.setTheme(local), { x: 0, y: 0 })
+    const original = [...text.mock.calls]
+    expect(original).toHaveLength(3)
+    text.mockClear()
+    painted.fillStyles.length = 0
+    tabs.markNeedsPaint()
+    owner.flushPaint(painted.context)
+    expect(text.mock.calls).toEqual(original)
+    expect(painted.fillStyles).toContain(colorToCSS(deriveTabsStyle(ImGuiLightTheme).barBg))
+    tabs.dispose()
+  })
+
+  it('lists exactly the hidden labels in the local overflow menu', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation((_label, fontSize) => fontSize * 4)
+    PopupManager.instance.setContextProvider(() => ({
+      theme: ImGuiDarkTheme, viewport: { width: 800, height: 600, dpr: 1 },
+    }))
+    const tabs = new RenderTabs({
+      tabs: ['A', 'B', 'C', 'D'].map(key => ({ key, label: key })),
+      activeKey: 'A',
+    })
+    const theme = { ...ImGuiDarkTheme, fontSize: 20 }
+    tabs.attach(new PipelineOwner({}, ImGuiDarkTheme))
+    tabs.layout({ ...constraints, maxWidth: 250 }, false, { theme })
+    const paint = createPaintContext().setTheme(theme)
+    tabs.paint(paint, { x: 0, y: 0 })
+    const shown = vi.mocked(paint.ctx.fillText).mock.calls.map(([text]) => text)
+    expect(shown.sort()).toEqual(['A', 'B'])
+    tabs.onPointerDown({ pointerId: 1, position: { x: 240, y: 10 }, type: 'down' })
+    const menu = PopupManager.instance.current as MenuPopup
+    menu.paint(createPaintContext())
+    expect(menu.debugPaintedItems().map(item => item.key)).toEqual(['tab:C', 'tab:D'])
+    tabs.layout({ ...constraints, maxWidth: 700 }, false, { theme })
+    expect(PopupManager.instance.current).toBeNull()
+    tabs.dispose()
   })
 
   it('only exposes close hit targets for active or hovered tabs', () => {
@@ -306,12 +383,12 @@ describe('RenderTabs runtime invalidation', () => {
     const inactiveRect = layout.rects[1]!
     const closeX = inactiveRect.x + inactiveRect.w - style.closeButtonSize + 1
 
-    expect((tabs as any)._closeAtX(closeX)).toBe('')
+    expect((tabs as any)._hitAtX(closeX, layout).close).toBe('')
 
     tabs.onPointerMove({ pointerId: 1, position: { x: closeX, y: 10 }, type: 'move' })
 
     expect((tabs as any)._hoveredClose).toBe('b')
-    expect((tabs as any)._closeAtX(closeX)).toBe('b')
+    expect((tabs as any)._hitAtX(closeX, layout).close).toBe('b')
   })
 
   it('does not close inactive tabs from the close slot before hover exposes it', () => {
@@ -695,6 +772,32 @@ describe('RenderTabs runtime invalidation', () => {
     tabs.dispose()
   })
 
+  it.each([
+    ['a', 'c', 3],
+    ['c', 'b', 2],
+    ['b', 'b', -1],
+  ] as const)('uses full indices across a hidden tab when dragging %s to %s', (source, target, index) => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(label => label.length > 1 ? 400 : 30)
+    const reorder = vi.fn()
+    const tabs = new RenderTabs({
+      tabs: ['a', 'hidden', 'b', 'c'].map(key => ({ key, label: key })),
+      activeKey: source, onTabReorder: reorder,
+    })
+    tabs.layout(constraints)
+    expect(tabs.tabRect('hidden')).toBeUndefined()
+    const point = (key: string, ratio: number) => {
+      const rect = tabs.tabRect(key)!
+      return { x: rect.x + rect.width * ratio, y: 10 }
+    }
+    const position = point(target, source === 'a' ? 0.8 : 0.2)
+    tabs.onPointerDown({ pointerId: 1, position: point(source, 0.5), type: 'down' })
+    tabs.onPointerMove({ pointerId: 1, position, type: 'move' })
+    tabs.onPointerUp({ pointerId: 1, position, type: 'up' })
+    if (index < 0) expect(reorder).not.toHaveBeenCalled()
+    else expect(reorder).toHaveBeenCalledWith(source, index)
+    tabs.dispose()
+  })
+
   it('fires tab reorder callbacks when dragging a tab to a new index', () => {
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
     vi.stubGlobal('cancelAnimationFrame', vi.fn())
@@ -905,26 +1008,6 @@ describe('RenderTabs runtime invalidation', () => {
     })
 
     expect(positions).toEqual([10])
-    tabs.dispose()
-  })
-})
-
-
-describe('activation requests', () => {
-  it.each([false, 'defer'] as const)('retains the active tab until the owner accepts %s', decision => {
-    const onTabChange = vi.fn()
-    const request = vi.fn((): boolean | 'defer' => decision)
-    const tabs = new RenderTabs({ tabs: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }], activeKey: 'a', onTabChange, onTabActivateRequest: request })
-    tabs.layout(constraints)
-    tabs.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
-    expect(request).toHaveBeenCalledWith('b')
-    expect(tabs.activeKey).toBe('a')
-    expect(onTabChange).not.toHaveBeenCalled()
-    request.mockReturnValue(true)
-    tabs.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
-    expect(tabs.activeKey).toBe('b')
-    expect(onTabChange).toHaveBeenCalledTimes(1)
-    expect(onTabChange).toHaveBeenCalledWith('b')
     tabs.dispose()
   })
 })

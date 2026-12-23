@@ -1,9 +1,11 @@
+import { attachLayoutChild } from '../layout/child_attachment'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import { RenderBox, resolveChildLayout } from '../layout/render_box'
 import type { PaintContext } from '../rendering/paint_context'
 import { deriveLayoutStyle } from '../theme/component_styles'
 import {
   RenderFormField,
+  FormFieldRow,
   type FormFieldLabelPlacement,
 } from './form_field'
 
@@ -170,7 +172,7 @@ export class RenderFormPanel extends RenderBox {
   insertField(index: number, field: RenderFormField, data: FormPanelChildData = {}): void {
     this._assertInsertionIndex(index)
     this._assertCanAdopt(field)
-    this._adopt(field)
+    attachLayoutChild(this, field)
     this._children.splice(index, 0, field)
     this._childData.set(field, this._normalizeChildData(data))
     this.markNeedsLayout()
@@ -206,7 +208,7 @@ export class RenderFormPanel extends RenderBox {
     if (index < 0) return false
     if (current === next) return this.setFieldData(current, data)
     this._assertCanAdopt(next)
-    this._adopt(next)
+    attachLayoutChild(this, next)
     this._children[index] = next
     this._childData.delete(current)
     this._childData.set(next, this._normalizeChildData(data))
@@ -265,6 +267,7 @@ export class RenderFormPanel extends RenderBox {
       : Math.max(constraints.minWidth, columnCount * this._minColumnWidth + Math.max(0, columnCount - 1) * columnGap)
     const columnWidth = Math.max(0, (availableWidth - Math.max(0, columnCount - 1) * columnGap) / columnCount)
     const rowHeights: number[] = []
+    const rows: FormFieldRow[] = []
 
     for (let index = 0; index < visibleChildren.length; index += 1) {
       const child = visibleChildren[index]!
@@ -283,7 +286,8 @@ export class RenderFormPanel extends RenderBox {
         'center',
       )
       child.layout(childLayout.constraints, true, context)
-      rowHeights[placement.row] = Math.max(rowHeights[placement.row] ?? 0, child.outerSize.height)
+      const row = rows[placement.row] ??= new FormFieldRow()
+      rowHeights[placement.row] = Math.max(rowHeights[placement.row] ?? 0, row.include(child))
     }
 
     this._debugPlacements = placements.map((placement, index) => ({
@@ -298,6 +302,13 @@ export class RenderFormPanel extends RenderBox {
       const placement = placements[index]!
       const rowHeight = rowHeights[placement.row] ?? child.outerSize.height
       const childWidth = placement.columnSpan * columnWidth + Math.max(0, placement.columnSpan - 1) * columnGap
+      const slot = {
+        x: placement.column * (columnWidth + columnGap),
+        y: this._rowOffset(rowHeights, placement.row, rowGap),
+        width: childWidth,
+        height: rowHeight,
+      }
+      if (rows[placement.row]?.place(child, slot)) continue
       const childLayout = resolveChildLayout(
         child,
         { minWidth: childWidth, maxWidth: childWidth, minHeight: rowHeight, maxHeight: rowHeight },
@@ -305,12 +316,7 @@ export class RenderFormPanel extends RenderBox {
         'center',
       )
       child.layout(childLayout.constraints, true, context)
-      child.positionInSlot({
-        x: placement.column * (columnWidth + columnGap),
-        y: this._rowOffset(rowHeights, placement.row, rowGap),
-        width: childWidth,
-        height: rowHeight,
-      }, childLayout.horizontalAlignment, childLayout.verticalAlignment)
+      child.positionInSlot(slot, childLayout.horizontalAlignment, childLayout.verticalAlignment)
     }
 
     this.size = constrainSize(constraints, {
@@ -370,16 +376,6 @@ export class RenderFormPanel extends RenderBox {
     }
     if (field.owner !== undefined) {
       throw new Error('RenderFormPanel cannot adopt a field that is already attached to a render tree')
-    }
-  }
-
-  private _adopt(field: RenderFormField): void {
-    field.parent = this
-    try {
-      if (this.owner && !field.owner) field.attach(this.owner)
-    } catch (error) {
-      field.parent = undefined
-      throw error
     }
   }
 

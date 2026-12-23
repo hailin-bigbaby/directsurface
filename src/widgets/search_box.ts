@@ -1,3 +1,4 @@
+import type { RenderBoxOptions } from '../layout/render_box'
 import type { FormFieldStatus } from './form_field_shell'
 import { RenderTextBox } from './text_field'
 
@@ -5,7 +6,7 @@ export class RenderSearchBox extends RenderTextBox {
   static override debugTypeName = 'RenderSearchBox'
   onSearch?: (value: string) => void
 
-  constructor(options: {
+  constructor(options: RenderBoxOptions & {
     value: string
     placeholder?: string
     onChange?: (value: string) => void
@@ -14,22 +15,14 @@ export class RenderSearchBox extends RenderTextBox {
     readonly?: boolean
     disabled?: boolean
     status?: FormFieldStatus
-    helperText?: string
     clearable?: boolean
     maxLength?: number
   }) {
     super({
-      value: options.value,
+      ...options,
       placeholder: options.placeholder ?? '搜索...',
-      onChange: options.onChange,
       onSubmit: () => this.search(),
-      onKeyDown: options.onKeyDown,
-      readonly: options.readonly,
-      disabled: options.disabled,
-      status: options.status,
-      helperText: options.helperText,
       clearable: options.clearable ?? true,
-      maxLength: options.maxLength,
       trailingIcon: 'search',
     })
     this.onSearch = options.onSearch

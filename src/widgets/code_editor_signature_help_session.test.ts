@@ -37,6 +37,8 @@ describe('CodeEditorSignatureHelpSession', () => {
     help.signatures[1]!.parameters[0]!.label = 'mutated'
     const firstRead = session.help!
     firstRead.signatures[0]!.parameters[0]!.label = 'consumer mutation'
+    firstRead.range!.start.column = 100
+    help.range!.end.column = 101
 
     expect(session.help).toEqual({
       signatures: [

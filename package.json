@@ -1,6 +1,6 @@
 {
   "name": "directsurface",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Canvas GUI framework for desktop-grade browser workspaces",
   "type": "module",
   "module": "./dist-lib/index.mjs",

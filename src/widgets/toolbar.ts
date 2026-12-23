@@ -415,12 +415,14 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   }
 
   onPointerCancel(_event: PointerEvent): void {
-    this._pressedItemId = ''
-    this._setHoveredItem('')
-    this.markNeedsPaint()
+    this.resetPointerInteraction()
   }
 
   onPointerLeave(_event: PointerEvent): void {
+    this.resetPointerInteraction()
+  }
+
+  protected resetPointerInteraction(): void {
     this._pressedItemId = ''
     this._setHoveredItem('')
     this.markNeedsPaint()

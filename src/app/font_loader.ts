@@ -1,4 +1,4 @@
-import { TextMeasurer } from '../core/text_measurer'
+import { invalidateFonts } from '../core/font_changes'
 import { DefaultFontFamily } from '../theme/default_theme'
 
 export const DirectSurfaceFontFamily = DefaultFontFamily
@@ -6,6 +6,7 @@ export const DirectSurfaceFontFamily = DefaultFontFamily
 export async function loadDirectSurfaceFonts(): Promise<void> {
   if (typeof document === 'undefined' || !document.fonts) return
 
-  await document.fonts.ready
-  TextMeasurer.clearCache()
+  const fonts = document.fonts
+  await fonts.ready
+  invalidateFonts(fonts)
 }

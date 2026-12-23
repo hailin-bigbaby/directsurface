@@ -25,6 +25,7 @@ export type {
 } from './notification_store'
 
 export class NotificationManager extends PopupSurfaceShell {
+  override readonly enablePopupEntranceMotion = false
   readonly overlayLayer = 'tooltip'
   readonly maxVisible = 3
   private readonly _notificationSurface: RenderNotificationSurface
@@ -52,14 +53,23 @@ export class NotificationManager extends PopupSurfaceShell {
   get margin(): number { return this._style().margin }
   get hasItems(): boolean { return this._store.hasItems }
 
+  /** @internal The notification stays anchored to its original window. */
+  syncHostVisibility(): void {
+    if (!this.hasItems) return
+    const paused = this._context().hostHidden === true
+    for (const entry of this._store.entries) this._store.setPaused(entry.id, 'host', paused)
+  }
+
   show(type: NotificationType, title: string, message = '', duration = 3000): number {
     const id = this._store.showLegacy(type, title, message, duration)
+    this.syncHostVisibility()
     this._reconcileCapacity()
     return id
   }
 
   notify(options: NotificationOptions): NotificationHandle {
     const handle = this._store.notify(options)
+    this.syncHostVisibility()
     this._reconcileCapacity()
     return handle
   }

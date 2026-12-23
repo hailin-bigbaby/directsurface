@@ -1,4 +1,7 @@
+import { invokeWithSignal, waitWithAbort } from './abortable'
+import { isPromiseLike } from './promise_utils'
 import {
+  makeIdempotentDisposer,
   runCleanupSteps,
   type Disposable,
   type DisposeFn,
@@ -636,10 +639,7 @@ export class FormSession<TModel extends object> implements Disposable {
       if (controller.signal.aborted) return { status: 'cancelled' }
       const draft = this.edit.snapshot()
       const outcome = submit(draft, controller.signal)
-      const submitResult = await awaitWithAbort(
-        Promise.resolve(outcome),
-        controller.signal,
-      )
+      const submitResult = await asFormResult(waitWithAbort(Promise.resolve(outcome), controller.signal, FORM_ABORTED))
       if (submitResult.cancelled) return { status: 'cancelled' }
       return {
         status: 'submitted',
@@ -921,64 +921,23 @@ export class FormSession<TModel extends object> implements Disposable {
   }
 }
 
-function awaitWithAbort<T>(
-  promise: Promise<T>,
-  signal?: AbortSignal,
-): Promise<AwaitResult<T>> {
-  if (!signal) return promise.then(value => ({ cancelled: false, value }))
+const FORM_ABORTED = Symbol('form-aborted')
 
-  return new Promise<AwaitResult<T>>((resolve, reject) => {
-    let settled = false
-    const finish = (result: AwaitResult<T>): void => {
-      if (settled) return
-      settled = true
-      signal.removeEventListener('abort', onAbort)
-      resolve(result)
-    }
-    const onAbort = (): void => finish({ cancelled: true })
-    promise.then(
-      value => finish({ cancelled: false, value }),
-      error => {
-        if (settled) return
-        settled = true
-        signal.removeEventListener('abort', onAbort)
-        reject(error)
-      },
-    )
-    if (signal.aborted) finish({ cancelled: true })
-    else signal.addEventListener('abort', onAbort, { once: true })
-  })
+function asFormResult<T>(promise: Promise<T>): Promise<AwaitResult<T>> {
+  return promise.then(
+    value => ({ cancelled: false, value }),
+    error => {
+      if (error === FORM_ABORTED) return { cancelled: true }
+      throw error
+    },
+  )
 }
 
 function invokeWithAbort<T>(
   operation: () => T | Promise<T>,
   signal: AbortSignal,
 ): Promise<AwaitResult<T>> {
-  if (signal.aborted) return Promise.resolve({ cancelled: true })
-  try {
-    return awaitWithAbort(Promise.resolve(operation()), signal)
-  } catch (error) {
-    return Promise.reject(error)
-  }
-}
-
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  if (
-    (typeof value !== 'object' || value === null)
-    && typeof value !== 'function'
-  ) {
-    return false
-  }
-  return typeof (value as { readonly then?: unknown }).then === 'function'
-}
-
-function makeIdempotentDisposer(dispose: () => void): DisposeFn {
-  let active = true
-  return () => {
-    if (!active) return
-    active = false
-    dispose()
-  }
+  return asFormResult(invokeWithSignal(operation, signal, FORM_ABORTED))
 }
 
 function rethrowAfterCleanup(

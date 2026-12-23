@@ -14,6 +14,8 @@ import { RenderText } from '../widgets/basic'
 import { RenderButton } from '../widgets/button'
 import { PopoverPopup } from '../widgets/popover'
 import { AnimationClock } from '../animation/animation_clock'
+import { AppOverlayService } from '../app/app_overlay_service'
+import { RenderWindow } from '../widgets/window'
 
 class TestOffscreenCanvas {
   width: number
@@ -82,6 +84,26 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 describe('Notification runtime regressions', () => {
+  it('pauses new notifications on a hidden native host and resumes the remaining timeout', () => {
+    vi.useFakeTimers()
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    let hostHidden = true
+    PopupManager.instance.setContextProvider(() => ({
+      hostHidden, theme: ImGuiDarkTheme, viewport: { width: 800, height: 600, dpr: 1 },
+    }))
+    const manager = new NotificationManager()
+    try {
+      const item = manager.notify({ type: 'info', title: 'Read me', duration: 100 })
+      vi.advanceTimersByTime(1000)
+      expect(item.closed).toBe(false)
+      hostHidden = false
+      manager.syncHostVisibility()
+      vi.advanceTimersByTime(1000)
+      expect(item.closed).toBe(true)
+    } finally { manager.dispose() }
+  })
   it.each([false, true])('settles frame scheduling after animation with persistentToast=%s', persistent => {
     vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
     const frames = new Map<number, FrameRequestCallback>()
@@ -284,6 +306,47 @@ describe('Notification observation and ownership', () => {
 })
 
 describe('Notification modal observation boundary', () => {
+  it('cancels a pressed notification action when a modal takes over the canvas', async () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const canvas = document.createElement('canvas')
+    Object.assign(canvas, { getContext: createCanvasContext })
+    const host = new RuntimeHost({ canvas, getViewportSize: () => ({ width: 760, height: 520 }) })
+    const root = new RenderWindow({ title: 'Host', chrome: 'none' })
+    const service = new AppOverlayService()
+    try {
+      service.bindWindowHost(root)
+      service.bindModalWindowHost(host)
+      host.runMainWindow(root)
+      host.renderFrame()
+      const onInvoke = vi.fn()
+      service.notify({ type: 'error', title: 'Failed', duration: 0, action: { label: 'Retry', onInvoke } })
+      const manager = service.notificationManager
+      manager.hitTest({ x: 0, y: 0 }, PopupManager.instance.contextFor(manager))
+      const button = (manager as any)._notificationSurface._cards[0]._actionButton as RenderButton
+      const mouse = (type: string) => canvas.dispatchEvent(new MouseEvent(type, {
+        clientX: button.globalOffset.x + button.size.width / 2,
+        clientY: button.globalOffset.y + button.size.height / 2,
+      }))
+      mouse('mousedown')
+      expect(host.dispatcher.getDebugSnapshot(0).routeScope).toBe('popup')
+      const dialog = new RenderWindow({ title: 'Dialog' })
+      const done = service.showModalWindow(dialog)
+      expect(host.dispatcher.getDebugSnapshot(0).sequenceEnded).toBe(true)
+      mouse('mouseup')
+      expect(onInvoke).not.toHaveBeenCalled()
+      dialog.closeWithResult(true)
+      await done
+      mouse('mousedown')
+      mouse('mouseup')
+      expect(onInvoke).toHaveBeenCalledOnce()
+    } finally {
+      service.dispose()
+      host.dispose()
+    }
+  })
+
   it('releases hover pause when a modal focus scope blocks pointer observation', () => {
     vi.useFakeTimers()
     vi.spyOn(performance, 'now').mockImplementation(() => Date.now())

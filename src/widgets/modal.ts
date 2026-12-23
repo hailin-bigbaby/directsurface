@@ -1,7 +1,9 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 import { RenderBox } from '../layout/render_box'
 import { RenderObject } from '../core/render_object'
 import {
   APP_CONTEXT_PROVIDER,
+  notifyContextChange,
   AppContextRegistry,
 } from '../core/app_context'
 import { AnimationController } from '../animation/animation_controller'
@@ -95,7 +97,13 @@ export class RenderModal extends RenderBox implements Popup {
     const disposePrevious = this._disposeAppContextOnDispose
     this._appContext = context
     this._disposeAppContextOnDispose = disposeOnDispose
-    if (previousContext && previousContext !== context && disposePrevious) previousContext.dispose()
+    if (previousContext !== context) {
+      try {
+        notifyContextChange(this)
+      } finally {
+        if (disposePrevious) previousContext?.dispose()
+      }
+    }
   }
 
   performLayout(constraints: BoxConstraints): void {
@@ -121,7 +129,7 @@ export class RenderModal extends RenderBox implements Popup {
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (!this.visible || event.isComposing || event.keyCode === 229) return false
+    if (!this.visible || isImeCompositionKey(event)) return false
     const layout = this._resolveLayout(PopupManager.instance.context, { x: PopupManager.instance.context.viewport.x ?? 0, y: PopupManager.instance.context.viewport.y ?? 0 }, 1)
     if (this._scroller.key(event, layout)) return true
     if (event.key === 'Tab') {

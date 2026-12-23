@@ -95,7 +95,15 @@ for (const dpr of [1, 1.25, 2, 3]) for (const dark of [false, true]) {
       layout(border)
       check('border child', () => border.paint(context, offset), 260, 180, theme.surfacePanel, theme.borderPanel, 8, 2)
       border.dispose()
-      const ps = { trackBg: theme.surfaceControl, trackBorder: theme.borderControl }
+      // The normal-contrast track tints the opaque control surface before framing.
+      const tint = dark ? [255, 255, 255] : [15, 23, 42]
+      const amount = dark ? 0.12 : 0.1
+      const mix = (base: number, overlay: number) => overlay * amount + base * (1 - amount)
+      const control = theme.surfaceControl
+      const ps = {
+        trackBg: { r: mix(control.r, tint[0]!), g: mix(control.g, tint[1]!), b: mix(control.b, tint[2]!), a: 1 },
+        trackBorder: { ...theme.borderControl, a: Math.min(theme.borderControl.a, 0.28) },
+      }
       const progress = new a.RenderProgressBar({ value: 0, height: 20 }); layout(progress, 240, 20)
       for (const value of [0, .5, 1, -1]) {
         progress.value = value

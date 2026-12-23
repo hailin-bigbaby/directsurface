@@ -1,3 +1,4 @@
+import { pointInRect } from '../../core/geometry'
 import {
   resolveScrollbarGeometryForState,
   type ScrollbarGeometry,
@@ -843,9 +844,4 @@ export class GridViewport<T extends Record<string, any> = any> {
     }
     return widths
   }
-}
-
-function pointInRect(point: Offset, rect: { x: number; y: number; width: number; height: number }): boolean {
-  return point.x >= rect.x && point.x <= rect.x + rect.width &&
-    point.y >= rect.y && point.y <= rect.y + rect.height
 }

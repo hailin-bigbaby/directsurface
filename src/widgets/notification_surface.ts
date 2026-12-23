@@ -89,7 +89,7 @@ export function measureNotificationToastPresentations(
       const spinnerWidth = buttonStyle.fontSize * 0.8 + Math.max(6, buttonStyle.paddingH * 0.75)
       actionSize = {
         width: Math.min(96, textWidth + spinnerWidth + buttonStyle.paddingH * 2),
-        height: 26,
+        height: style.controlSize,
       }
     }
     return {
@@ -108,7 +108,7 @@ export function measureNotificationToastPresentations(
         messageLineHeight: style.messageFontSize * 1.25,
         fontFamily: style.fontFamily,
         actionSize,
-        closeSize: entry.dismissible ? 26 : undefined,
+        closeSize: entry.dismissible ? style.controlSize : undefined,
       }),
     }
   })
@@ -307,12 +307,15 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
       }, () => this, focused => this._callbacks.pause(this._entry.id, 'focus', focused))
       this._actionButton.parent = this
     }
-    this._actionButton?.setLoading(this._entry.actionPending)
+    if (this._actionButton) {
+      // A plain button keeps its natural height unless its own extent is set.
+      this._actionButton.height = this._style.controlSize
+      this._actionButton.setLoading(this._entry.actionPending)
+    }
     if (this._entry.dismissible && !this._closeButton) {
       this._closeButton = new NotificationIconButton({
         icon: 'close',
         variant: 'text',
-        size: 26,
         onClick: () => this._callbacks.close(this._entry.id),
         tooltip: '关闭',
       }, () => this, focused => this._callbacks.pause(this._entry.id, 'focus', focused))

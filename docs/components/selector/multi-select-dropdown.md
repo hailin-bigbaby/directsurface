@@ -1,5 +1,7 @@
 # MultiSelectDropdown 多选下拉
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderMultiSelectDropdown` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；chip、输入区和 popup 的内部尺寸由组件配置管理。详见[组件通用布局属性](../common-layout-properties.md)。
 
 
@@ -119,7 +121,6 @@ const roleOptions: DropdownOption[] = [
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可打开、不可清除、不可删除 chip。 |
 | `readonly` | `boolean` | `false` | 只读。不可聚焦、不可打开、不可清除、不可删除 chip，触发区显示只读锁图标。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单状态。可选 `'default'`、`'success'`、`'warning'`、`'error'`。 |
-| `helperText` | `string` | `''` | 字段下方帮助或错误文案。会增加组件高度。 |
 | `prefixText` | `string` | `''` | 输入区域左侧固定文本。 |
 | `suffixText` | `string` | `''` | 输入区域右侧固定文本。 |
 | `clearable` | `boolean` | `false` | 有选中值、非禁用、非只读时显示清除按钮，并允许 Backspace/Delete 清空全部。 |
@@ -139,7 +140,6 @@ const roleDropdown = new RenderMultiSelectDropdown({
   maxVisibleItems: 6,
   clearable: true,
   prefixText: '角色',
-  helperText: '',
   onChange: (values, options) => {
     state.roleValues = values
     state.roleNames = options.map(option => option.label)
@@ -160,7 +160,6 @@ const roleDropdown = new RenderMultiSelectDropdown({
 | `disabled` | `boolean` | 是 | 禁用状态。设为 `true` 会清理指针状态、失焦并关闭 popup。 |
 | `readonly` | `boolean` | 是 | 只读状态。设为 `true` 会清理指针状态、失焦并关闭 popup。 |
 | `status` | `FormFieldStatus` | 是 | 状态色。赋值会重绘。 |
-| `helperText` | `string` | 是 | 帮助文案。赋值会重新 layout。 |
 | `prefixText` | `string` | 是 | 前缀文本。赋值会重绘。 |
 | `suffixText` | `string` | 是 | 后缀文本。赋值会重绘。 |
 | `clearable` | `boolean` | 是 | 是否显示清除按钮。赋值会重绘。 |
@@ -454,7 +453,6 @@ const requiredTagsDropdown = new RenderMultiSelectDropdown({
   prefixText: '标签',
   clearable: true,
   status: state.riskTags.length > 0 ? 'default' : 'warning',
-  helperText: state.riskTags.length > 0 ? '' : '至少选择一个标签',
   onChange: values => {
     state.riskTags = values
   },
@@ -464,7 +462,6 @@ const requiredTagsDropdown = new RenderMultiSelectDropdown({
 布局注意：
 
 - 组件宽度由父布局约束决定；无限宽度下默认使用 200。
-- `helperText` 会增加组件总高度。
 - chip 只在输入框主体高度内横向排列；当前组件不自动把 chip 换到多行。
 - 已选项较多时，触发区会用 `+N` 表示溢出，完整集合仍保存在 `values`。
 

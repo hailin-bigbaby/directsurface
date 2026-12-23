@@ -160,7 +160,6 @@ describe('TextArea optional count', () => {
     expect(area.needsLayout).toBe(true)
     area.layout(unbounded)
     expect(area.size.height).toBe(originalHeight + style.helperGap + style.helperLineHeight)
-    area.helperText = '请填写说明'
     area.layout(unbounded)
     expect(area.size.height).toBe(originalHeight + style.helperGap + style.helperLineHeight)
     area.value = 'abcdefghij'
@@ -168,10 +167,8 @@ describe('TextArea optional count', () => {
     painted.fillText.mockClear()
     area.performPaint(painted.context, { x: 0, y: 0 })
     expect(painted.fillText.mock.calls.map(call => call[0])).toContain('10 / 100')
-    expect(painted.fillText.mock.calls.map(call => call[0])).toContain('请填写说明')
 
     area.showCount = false
-    area.helperText = ''
     area.layout(unbounded)
     expect(area.size.height).toBe(originalHeight)
     area.dispose()
@@ -197,32 +194,27 @@ describe('TextArea optional count', () => {
     area.dispose()
   })
 
-  it.each([ImGuiLightTheme, ImGuiDarkTheme])('keeps error text and count in separate clipped footer regions', theme => {
+  it.each([ImGuiLightTheme, ImGuiDarkTheme])('clips the count inside the footer even with an error border', theme => {
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
-    const area = new RenderTextArea({ value: 'abc', showCount: true, maxLength: 100, status: 'error', helperText: '这是一段很长的错误说明，请修正后再提交' })
+    const area = new RenderTextArea({ value: 'abc', showCount: true, maxLength: 100, status: 'error' })
     const style = deriveTextInputStyle(theme)
     area.layout({ ...constraints, maxWidth: 220 }, false, { theme })
     expect(area.size.height).toBe(120)
     const painted = createTextRecordingPaintContext(theme)
     area.performPaint(painted.context, { x: 10, y: 20 })
-    const helperClip = painted.rect.mock.calls[0]!
     const countClip = painted.rect.mock.calls[1]!
-    expect(helperClip[0] + helperClip[2]).toBeLessThanOrEqual(countClip[0])
     expect(countClip[0] + countClip[2]).toBeLessThanOrEqual(230)
-    expect(helperClip[1]).toBe(countClip[1])
     expect(countClip[1] + countClip[3]).toBeLessThanOrEqual(140)
     expect(painted.fillText.mock.calls.map(call => call[0])).toContain('3 / 100')
-    expect(painted.fillText.mock.calls.map(call => call[0])).toContain(area.helperText)
     expect(countClip[3]).toBeCloseTo(style.helperLineHeight, 0)
 
     area.layout({ ...constraints, maxWidth: 20 }, false, { theme })
     painted.rect.mockClear()
     painted.fillText.mockClear()
     area.performPaint(painted.context, { x: 0, y: 0 })
-    const narrowCountClip = painted.rect.mock.calls[0]!
+    const narrowCountClip = painted.rect.mock.calls[1]!
     expect(narrowCountClip[0]).toBeGreaterThanOrEqual(0)
     expect(narrowCountClip[0] + narrowCountClip[2]).toBeLessThanOrEqual(20)
-    expect(painted.fillText.mock.calls.map(call => call[0])).not.toContain(area.helperText)
     area.dispose()
   })
 

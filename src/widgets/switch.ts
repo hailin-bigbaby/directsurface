@@ -1,7 +1,7 @@
 // Switch: 开关组件
 // AnimationController 驱动滑块位移和背景色过渡
 
-import { DrawList } from '../rendering/draw_list'
+import { DrawList, prepareCircleShadow } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
@@ -158,10 +158,7 @@ export class RenderSwitch extends FocusableControl implements
 
     const ctx = context.ctx
     ctx.save()
-    const thumbShadow = s.thumbShadowColor
-    ctx.shadowColor = `rgba(${thumbShadow.r},${thumbShadow.g},${thumbShadow.b},${thumbShadow.a})`
-    ctx.shadowBlur = 4
-    ctx.shadowOffsetY = 1
+    prepareCircleShadow(ctx, thumbX, thumbY, thumbR, s.thumbShadowColor, 3, 1)
     ctx.beginPath()
     ctx.arc(thumbX, thumbY, thumbR, 0, Math.PI * 2)
     const thumbColor = resolveBgColor(s.thumbBg, state)

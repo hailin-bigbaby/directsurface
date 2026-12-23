@@ -463,7 +463,7 @@ describe('RenderTable interactions', () => {
       table.onWheel({ pointerId: 0, position: { x: 10, y: 50 }, type: 'wheel', deltaX: 0, deltaY: 1 })
     }
 
-    expect(table.debugState().scrollY).toBe(34)
+    expect(table.debugState().scrollY).toBe(rows.length * 20 - (table.size.height - 20 - ImGuiDarkTheme.scrollbarSize))
 
     for (let i = 0; i < 10; i++) {
       table.onWheel({ pointerId: 0, position: { x: 10, y: 50 }, type: 'wheel', deltaX: 0, deltaY: -1 })
@@ -540,7 +540,7 @@ describe('RenderTable interactions', () => {
     table.onPointerDown({ pointerId: 0, position: { x: 115, y: 30 }, type: 'down' })
     table.onPointerMove({ pointerId: 0, position: { x: 115, y: 500 }, type: 'move' })
 
-    expect(table.debugState().scrollY).toBe(34)
+    expect(table.debugState().scrollY).toBe(rows.length * 20 - (table.size.height - 20 - ImGuiDarkTheme.scrollbarSize))
 
     table.onPointerUp({ pointerId: 0, position: { x: 115, y: 500 }, type: 'up' })
   })
@@ -763,7 +763,7 @@ describe('RenderTable theme contexts', () => {
     const painted = paintTable(table, ImGuiLightTheme)
 
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.headerBgState, 'selected')))
-    expect(painted.fillStyles).toContain(colorToCSS(resolveTextColor(style.headerArrowText, 'selected')))
+    expect(painted.strokeStyles).toContain(colorToCSS(resolveTextColor(style.headerArrowText, 'selected')))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.rowBgState, 'hovered')))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.rowBgState, 'selected')))
     expect(painted.strokeStyles).toContain(colorToCSS(resolveBgColor(style.rowBorderState, 'focused')))

@@ -38,11 +38,9 @@ export interface RenderMaskedTextEditOptions extends RenderBoxOptions {
   readonly?: boolean
   disabled?: boolean
   status?: FormFieldStatus
-  helperText?: string
   prefixText?: string
   suffixText?: string
   clearable?: boolean
-  fieldHeight?: number
   onChange?: (value: string, details: MaskValue) => void
   onSubmit?: (value: string, details: MaskValue) => void
   onBlur?: (value: string, details: MaskValue) => void
@@ -94,11 +92,9 @@ export class RenderMaskedTextEdit extends RenderBox implements
       readonly: options.readonly,
       disabled: options.disabled,
       status: options.status,
-      helperText: options.helperText,
       prefixText: options.prefixText,
       suffixText: options.suffixText,
       clearable: options.clearable,
-      fieldHeight: options.fieldHeight,
       inputAdapter,
       onSubmit: display => this._acceptDisplay(display, this._onSubmit),
       onBlur: display => this._acceptDisplay(display, this._onBlur),
@@ -155,9 +151,6 @@ export class RenderMaskedTextEdit extends RenderBox implements
 
   get status(): FormFieldStatus { return this.textBox.status }
   set status(value: FormFieldStatus) { this.textBox.status = value }
-
-  get helperText(): string { return this.textBox.helperText }
-  set helperText(value: string) { this.textBox.helperText = value }
 
   get clearable(): boolean { return this.textBox.clearable }
   set clearable(value: boolean) { this.textBox.clearable = value }

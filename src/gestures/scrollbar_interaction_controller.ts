@@ -1,3 +1,4 @@
+import { pointInRect } from '../core/geometry'
 import type { Offset } from '../core/render_object'
 import type { PointerKey } from './pointer_identity'
 import {
@@ -30,7 +31,7 @@ export class ScrollbarAxisController {
   }
 
   updateHover(point: Offset, geometry: ScrollbarGeometry): boolean {
-    const hovered = geometry.maxScroll > 0 && pointInRect(point, geometry.hitRect)
+    const hovered = geometry.maxScroll > 0 && finitePointInRect(point, geometry.hitRect)
     const wasHovered = this.state.hovered
     const wasThumbHovered = isScrollbarThumbHovered(this.state, geometry)
     this.state.hovered = hovered
@@ -60,11 +61,11 @@ export class ScrollbarAxisController {
     ) {
       return { handled: false, stateChanged: false, action: 'none' }
     }
-    if (geometry.maxScroll <= 0 || !pointInRect(point, geometry.hitRect)) {
+    if (geometry.maxScroll <= 0 || !finitePointInRect(point, geometry.hitRect)) {
       return { handled: false, stateChanged: false, action: 'none' }
     }
     const hoverChanged = this.updateHover(point, geometry)
-    if (!pointInRect(point, geometry.thumbHitRect)) {
+    if (!finitePointInRect(point, geometry.thumbHitRect)) {
       this.state.dragging = false
       this._activePointerKey = undefined
       return {
@@ -164,10 +165,8 @@ function axisPosition(axis: ScrollbarAxis, point: Offset): number {
   return axis === 'vertical' ? point.y : point.x
 }
 
-function pointInRect(point: Offset, rect: { x: number; y: number; width: number; height: number }): boolean {
-  return Number.isFinite(point.x) && Number.isFinite(point.y) &&
-    point.x >= rect.x && point.x <= rect.x + rect.width &&
-    point.y >= rect.y && point.y <= rect.y + rect.height
+function finitePointInRect(point: Offset, rect: { x: number; y: number; width: number; height: number }): boolean {
+  return Number.isFinite(point.x) && Number.isFinite(point.y) && pointInRect(point, rect)
 }
 
 function clamp(value: number, min: number, max: number): number {

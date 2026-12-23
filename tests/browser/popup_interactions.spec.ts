@@ -188,7 +188,7 @@ test('input sessions preserve command cancellation, composition and window owner
   await page.screenshot({ path: info.outputPath('input-window-popup.png') })
   await page.keyboard.press('Escape')
   expect(await page.evaluate(() => inputSessionAudit.combo._popup.visible)).toBe(false)
-  expect(await page.evaluate(() => inputSessionAudit.combo._focused)).toBe(true)
+  expect(await page.evaluate(() => inputSessionAudit.combo.isFocused)).toBe(true)
   expect(await page.evaluate(() => inputSessionAudit.fields.map((field: any) => field.value))).toEqual(['Alpha中文', 'Beta'])
   await page.evaluate(() => {
     inputSessionAudit.bindings.forEach((binding: any) => binding.dispose())

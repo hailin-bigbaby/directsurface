@@ -36,6 +36,10 @@ function displayBadgeValue(value: string | number | undefined, max = 99): string
   return String(value)
 }
 
+function isNumericBadgeDisplay(value: string | number | undefined, display: string): boolean {
+  return typeof value === 'number' || /^[\d.,+%+-]+$/.test(display)
+}
+
 export function measureBadgeLayout(
   theme: ResolvedTheme,
   value?: string | number,
@@ -50,7 +54,8 @@ export function measureBadgeLayout(
     return { width: dotSize, height: dotSize }
   }
   const text = displayBadgeValue(value, options.max)
-  const textWidth = Math.ceil(TextMeasurer.measureWidth(text, style.fontSize, style.fontFamily))
+  const fontFamily = isNumericBadgeDisplay(value, text) ? style.numericFontFamily : style.fontFamily
+  const textWidth = Math.ceil(TextMeasurer.measureWidth(text, style.fontSize, fontFamily, style.fontWeight))
   return {
     width: Math.max(minWidth, textWidth + paddingX * 2),
     height: minHeight,
@@ -68,28 +73,23 @@ export function paintBadge(context: PaintContext, options: PaintBadgeOptions): v
   const radius = Math.min(style.radius, options.rect.height / 2)
   const dl = new DrawList(context)
 
-  dl.fillRect(
+  dl.fillAndStrokeRect(
     options.rect.x,
     options.rect.y,
     options.rect.width,
     options.rect.height,
     bg,
-    radius,
-  )
-  dl.strokeRect(
-    options.rect.x,
-    options.rect.y,
-    options.rect.width,
-    options.rect.height,
     border,
     style.borderWidth,
     radius,
+    { hairline: true },
   )
 
   if (options.dot && (options.value === undefined || options.value === null || options.value === '')) return
 
   const display = displayBadgeValue(options.value, options.max)
   if (!display) return
+  const fontFamily = isNumericBadgeDisplay(options.value, display) ? style.numericFontFamily : style.fontFamily
   paintSingleLineText(dl, {
     text: display,
     x: options.rect.x + options.rect.width / 2,
@@ -97,7 +97,8 @@ export function paintBadge(context: PaintContext, options: PaintBadgeOptions): v
     maxWidth: Math.max(0, options.rect.width - paddingX * 2),
     color: text,
     fontSize: style.fontSize,
-    fontFamily: style.fontFamily,
+    fontFamily,
+    fontWeight: style.fontWeight,
     align: 'center',
   })
 }

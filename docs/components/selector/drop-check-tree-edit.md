@@ -1,5 +1,7 @@
 # DropCheckTreeEdit 树形多选下拉
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderDropCheckTreeEdit` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；下拉 popup 的面板尺寸使用选择器浮层配置。详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderDropCheckTreeEdit` 是“触发输入框 + popup check tree”的组合控件。它用于从树形数据中选择多个叶子节点，例如多Team范围、多目录授权、多分类过滤。
@@ -148,7 +150,6 @@ interface TreeNode<T = any> {
 | `readonly` | `boolean` | `false` | 只读。不能聚焦、不能打开 popup、不能清除。 |
 | `disabled` | `boolean` | `false` | 禁用。不能交互。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单字段状态。 |
-| `helperText` | `string` | `''` | 字段下方辅助/错误文本。影响整体Priority度。 |
 | `prefixText` | `string` | `''` | 触发框前缀文本。 |
 | `suffixText` | `string` | `''` | 触发框后缀文本。 |
 | `clearable` | `boolean` | `false` | 有值且非只读/禁用时显示清除按钮。 |
@@ -172,7 +173,6 @@ interface TreeNode<T = any> {
 | `readonly` | `boolean` | 只读状态。设为 `true` 会关闭 popup、清理查询展示并取消焦点。 |
 | `disabled` | `boolean` | 禁用状态。设为 `true` 会关闭 popup、清理查询展示并取消焦点。 |
 | `status` | `FormFieldStatus` | 字段状态。 |
-| `helperText` | `string` | 辅助文本。修改会请求布局。 |
 | `prefixText`、`suffixText` | `string` | 触发框前后缀。 |
 | `clearable` | `boolean` | 是否显示清除按钮。 |
 | `expandAllOnOpen` | `boolean` | 打开时是否展开全部。 |
@@ -391,7 +391,6 @@ popup Priority度：
 | `readonly` | 显示锁图标和只读底色，不可聚焦、不可打开、不可清除。 |
 | `disabled` | 禁用视觉，不可聚焦、不可打开、不可清除。 |
 | `status` | 影响触发框边框/状态色，适合校验状态。 |
-| `helperText` | 显示在字段下方，并影响组件布局Priority度。 |
 
 设置 `readonly` 或 `disabled` 为 `true` 时，已打开 popup 会立即关闭，查询展示会清空。
 

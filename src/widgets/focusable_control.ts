@@ -1,4 +1,4 @@
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps } from '../core/disposable'
 import { InteractiveStateController } from '../core/interactive_state_controller'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
@@ -15,7 +15,7 @@ export interface ControlInteractionSnapshot {
 export abstract class FocusableControl extends RenderBox implements Focusable {
   static override debugTypeName = 'FocusableControl'
   protected readonly _interaction: InteractiveStateController
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this)
 
   protected constructor(opts?: RenderBoxOptions & { disabled?: boolean }) {
     super(opts)
@@ -105,18 +105,7 @@ export abstract class FocusableControl extends RenderBox implements Focusable {
   }
 
   private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this._interaction.isDisabled || !this.visible) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
+    this._focusRegistration.sync(!this._interaction.isDisabled && this.visible)
   }
 
   override dispose(): void {
@@ -124,12 +113,7 @@ export abstract class FocusableControl extends RenderBox implements Focusable {
       () => {
         if (this.isFocused) this.focusOut()
       },
-      () => {
-        if (this._focusRegistered && typeof window !== 'undefined') {
-          FocusManager.instance.unregister(this)
-          this._focusRegistered = false
-        }
-      },
+      () => this._focusRegistration.release(),
       () => super.dispose(),
     ])
   }

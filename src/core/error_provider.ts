@@ -1,4 +1,5 @@
 import {
+  makeIdempotentDisposer,
   runCleanupSteps,
   type Disposable,
   type DisposeFn,
@@ -400,13 +401,4 @@ function issuesEqual<FieldKey>(
     }
   }
   return true
-}
-
-function makeIdempotentDisposer(dispose: () => void): DisposeFn {
-  let active = true
-  return () => {
-    if (!active) return
-    active = false
-    dispose()
-  }
 }

@@ -1,5 +1,8 @@
 export function previousGraphemeBoundary(text: string, offset: number): number {
   const clampedOffset = Math.max(0, Math.min(text.length, Math.floor(offset)))
+  if (clampedOffset === 0) return 0
+  const part = graphemeSegmenter()?.segment(text).containing?.(clampedOffset - 1)
+  if (part) return part.index
   const boundaries = graphemeBoundaries(text)
   let previous = 0
   for (const boundary of boundaries) {
@@ -11,6 +14,9 @@ export function previousGraphemeBoundary(text: string, offset: number): number {
 
 export function nextGraphemeBoundary(text: string, offset: number): number {
   const clampedOffset = Math.max(0, Math.min(text.length, Math.floor(offset)))
+  if (clampedOffset === text.length) return text.length
+  const part = graphemeSegmenter()?.segment(text).containing?.(clampedOffset)
+  if (part) return part.index + part.segment.length
   for (const boundary of graphemeBoundaries(text)) {
     if (boundary > clampedOffset) return boundary
   }
@@ -19,11 +25,16 @@ export function nextGraphemeBoundary(text: string, offset: number): number {
 
 export function isGraphemeBoundary(text: string, offset: number): boolean {
   const clampedOffset = Math.max(0, Math.min(text.length, Math.floor(offset)))
+  if (clampedOffset === 0 || clampedOffset === text.length) return true
+  const part = graphemeSegmenter()?.segment(text).containing?.(clampedOffset)
+  if (part) return part.index === clampedOffset
   return graphemeBoundaries(text).includes(clampedOffset)
 }
 
 interface GraphemeSegmenter {
-  segment(value: string): Iterable<{ index: number }>
+  segment(value: string): Iterable<{ index: number }> & {
+    containing?(index: number): { index: number; segment: string } | undefined
+  }
 }
 
 type GraphemeSegmenterConstructor = new (
@@ -34,7 +45,7 @@ type GraphemeSegmenterConstructor = new (
 let cachedSegmenterConstructor: GraphemeSegmenterConstructor | undefined
 let cachedGraphemeSegmenter: GraphemeSegmenter | undefined
 
-export function graphemeBoundaries(text: string): number[] {
+function graphemeSegmenter(): GraphemeSegmenter | undefined {
   const Segmenter = typeof Intl === 'undefined'
     ? undefined
     : (Intl as typeof Intl & {
@@ -45,8 +56,14 @@ export function graphemeBoundaries(text: string): number[] {
       cachedSegmenterConstructor = Segmenter
       cachedGraphemeSegmenter = new Segmenter(undefined, { granularity: 'grapheme' })
     }
+    return cachedGraphemeSegmenter
+  }
+}
+
+export function graphemeBoundaries(text: string): number[] {
+  const segments = graphemeSegmenter()?.segment(text)
+  if (segments) {
     const boundaries = [0]
-    const segments = cachedGraphemeSegmenter.segment(text)
     for (const segment of segments) {
       if (segment.index > 0) boundaries.push(segment.index)
     }
@@ -107,4 +124,36 @@ export function snapColumnToGraphemeBoundary(text: string, column: number): numb
   const previous = previousGraphemeBoundary(text, clamped)
   const next = nextGraphemeBoundary(text, clamped)
   return clamped - previous <= next - clamped ? previous : next
+}
+
+/** Search measured prefixes of a logical line. Offsets stay in the original UTF-16 text. */
+export function hitTestGrapheme(text: string, x: number, widthAt: (end: number) => number) {
+  if (!text || x < 0) return { caret: 0, character: null }
+  const width = widthAt(text.length)
+  if (x >= width) return { caret: text.length, character: null }
+
+  const segments = graphemeSegmenter()?.segment(text)
+  // Avoid materializing an entire long line for every drag event when random access is available.
+  const offsets = segments?.containing ? undefined : graphemeBoundaries(text)
+  let low = 0
+  let high = offsets ? offsets.length - 1 : text.length
+  let left = 0
+  let right = width
+  while (high - low > 1) {
+    const mid = (low + high) >>> 1
+    const cluster = segments?.containing?.(mid)
+    const edge = cluster ? (cluster.index === low ? low + cluster.segment.length : cluster.index) : mid
+    if (edge === high) break
+    const advance = widthAt(offsets ? offsets[edge]! : edge)
+    if (advance > x) {
+      high = edge
+      right = advance
+    } else {
+      low = edge
+      left = advance
+    }
+  }
+  const start = offsets ? offsets[low]! : low
+  const end = offsets ? offsets[high]! : high
+  return { caret: x - left < right - x ? start : end, character: start }
 }

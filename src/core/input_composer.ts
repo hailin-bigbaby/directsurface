@@ -1,3 +1,4 @@
+import { isImeCompositionKey } from './keyboard_event'
 // InputComposer: 统一输入通道
 // 管理全局共享 textarea 的生命周期、IME 状态、位置更新
 // TextField / Dropdown / NumberInput 都通过此类操作，消除重复实现
@@ -95,7 +96,7 @@ export class InputComposer {
 
     this._onKeyDown = (e: KeyboardEvent) => {
       if (!this._session) return
-      if (e.key === 'Tab' && !this._composing && !e.isComposing && e.keyCode !== 229 && FocusManager.instance.handleKeyDownEvent(e)) return
+      if (e.key === 'Tab' && !this._composing && !isImeCompositionKey(e) && FocusManager.instance.handleKeyDownEvent(e)) return
       this._session.onKeyDown?.(e)
     }
 
@@ -160,6 +161,7 @@ export class InputComposer {
     const token = Symbol('InputSession')
     this._session = session
     this._sessionToken = token
+    FocusManager.textSessionChanged()
     this._isolateNativeEvents = options?.isolateNativeEvents === true
     this._composing = false
     this._ta.readOnly = options?.readOnly ?? false
@@ -177,6 +179,7 @@ export class InputComposer {
     const retire = this._isolateNativeEvents || this._composing
     this._session = null
     this._sessionToken = null
+    if (previous) FocusManager.textSessionChanged()
     this._composing = false
     this._isolateNativeEvents = false
     if (retire) {

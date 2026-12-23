@@ -1,3 +1,4 @@
+export { captureDocumentGuard } from './core/document_snapshot'
 export type { PreferenceStore } from './runtime/preference_store'
 export type { PointerEventType, PointerEventListenerOptions, PointerEventListener, RoutedPointerEvent } from './gestures/pointer_event_listeners'
 export type { KeyboardEventType, KeyboardEventListenerOptions, KeyboardEventListener, RoutedKeyboardEvent } from './core/keyboard_event'
@@ -267,6 +268,7 @@ export {
 export {
   BrowserFilePickerBridge,
   browserFilePicker,
+  filePickerContextKey,
   type FilePickerBridge,
   type FilePickerOptions,
 } from './runtime/file_picker'
@@ -334,6 +336,7 @@ export {
   type RenderCommandScopeOptions,
 } from './layout/render_command_scope'
 
+export { measureTextMetrics, type TextMeasureResult } from './core/text_measurer'
 export { PaintContext } from './rendering/paint_context'
 export { DrawList, type DrawListStats, type DrawLineSegment } from './rendering/draw_list'
 
@@ -354,16 +357,39 @@ export {
   colorToCSS,
   compileTheme,
   createTheme,
+  deriveConcentricRadius,
   freezeTheme,
   haveSameThemeMetrics,
   lerpColor,
+  resolveThemeRadius,
   rgba,
   type Color,
   type ResolvedTheme,
   type ThemeContrastMode,
   type ThemeDefinition,
   type ThemeMetricKey,
+  type ThemeRadiusTokens,
+  type ThemeTypographyTokens,
 } from './theme/theme'
+export {
+  mixColorOklab,
+  oklch,
+  oklchToSrgb,
+  shiftOklchLightness,
+  srgbToOklch,
+  withAlpha,
+  type OklabColor,
+  type OklchColor,
+} from './theme/oklch'
+export { withThemeDensity } from './theme/theme_density'
+export {
+  createSeedTheme,
+  type ThemeDensity,
+  type ThemeMode,
+  type ThemeNeutralTone,
+  type ThemeRadiusScale,
+  type ThemeSeedOptions,
+} from './theme/theme_seed'
 export {
   contrastRatio,
   resolveContrastText,
@@ -381,12 +407,18 @@ export {
   type WindowChromeStyleTokens,
 } from './theme/component_styles'
 export {
+  SlateLightTheme,
   DefaultFontFamily,
   DefaultMonoFontFamily,
+  DefaultNumericFontFamily,
   ImGuiDarkTheme,
   ImGuiLightTheme,
+  ObsidianDarkTheme,
 } from './theme/default_theme'
-export { ModernCompactLightTheme } from './theme/modern_theme'
+export {
+  ModernCompactLightTheme,
+  PorcelainLightTheme,
+} from './theme/modern_theme'
 
 export {
   HitTestResult,
@@ -536,6 +568,7 @@ export {
 } from './widgets/markdown_parser'
 export {
   RenderMarkdownViewer,
+  normalizeMarkdownAnchor,
   collectMarkdownDocumentHeadings,
   createMarkdownHeadingSlug,
   type MarkdownDocumentHeadingItem,
@@ -616,7 +649,6 @@ export {
   supportsValueEditorCancel,
   supportsValueEditorClear,
   supportsValueEditorCommit,
-  supportsValueEditorHelperText,
   supportsValueEditorReadonly,
   supportsValueEditorStatus,
   type AdaptedValueEditor,
@@ -628,7 +660,6 @@ export {
   type ValueEditorClearCapability,
   type ValueEditorCommitCapability,
   type ValueEditorCommitResult,
-  type ValueEditorHelperTextCapability,
   type ValueEditorMutableProperty,
   type ValueEditorReadonlyCapability,
   type ValueEditorStatusCapability,
@@ -1304,5 +1335,13 @@ export {
   type TooltipPresenter,
 } from './widgets/tooltip'
 
-export { applicationFiles } from './runtime/application_file_binding'
+export { formatPropertyValue } from './core/property_display'
+export { applicationFiles, applicationFilesContextKey } from './runtime/application_file_binding'
+export { canvasTextMeasurer } from './core/text_measurer'
+export { intrinsicImageSize } from './core/image_source'
+export { drawableImageBrand, isDrawableImage, type DrawableImage, type ImageLoader, type ImageLoadResult, type ImageRequest } from './core/image_loader'
+export type { TextInputPort } from './core/text_input_port'
+export { imageLoaderContextKey } from './core/image_loader_binding'
+export { textInputPortContextKey } from './core/text_input_port_binding'
+export { withPickedFile } from './runtime/application_files'
 export type { ApplicationFilePort, SaveFileOptions, SaveFileResult } from './runtime/application_files'

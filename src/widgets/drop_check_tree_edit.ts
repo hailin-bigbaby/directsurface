@@ -1,3 +1,4 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 import { TextMeasurer } from '../core/text_measurer'
 import { TextInputController } from '../core/text_input_controller'
 import { SingleLineTextInput } from '../core/single_line_text_input'
@@ -5,15 +6,15 @@ import { TextEditSession } from '../core/text_edit_session'
 import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
 import { paintSingleLineEditableText } from '../rendering/single_line_text_renderer'
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { type PopupAnchorTarget, GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import { PopupManager, clampRectToPopupViewport, type PopupContext } from '../core/popup_manager'
 import { PopupPanelShell, type PopupPanelLayout } from '../core/popup_shell'
-import type { BoxConstraints, LayoutContext, Offset, RenderObject } from '../core/render_object'
+import { constrainSize, type BoxConstraints, type LayoutContext, type Offset, type RenderObject } from '../core/render_object'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import { HitTestResult, isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
 import type { InteractiveRenderObject, PointerEvent } from '../gestures/recognizers'
-import { RenderBox } from '../layout/render_box'
+import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
@@ -27,7 +28,12 @@ import {
   resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
-import { layoutFormFieldInlineContent, measureFormFieldHeight, pointInFormFieldRect, type FormFieldStatus } from './form_field_shell'
+import {
+  formFieldPaintContext,
+  layoutFormFieldInlineContent,
+  pointInFormFieldRect,
+  type FormFieldStatus,
+} from './form_field_shell'
 import { paintTriggerFieldShell } from './trigger_field_shell'
 import { paintIconGlyph } from './icon'
 import { RenderTreeView, type TreeNode } from './tree'
@@ -304,7 +310,7 @@ class DropCheckTreePopup<T = any> extends PopupPanelShell {
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (!this.visible || event.defaultPrevented || event.isComposing || event.keyCode === 229) return false
+    if (!this.visible || event.defaultPrevented || isImeCompositionKey(event)) return false
     if (event.key === 'Tab') { this.close(); return false }
     if (event.key === 'Escape') { event.preventDefault(); this.close(); return true }
     if (this._ownerInput) {
@@ -392,7 +398,6 @@ export class RenderDropCheckTreeEdit<T = any>
   private _readonly: boolean
   private _disabled: boolean
   private _status: FormFieldStatus
-  private _helperText: string
   private _prefixText: string
   private _suffixText: string
   private _clearable: boolean
@@ -402,7 +407,7 @@ export class RenderDropCheckTreeEdit<T = any>
   queryProcessor?: DropCheckTreeEditQueryProcessor<T>
   summaryBuilder?: DropCheckTreeEditSummaryBuilder<T>
   maxSummaryItems: number
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && !this.readonly)
 
   private _focused = false
   private _hovered = false
@@ -415,7 +420,7 @@ export class RenderDropCheckTreeEdit<T = any>
   private _dragging = false
   readonly preventsPointerActivationOnAccept = true
   onDoubleClick?: (position: Offset) => void
-  private readonly _textInput = new TextInputController({ onInvalidate: () => this.markNeedsPaint() })
+  private readonly _textInput = new TextInputController({ source: this, onInvalidate: () => this.markNeedsPaint() })
   private readonly _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
     getDisplayText: () => this._queryValue(),
@@ -442,7 +447,7 @@ export class RenderDropCheckTreeEdit<T = any>
     TreeNode<T>[]
   >()
 
-  constructor(options: {
+  constructor(options: RenderBoxOptions & {
     roots: TreeNode<T>[]
     checkedKeys?: readonly string[]
     placeholder?: string
@@ -452,7 +457,6 @@ export class RenderDropCheckTreeEdit<T = any>
     readonly?: boolean
     disabled?: boolean
     status?: FormFieldStatus
-    helperText?: string
     prefixText?: string
     suffixText?: string
     clearable?: boolean
@@ -463,7 +467,7 @@ export class RenderDropCheckTreeEdit<T = any>
     summaryBuilder?: DropCheckTreeEditSummaryBuilder<T>
     maxSummaryItems?: number
   }) {
-    super()
+    super(options)
     this._roots = options.roots
     this._checkedKeys = normalizeUniqueKeys(options.checkedKeys ?? [])
     this.placeholder = options.placeholder ?? '请选择...'
@@ -474,7 +478,6 @@ export class RenderDropCheckTreeEdit<T = any>
     this._readonly = options.readonly ?? false
     this._disabled = options.disabled ?? false
     this._status = options.status ?? 'default'
-    this._helperText = options.helperText ?? ''
     this._prefixText = options.prefixText ?? ''
     this._suffixText = options.suffixText ?? ''
     this._clearable = options.clearable ?? false
@@ -484,7 +487,7 @@ export class RenderDropCheckTreeEdit<T = any>
     this.queryProcessor = options.queryProcessor
     this.summaryBuilder = options.summaryBuilder
     this.maxSummaryItems = Math.max(1, options.maxSummaryItems ?? 2)
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get searchable(): boolean { return this._searchable }
@@ -559,12 +562,12 @@ export class RenderDropCheckTreeEdit<T = any>
         () => { this._hovered = false },
         () => this._endLogicalFocusSession(),
         () => this._resetQueryPresentation(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -572,14 +575,6 @@ export class RenderDropCheckTreeEdit<T = any>
   set status(status: FormFieldStatus) {
     if (this._status === status) return
     this._status = status
-    this.markNeedsPaint()
-  }
-
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (this._helperText === helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -613,12 +608,12 @@ export class RenderDropCheckTreeEdit<T = any>
         () => { this._hovered = false },
         () => this._endLogicalFocusSession(),
         () => this._resetQueryPresentation(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -688,19 +683,20 @@ export class RenderDropCheckTreeEdit<T = any>
 
   [GET_POPUP_ANCHOR_RECT](): { x: number; y: number; width: number; height: number } {
     const g = this.globalOffset
-    return { x: g.x, y: g.y, width: this.size.width, height: this._inputStyle().height }
+    return { x: g.x, y: g.y, width: this.size.width, height: this.size.height }
   }
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const inputStyle = deriveTextInputStyle(context.theme)
-    this.size = {
+    this.size = constrainSize(constraints, {
       width: constraints.maxWidth === Infinity ? 220 : constraints.maxWidth,
-      height: measureFormFieldHeight(inputStyle, inputStyle.height, this.helperText),
-    }
-    this._refreshInputViewport()
+      height: inputStyle.height,
+    })
+    if (context.pass !== 'measure') this._editSession.refreshLayout(!!this.parent)
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
     const { x, y } = offset
     const { width: w } = this.size
@@ -708,11 +704,11 @@ export class RenderDropCheckTreeEdit<T = any>
     const dropdown = deriveDropdownStyle(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, w, {
+      height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._focused,
       hovered: readonlyVisual ? false : this._hovered,
       disabled: this.disabled,
       status: this.status,
-      helperText: this.helperText,
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
@@ -753,8 +749,8 @@ export class RenderDropCheckTreeEdit<T = any>
     const count = this._countRect()
     if (count.w > 0) {
       const countX = x + count.x - this.globalOffset.x
-      dl.fillRect(countX, y + 4, count.w, fieldHeight - 8, blendColor(resolveBgColor(input.inputBg, 'normal'), input.placeholderText, 0.10), 3)
-      dl.pushClip(countX + 3, y + 4, Math.max(0, count.w - 6), fieldHeight - 8)
+      dl.fillRect(countX, y + 4, count.w, Math.max(0, fieldHeight - 8), blendColor(resolveBgColor(input.inputBg, 'normal'), input.placeholderText, 0.10), 3)
+      dl.pushClip(countX + 3, y + 4, Math.max(0, count.w - 6), Math.max(0, fieldHeight - 8))
       paintSingleLineText(dl, { text: this._countText(), x: countX + 3, y: y + fieldHeight / 2,
         maxWidth: Math.max(0, count.w - 6), color: input.placeholderText, fontSize: Math.max(11, dropdown.fontSize - 1), fontFamily: dropdown.fontFamily })
       dl.popClip()
@@ -982,10 +978,7 @@ export class RenderDropCheckTreeEdit<T = any>
       () => this._valueEditorEvents.dispose(),
       () => this._popup.disposePopup(),
       () => {
-        if (this._focusRegistered && typeof window !== 'undefined') {
-          FocusManager.instance.unregister(this)
-          this._focusRegistered = false
-        }
+        this._focusRegistration.release()
         this._focused = false
         this._hovered = false
       },
@@ -1178,32 +1171,17 @@ export class RenderDropCheckTreeEdit<T = any>
 
   private _triggerLayout() {
     const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, style.height, {
+    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
-      reserveTrailingWidth: deriveDropdownStyle(this.currentTheme).fontSize,
+      reserveTrailingWidth: deriveDropdownStyle(this.themeForLayoutMetrics()).fontSize,
     })
-  }
-
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || this.readonly) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
   }
 
   private _hitField(position: Offset): boolean {
     const g = this.globalOffset
-    const fieldHeight = this._inputStyle().height
+    const fieldHeight = this.size.height
     return position.x >= g.x &&
       position.x <= g.x + this.size.width &&
       position.y >= g.y &&
@@ -1211,7 +1189,7 @@ export class RenderDropCheckTreeEdit<T = any>
   }
 
   private _measureText(text: string): number {
-    const style = deriveDropdownStyle(this.currentTheme)
+    const style = deriveDropdownStyle(this.themeForLayoutMetrics())
     return TextMeasurer.measureWidth(text, style.fontSize, style.fontFamily)
   }
 
@@ -1246,7 +1224,7 @@ export class RenderDropCheckTreeEdit<T = any>
   }
 
   private _isComposingKey(event: KeyboardEvent): boolean {
-    return event.isComposing || event.keyCode === 229 || event.key === 'Process' || this._textInput.composing
+    return isImeCompositionKey(event) || event.key === 'Process' || this._textInput.composing
   }
 
   private _applyQuery(value: string): void {
@@ -1298,10 +1276,10 @@ export class RenderDropCheckTreeEdit<T = any>
   private _allCheckedLabels(): string { return this._checkedKeys.map(key => findTreeNodeByKey(this.roots, key)?.label ?? key).join('、') }
 
   private _countRect(): { x: number; y: number; w: number; h: number } {
-    const layout = this._triggerLayout(), style = deriveDropdownStyle(this.currentTheme)
+    const layout = this._triggerLayout(), style = deriveDropdownStyle(this.themeForLayoutMetrics())
     const width = this._showQueryInField && this._checkedKeys.length
       ? Math.min(Math.max(0, layout.valueRect.w - 40), TextMeasurer.measureWidth(this._countText(), Math.max(11, style.fontSize - 1), style.fontFamily) + 6) : 0
-    return { x: layout.valueRect.x + layout.valueRect.w - width, y: this.globalOffset.y + 4, w: width, h: this._inputStyle().height - 8 }
+    return { x: layout.valueRect.x + layout.valueRect.w - width, y: this.globalOffset.y + 4, w: width, h: Math.max(0, this.size.height - 8) }
   }
 
   private _editableWidth(): number {
@@ -1318,7 +1296,7 @@ export class RenderDropCheckTreeEdit<T = any>
   }
 
   private _inputStyle(): ReturnType<typeof deriveTextInputStyle> {
-    return deriveTextInputStyle(this.currentTheme)
+    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 }
 

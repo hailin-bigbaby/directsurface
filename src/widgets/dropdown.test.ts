@@ -12,6 +12,7 @@ import { colorToCSS } from '../theme/theme'
 import { RenderStackPanel } from '../layout/render_flex'
 import { EventDispatcher } from '../gestures/recognizers'
 import { DropdownPopup, RenderComboBox } from './dropdown'
+import * as icons from './icon'
 import { layoutFormFieldInlineContent } from './form_field_shell'
 import { RenderTextBox } from './text_field'
 import { TooltipService } from './tooltip'
@@ -893,19 +894,18 @@ describe('RenderComboBox contexts', () => {
     expect(dropdown.size.height).toBeGreaterThan(beforeHeight)
   })
 
-  it('keeps disabled dropdowns closed and reserves helper text below the field shell', () => {
+  it('keeps disabled dropdowns closed with body-sized popup anchors', () => {
     const dropdown = new RenderComboBox({
       options: [{ value: 'ts', label: 'TypeScript' }],
       value: 'ts',
       disabled: true,
-      helperText: '请选择一个选项',
     })
     const style = deriveTextInputStyle(ImGuiDarkTheme)
 
     dropdown.layout(constraints, false, { theme: ImGuiDarkTheme })
     dropdown.onPointerDown({ pointerId: 1, position: { x: 10, y: 10 }, type: 'down' })
 
-    expect(dropdown.size.height).toBe(style.height + style.helperGap + style.helperLineHeight)
+    expect(dropdown.size.height).toBe(style.height)
     expect(dropdown[GET_POPUP_ANCHOR_RECT]().height).toBe(style.height)
     expect((dropdown as any)._popup.visible).toBe(false)
 
@@ -916,17 +916,14 @@ describe('RenderComboBox contexts', () => {
     const dropdown = new RenderComboBox({
       options: [{ value: 'ts', label: 'TypeScript' }],
       value: 'ts',
-      fieldHeight: 44,
+      height: 44,
     })
-
     dropdown.layout(constraints, false, { theme: ImGuiDarkTheme })
-
-    expect(dropdown.size.height).toBe(44)
-    expect(dropdown[GET_POPUP_ANCHOR_RECT]().height).toBe(44)
-
-    dropdown.fieldHeight = 48
-    dropdown.layout(constraints, false, { theme: ImGuiDarkTheme })
-
+    expect(dropdown.height).toBe(44)
+    expect(dropdown.size.height).toBe(40)
+    expect(dropdown[GET_POPUP_ANCHOR_RECT]().height).toBe(40)
+    dropdown.height = 48
+    dropdown.layout({ ...constraints, maxHeight: 60 }, false, { theme: ImGuiDarkTheme })
     expect(dropdown.size.height).toBe(48)
     expect(dropdown[GET_POPUP_ANCHOR_RECT]().height).toBe(48)
 
@@ -1227,11 +1224,18 @@ describe('RenderComboBox contexts', () => {
     dropdown.layout(constraints, false, { theme: ImGuiDarkTheme })
     dropdown.onPointerDown({ pointerId: 1, position: { x: 10, y: 10 }, type: 'down' })
 
+    const glyphSpy = vi.spyOn(icons, 'paintIconGlyph')
     const painted = paintDropdown(dropdown)
 
     expect(painted.fillStyles[0]).toBe(colorToCSS(resolveBgColor(inputStyle.inputBg, 'focused')))
     expect(painted.strokeStyles[0]).toBe(colorToCSS(resolveBgColor(inputStyle.inputBorder, 'focused')))
-    expect(painted.fillStyles).toContain(colorToCSS(resolveTextColor(dropdownStyle.arrowText, 'selected')))
+    expect(glyphSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        name: 'chevron-up',
+        color: resolveTextColor(dropdownStyle.arrowText, 'selected'),
+      }),
+    )
     dropdown.dispose()
   })
 
@@ -1282,7 +1286,7 @@ describe('RenderComboBox contexts', () => {
     const popup = new DropdownPopup()
     const inputStyle = deriveTextInputStyle(ImGuiDarkTheme)
     const dropdownStyle = deriveDropdownStyle(ImGuiDarkTheme)
-    const treeStyle = deriveTreeStyle(ImGuiDarkTheme)
+    const popupStyle = derivePopupStyle(ImGuiDarkTheme)
 
     popup.open({
       options: [
@@ -1300,12 +1304,13 @@ describe('RenderComboBox contexts', () => {
 
     const painted = paintDropdownPopup(popup)
 
-    expect(painted.fillStyles).toContain(colorToCSS(treeStyle.panelBg))
+    expect(painted.fillStyles).toContain(colorToCSS(popupStyle.bgColor))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(inputStyle.inputBg, 'focused')))
     expect(painted.strokeStyles).toContain(colorToCSS(resolveBgColor(inputStyle.inputBorder, 'focused')))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(dropdownStyle.itemBg, 'selected')))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(dropdownStyle.itemBg, 'hovered')))
-    expect(painted.strokeStyles).toContain(colorToCSS(dropdownStyle.separator))
+    expect(painted.strokeStyles).toContain(colorToCSS(dropdownStyle.checkColor))
+    expect(painted.strokeStyles).toContain(colorToCSS(popupStyle.borderColor))
 
     popup.dispose()
   })

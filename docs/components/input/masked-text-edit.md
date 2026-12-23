@@ -1,6 +1,8 @@
 # MaskedTextEdit 固定格式输入
 
-> **通用布局能力**：`RenderMaskedTextEdit` 支持 `width`、`height`、min/max、`margin` 和槽位对齐；`fieldHeight` 只控制输入主体高度。详见[组件通用布局属性](../common-layout-properties.md)。
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
+> **通用布局能力**：`RenderMaskedTextEdit` 支持 `width`、`height`、min/max、`margin` 和槽位对齐。详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderMaskedTextEdit` 用于录入结构固定、但不参与数值运算的文本，例如档案号、固定长度编号、电话号码和自定义业务编码。
 
@@ -312,11 +314,9 @@ block 名称使用 ASCII 字母开头，后续可包含字母、数字和下划�
 | `readonly` | `boolean` | `false` | 可聚焦和选择，但不能修改、粘贴或清除。 |
 | `disabled` | `boolean` | `false` | 不可聚焦和编辑。 |
 | `status` | `FormFieldStatus` | `'default'` | 字段状态色。 |
-| `helperText` | `string` | `''` | 字段下方的帮助或错误文字。 |
 | `prefixText` | `string` | `''` | mask 显示区域前的装饰文本，不属于 raw/display value。 |
 | `suffixText` | `string` | `''` | mask 显示区域后的装饰文本，不属于 raw/display value。 |
 | `clearable` | `boolean` | `false` | 非空、非只读、非禁用时显示清除按钮。 |
-| `fieldHeight` | `number` | 主题默认高度 | 输入主体高度，不包含 `helperText`。 |
 | `onChange` | `(value: string, details: MaskValue) => void` | `undefined` | 用户输入、粘贴、删除或清除完成一次规范化后触发。 |
 | `onSubmit` | `(value: string, details: MaskValue) => void` | `undefined` | 按 Enter 时触发。 |
 | `onBlur` | `(value: string, details: MaskValue) => void` | `undefined` | 输入框失去焦点时触发。 |
@@ -368,7 +368,6 @@ interface MaskValue {
 | `readonly` | `boolean` | 只读状态。 |
 | `disabled` | `boolean` | 禁用状态。 |
 | `status` | `FormFieldStatus` | 字段状态。 |
-| `helperText` | `string` | 帮助或错误文字。 |
 | `clearable` | `boolean` | 是否允许清除。 |
 | `isFocused` | `boolean` | 当前是否拥有输入焦点，只读。 |
 | `reset(value = '')` | `void` | 使用新的 raw value 重置字段和选区，不触发回调。 |

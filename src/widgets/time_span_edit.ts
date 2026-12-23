@@ -1,7 +1,8 @@
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FieldHover } from './trigger_field_interaction'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
-import { RenderObject } from '../core/render_object'
+import { constrainSize, RenderObject } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
 import type { InteractiveRenderObject, PointerEvent } from '../gestures/recognizers'
@@ -17,7 +18,7 @@ import {
 } from '../theme/component_styles'
 import {
   layoutFormFieldInlineContent,
-  measureFormFieldHeight,
+  formFieldPaintContext,
   paintFormFieldInlineDecorations,
   paintFormFieldShell,
   pointInFormFieldRect,
@@ -54,7 +55,6 @@ export interface TimeSpanEditOptions extends RenderBoxOptions {
   disabled?: boolean
   readonly?: boolean
   status?: FormFieldStatus
-  helperText?: string
   prefixText?: string
   suffixText?: string
   clearable?: boolean
@@ -100,19 +100,23 @@ export class RenderTimeSpanEdit extends RenderBox implements
   private _disabled: boolean
   private _readonly: boolean
   private _status: FormFieldStatus
-  private _helperText: string
   private _prefixText: string
   private _suffixText: string
   private _clearable: boolean
   private _focused = false
-  private _hovered = false
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && !this.readonly)
   private readonly _valueEditorEvents = new ValueEditorEventEmitter<
     number | null,
     TimeSpanEditValueChangeReason,
     TimeSpanEditValueChangeDetail
   >()
   private readonly _pendingGesture = new PendingPointerGesture()
+  private readonly _hover = new FieldHover(
+    this._pendingGesture,
+    point => !this.disabled && !this.readonly && this._hitField(point),
+    () => this._cancelPointerAction(),
+    () => this.markNeedsPaint(),
+  )
   private _pressedPointerAction: 'clear' | 'sign' | null = null
   private _activeSegment: TimeSpanSegment | null = null
   private _inputBuffer = ''
@@ -142,12 +146,11 @@ export class RenderTimeSpanEdit extends RenderBox implements
     this._disabled = options.disabled ?? false
     this._readonly = options.readonly ?? false
     this._status = options.status ?? 'default'
-    this._helperText = options.helperText ?? ''
     this._prefixText = options.prefixText ?? ''
     this._suffixText = options.suffixText ?? ''
     this._clearable = options.clearable ?? false
     this._syncParts()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get value(): number | null { return this._value }
@@ -234,16 +237,16 @@ export class RenderTimeSpanEdit extends RenderBox implements
     if (disabled) {
       runCleanupSteps([
         () => {
-          this._hovered = false
+          this._hover.hovered = false
           this._cancelPointerAction()
         },
         () => this.focusOut(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -254,16 +257,16 @@ export class RenderTimeSpanEdit extends RenderBox implements
     if (readonly) {
       runCleanupSteps([
         () => {
-          this._hovered = false
+          this._hover.hovered = false
           this._cancelPointerAction()
         },
         () => this.focusOut(),
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -271,14 +274,6 @@ export class RenderTimeSpanEdit extends RenderBox implements
   set status(status: FormFieldStatus) {
     if (status === this._status) return
     this._status = status
-    this.markNeedsPaint()
-  }
-
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (helperText === this._helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -471,10 +466,10 @@ export class RenderTimeSpanEdit extends RenderBox implements
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const style = deriveTextInputStyle(context.theme)
-    this.size = {
+    this.size = constrainSize(constraints, {
       width: constraints.maxWidth === Infinity ? this._widthHint() : constraints.maxWidth,
-      height: measureFormFieldHeight(style, style.height, this.helperText),
-    }
+      height: style.height,
+    })
   }
 
   override getMinLayoutWidthHint(): number | undefined {
@@ -482,16 +477,16 @@ export class RenderTimeSpanEdit extends RenderBox implements
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
     const style = deriveTextInputStyle(context.theme)
-    const fieldHeight = style.height
+    const fieldHeight = this.size.height
     const readonlyVisual = this.readonly && !this.disabled
     paintFormFieldShell(context, offset, this.size.width, fieldHeight, {
       focused: readonlyVisual ? false : this._focused,
-      hovered: readonlyVisual ? false : this._hovered,
+      hovered: readonlyVisual ? false : this._hover.hovered,
       disabled: this.disabled,
       status: this.status,
-      helperText: this.helperText,
     })
     const layout = this._fieldLayout(offset, style)
     paintFormFieldInlineDecorations(context, layout, {
@@ -505,7 +500,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
     const placeholderColor = resolveFormFieldPlaceholderColor(style, this.disabled)
     const rects = this._segmentRects(style)
 
-    dl.pushClip(layout.valueRect.x, offset.y + 2, layout.valueRect.w, fieldHeight - 4)
+    dl.pushClip(layout.valueRect.x, offset.y + 2, layout.valueRect.w, Math.max(0, fieldHeight - 4))
     if (this.value === null && this._activeSegment === null) {
       paintSingleLineText(dl, {
         text: this.placeholder,
@@ -537,7 +532,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
             offset.x + rect.x - 2,
             offset.y + 2,
             rect.w + 4,
-            fieldHeight - 4,
+            Math.max(0, fieldHeight - 4),
             style.focusedBorder,
             style.borderRadius,
           )
@@ -611,13 +606,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
     if (segment) this._activateSegment(segment)
   }
 
-  onPointerMove(event: PointerEvent): void {
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    const hovered = !this.disabled && !this.readonly && this._hitField(event.position)
-    if (hovered === this._hovered) return
-    this._hovered = hovered
-    this.markNeedsPaint()
-  }
+  onPointerMove(event: PointerEvent): void { this._hover.move(event) }
 
   onPointerUp(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
@@ -640,21 +629,9 @@ export class RenderTimeSpanEdit extends RenderBox implements
     )
   }
 
-  onPointerCancel(event: PointerEvent): void {
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    const wasHovered = this._hovered
-    this._hovered = false
-    this._cancelPointerAction()
-    if (wasHovered) this.markNeedsPaint()
-  }
+  onPointerCancel(event: PointerEvent): void { this._hover.leave(event) }
 
-  onPointerLeave(event: PointerEvent): void {
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    const wasHovered = this._hovered
-    this._hovered = false
-    this._cancelPointerAction()
-    if (wasHovered) this.markNeedsPaint()
-  }
+  onPointerLeave(event: PointerEvent): void { this._hover.leave(event) }
 
   acceptGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
     this._pendingGesture.accept(pointerId, pointerType)
@@ -673,12 +650,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
     this._pendingGesture.resolveTerminal(
       'rejected',
       () => { this._pressedPointerAction = null },
-      () => {
-        if (this._focusRegistered && typeof window !== 'undefined') {
-          FocusManager.instance.unregister(this)
-          this._focusRegistered = false
-        }
-      },
+      () => this._focusRegistration.release(),
       () => this._valueEditorEvents.dispose(),
       () => super.dispose(),
     )
@@ -918,7 +890,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
   }
 
   private _fieldLayout(offset: Offset, style: TextInputStyleTokens) {
-    return layoutFormFieldInlineContent(style, offset, this.size.width, style.height, {
+    return layoutFormFieldInlineContent(style, offset, this.size.width, this.size.height, {
       leadingIcon: 'clock',
       prefixText: this.prefixText,
       suffixText: this.suffixText,
@@ -983,32 +955,18 @@ export class RenderTimeSpanEdit extends RenderBox implements
   }
 
   private _inputStyle(): TextInputStyleTokens {
-    return deriveTextInputStyle(this.currentTheme)
+    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
   private _hitField(position: Offset): boolean {
     const offset = this.globalOffset
-    const fieldHeight = this._inputStyle().height
+    const fieldHeight = this.size.height
     return position.x >= offset.x &&
       position.x <= offset.x + this.size.width &&
       position.y >= offset.y &&
       position.y <= offset.y + fieldHeight
   }
 
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || this.readonly) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
-  }
 }
 
 function emptyTimeSpanParts(): TimeSpanParts {

@@ -1,3 +1,4 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 import { FocusManager } from '../core/focus_manager'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import {
@@ -55,7 +56,6 @@ export interface RenderTokenEditOptions extends RenderBoxOptions {
   disabled?: boolean
   readonly?: boolean
   status?: FormFieldStatus
-  helperText?: string
   maxVisibleItems?: number
 }
 
@@ -72,10 +72,6 @@ const DEFAULT_TOKEN_SEPARATORS = [',', ';', '，', '；'] as const
 const TOKEN_GAP = 4
 const MINIMUM_QUERY_WIDTH = 48
 
-function isImeCompositionKey(event: KeyboardEvent): boolean {
-  return event.isComposing || event.keyCode === 229
-}
-
 class TokenTextBox extends RenderTextBox implements InteractiveRenderObject {
   private _hoveredTokenValue: string | null = null
   private _hoveredRemoveValue: string | null = null
@@ -89,7 +85,6 @@ class TokenTextBox extends RenderTextBox implements InteractiveRenderObject {
     disabled: boolean
     readonly: boolean
     status: FormFieldStatus
-    helperText: string
   }) {
     super({
       value: '',
@@ -97,7 +92,6 @@ class TokenTextBox extends RenderTextBox implements InteractiveRenderObject {
       disabled: options.disabled,
       readonly: options.readonly,
       status: options.status,
-      helperText: options.helperText,
       onChange: value => this._tokenEdit.handleQueryChange(value),
       onSubmit: value => this._tokenEdit.commitQuery(value),
       onBlur: () => this._tokenEdit.handleInputBlur(),
@@ -115,7 +109,7 @@ class TokenTextBox extends RenderTextBox implements InteractiveRenderObject {
   }
 
   protected override leadingContentWidth(style: TextInputStyleTokens, fieldHeight: number): number {
-    return this._tokenEdit.resolveChipLayout(this.currentTheme, fieldHeight, style).width
+    return this._tokenEdit.resolveChipLayout(this.themeForLayoutMetrics(), fieldHeight, style).width
   }
 
   protected override paintLeadingContent(context: PaintContext, rect: FormFieldRect | null): void {
@@ -276,7 +270,7 @@ class TokenTextBox extends RenderTextBox implements InteractiveRenderObject {
   }
 
   get resolvedTheme(): ResolvedTheme {
-    return this.currentTheme
+    return this.themeForLayoutMetrics()
   }
 
   override dispose(): void {
@@ -356,7 +350,6 @@ export class RenderTokenEdit extends RenderBox implements
       disabled: options.disabled ?? false,
       readonly: options.readonly ?? false,
       status: options.status ?? 'default',
-      helperText: options.helperText ?? '',
     })
     this._input.parent = this
   }
@@ -480,9 +473,6 @@ export class RenderTokenEdit extends RenderBox implements
   get status(): FormFieldStatus { return this._input.status }
   set status(status: FormFieldStatus) { this._input.status = status }
 
-  get helperText(): string { return this._input.helperText }
-  set helperText(helperText: string) { this._input.helperText = helperText }
-
   get placeholder(): string { return this._placeholder }
   set placeholder(placeholder: string) {
     if (this._placeholder === placeholder) return
@@ -528,7 +518,7 @@ export class RenderTokenEdit extends RenderBox implements
       x: global.x,
       y: global.y,
       width: this.size.width,
-      height: this.size.height - (this.helperText ? this._helperHeight() : 0),
+      height: this._input.size.height,
     }
   }
 
@@ -638,7 +628,7 @@ export class RenderTokenEdit extends RenderBox implements
     fieldHeight: number,
     style: TextInputStyleTokens = deriveTextInputStyle(theme),
   ): { chips: TokenChipLayout[]; width: number; height: number } {
-    const chipHeight = Math.max(18, Math.min(fieldHeight - 6, style.lineHeight))
+    const chipHeight = Math.min(fieldHeight, Math.max(18, Math.min(fieldHeight - 6, style.lineHeight)))
     const available = Math.max(
       0,
       this._input.size.width - style.padding * 2 - MINIMUM_QUERY_WIDTH - TOKEN_GAP,
@@ -746,7 +736,7 @@ export class RenderTokenEdit extends RenderBox implements
   } {
     const layout = this.resolveChipLayout(
       this._input.resolvedTheme,
-      this.size.height || deriveTextInputStyle(this._input.resolvedTheme).height,
+      this._input.size.height,
     )
     return {
       query: this.query,
@@ -938,11 +928,6 @@ export class RenderTokenEdit extends RenderBox implements
 
   private _syncPlaceholder(): void {
     this._input.placeholder = this._values.length > 0 ? '' : this._placeholder
-  }
-
-  private _helperHeight(): number {
-    const input = deriveTextInputStyle(this._input.resolvedTheme)
-    return input.helperGap + input.helperLineHeight
   }
 }
 

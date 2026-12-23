@@ -1,9 +1,31 @@
 // DrawList: low-level Canvas 2D drawing primitives with ImGui-style helpers.
 
 import { colorToCSS, type Color } from '../theme/theme'
+import { formatCanvasFont, textCacheKey, TextMeasurer } from '../core/text_measurer'
 import type { PaintContext } from './paint_context'
-import { BoundedCache } from './bounded_cache'
-import { createLinePixelSnapper, snapLineToPixels, snapPointToPixels, snapRectToPixels, snapStrokeRectToPixels } from './pixel_geometry'
+import { withCanvasState } from './canvas_state'
+import { BoundedCache } from '../core/bounded_cache'
+import {
+  createLinePixelSnapper,
+  resolveHairlineWidth,
+  snapLineToPixels,
+  snapPointToPixels,
+  snapRectToPixels,
+  snapStrokeRectToPixels,
+} from './pixel_geometry'
+
+export interface RoundedSurfaceOptions {
+  bottomBorderColor?: Color
+  topHighlightColor?: Color
+  hairline?: boolean
+}
+
+export interface FocusHaloOptions {
+  ringWidth?: number
+  haloWidth?: number
+  haloAlpha?: number
+  inset?: number
+}
 
 export interface DrawLineSegment { x1: number; y1: number; x2: number; y2: number }
 
@@ -38,6 +60,33 @@ const emptyStats = (): DrawListStats => ({
 const COLOR_CACHE_CAPACITY = 2048
 const FONT_CACHE_CAPACITY = 256
 
+
+// Canvas shadow parameters are device pixels, unlike path geometry.
+function shadowScale(ctx: CanvasRenderingContext2D) {
+  const t = ctx.getTransform?.()
+  return t ? { x: Math.hypot(t.a, t.b ?? 0), y: Math.hypot(t.c ?? 0, t.d) } : { x: 1, y: 1 }
+}
+
+// Call inside the existing save/restore pair so Web casts from the actual
+// arc (including fractional thumb positions), without an extra opaque fill.
+export function prepareCircleShadow(ctx: CanvasRenderingContext2D, x: number, y: number,
+  radius: number, color: Color, blur: number, offsetY = 0): void {
+  if (color.a <= 0 || radius <= 0) return
+  if (!supportsCanvasShadow(ctx)) return
+  const scale = shadowScale(ctx)
+  ctx.shadowColor = colorToCSS(color)
+  ctx.shadowBlur = blur * Math.sqrt(scale.x * scale.y)
+  ctx.shadowOffsetY = offsetY * scale.y
+}
+
+export function supportsCanvasShadow(ctx: CanvasRenderingContext2D): boolean {
+  const proto = Object.getPrototypeOf(ctx)
+  if (proto !== null && proto !== Object.prototype) {
+    return 'shadowBlur' in proto
+  }
+  return Object.prototype.hasOwnProperty.call(ctx, 'shadowBlur')
+}
+
 export class DrawList {
   private ctx: CanvasRenderingContext2D
   private _fillStyle: string | CanvasGradient | CanvasPattern | null = null
@@ -51,6 +100,7 @@ export class DrawList {
   private _textBaseline: CanvasTextBaseline | null = null
   private static _colorCache = new BoundedCache<string, string>(COLOR_CACHE_CAPACITY)
   private static _fontCache = new BoundedCache<string, string>(FONT_CACHE_CAPACITY)
+  private static _opticalMiddleCaches = new WeakMap<object, BoundedCache<string, number>>()
   private static _profileEnabled = false
   private static _stats: DrawListStats = emptyStats()
 
@@ -65,6 +115,10 @@ export class DrawList {
 
   static resetStats(): void {
     DrawList._stats = emptyStats()
+  }
+
+  static clearOpticalCache(): void {
+    DrawList._opticalMiddleCaches = new WeakMap<object, BoundedCache<string, number>>()
   }
 
   static getStats(): DrawListStats {
@@ -105,6 +159,166 @@ export class DrawList {
       return
     }
     c.drawImage(image, rect.x, rect.y, rect.w, rect.h)
+  }
+
+  fillAndStrokeRect(
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    fillColor: Color,
+    borderColor?: Color,
+    lineWidth = 1,
+    rounding = 0,
+    options?: RoundedSurfaceOptions,
+  ): void {
+    const c = this.ctx
+    const outer = this._snapRect(x, y, w, h)
+    if (outer.w <= 0 || outer.h <= 0) return
+    const hasBorder = !!borderColor && borderColor.a > 0 && Number.isFinite(lineWidth) && lineWidth > 0
+    const rawLineWidth = hasBorder
+      ? (options?.hairline === false ? lineWidth : resolveHairlineWidth(c, lineWidth))
+      : 0
+    const effectiveLineWidth = hasBorder ? Math.min(rawLineWidth, outer.w, outer.h) : 0
+    const clampedRadius = Math.max(0, Math.min(rounding, outer.w / 2, outer.h / 2))
+
+    if (fillColor.a > 0) {
+      // Inset fill to the border centerline when stroked so rounded corners never bleed fill pixels outside the stroke.
+      // When the box is narrower than the border, fall back to the outer rect so fill is never lost.
+      const candidateInset = hasBorder && clampedRadius > 0 ? effectiveLineWidth * 0.5 : 0
+      const fillInset = outer.w > candidateInset * 2 && outer.h > candidateInset * 2 ? candidateInset : 0
+      const fx = outer.x + fillInset
+      const fy = outer.y + fillInset
+      const fw = Math.max(0, outer.w - fillInset * 2)
+      const fh = Math.max(0, outer.h - fillInset * 2)
+      const fr = Math.max(0, clampedRadius - fillInset)
+      this._count('fillRect')
+      this._setFillStyle(this._colorToCSS(fillColor))
+      if (fr > 0) {
+        this._save()
+        c.beginPath()
+        c.roundRect(fx, fy, fw, fh, fr)
+        c.fill()
+        this._restore()
+        this._invalidateState()
+      } else {
+        c.fillRect(fx, fy, fw, fh)
+      }
+    }
+
+    if (hasBorder && borderColor && effectiveLineWidth > 0) {
+      const inset = effectiveLineWidth / 2
+      const sx = outer.x + inset
+      const sy = outer.y + inset
+      const sw = outer.w - effectiveLineWidth
+      const sh = outer.h - effectiveLineWidth
+      const sr = Math.max(0, clampedRadius - inset)
+      if (sw > 0 && sh > 0) {
+        this._count('strokeRect')
+        this._setStrokeStyle(this._colorToCSS(borderColor))
+        this._setLineWidth(effectiveLineWidth)
+        if (sr > 0) {
+          this._save()
+          c.beginPath()
+          c.roundRect(sx, sy, sw, sh, sr)
+          c.stroke()
+          this._restore()
+          this._invalidateState()
+        } else {
+          c.strokeRect(sx, sy, sw, sh)
+        }
+
+        if (options?.bottomBorderColor && options.bottomBorderColor.a > 0 && outer.h > effectiveLineWidth * 2 && typeof c.rect === 'function' && typeof c.clip === 'function') {
+          const clipHeight = Math.min(outer.h / 2, Math.max(2, clampedRadius + effectiveLineWidth))
+          this._save()
+          c.beginPath()
+          c.rect(outer.x, outer.y + outer.h - clipHeight, outer.w, clipHeight)
+          c.clip()
+          c.strokeStyle = this._colorToCSS(options.bottomBorderColor)
+          c.lineWidth = effectiveLineWidth
+          c.beginPath()
+          if (sr > 0) c.roundRect(sx, sy, sw, sh, sr)
+          else c.rect(sx, sy, sw, sh)
+          c.stroke()
+          this._restore()
+          this._invalidateState()
+        }
+      }
+    }
+
+    if (options?.topHighlightColor && options.topHighlightColor.a > 0 && outer.w > 2 && outer.h > 2 && typeof c.rect === 'function' && typeof c.clip === 'function') {
+      const hlWidth = resolveHairlineWidth(c, 1)
+      const inset = hasBorder ? effectiveLineWidth : 0
+      const hx = outer.x + inset + hlWidth / 2
+      const hy = outer.y + inset + hlWidth / 2
+      const hw = Math.max(0, outer.w - inset * 2 - hlWidth)
+      const hh = Math.max(0, outer.h - inset * 2 - hlWidth)
+      const hr = Math.max(0, clampedRadius - inset - hlWidth / 2)
+      if (hw > 0 && hh > 0) {
+        this._save()
+        c.beginPath()
+        c.rect(outer.x, outer.y, outer.w, Math.min(outer.h, Math.max(2, clampedRadius + inset + hlWidth)))
+        c.clip()
+        c.strokeStyle = this._colorToCSS(options.topHighlightColor)
+        c.lineWidth = hlWidth
+        c.beginPath()
+        if (hr > 0) c.roundRect(hx, hy, hw, hh, hr)
+        else c.rect(hx, hy, hw, hh)
+        c.stroke()
+        this._restore()
+        this._invalidateState()
+      }
+    }
+  }
+
+  focusHalo(
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    color: Color,
+    rounding = 0,
+    options?: FocusHaloOptions,
+  ): void {
+    if (w <= 2 || h <= 2 || color.a <= 0) return
+    const c = this.ctx
+    const inset = options?.inset ?? 0.5
+    const ringWidth = options?.ringWidth ?? 1.5
+    const haloWidth = options?.haloWidth ?? 3
+    const haloAlpha = options?.haloAlpha ?? Math.min(0.24, Math.max(0.12, color.a * 0.2))
+    const outer = this._snapRect(x, y, w, h)
+    const rx = outer.x + inset
+    const ry = outer.y + inset
+    const rw = Math.max(0, outer.w - inset * 2)
+    const rh = Math.max(0, outer.h - inset * 2)
+    if (rw <= 0 || rh <= 0) return
+    const radius = Math.max(0, Math.min(rounding, rw / 2, rh / 2))
+
+    this._save()
+    if (haloWidth > 0 && haloAlpha > 0) {
+      c.strokeStyle = this._colorToCSS({ ...color, a: haloAlpha })
+      c.lineWidth = haloWidth
+      c.beginPath()
+      if (radius > 0) c.roundRect(rx, ry, rw, rh, radius)
+      else c.rect(rx, ry, rw, rh)
+      c.stroke()
+    }
+    if (ringWidth > 0) {
+      const strokeInset = ringWidth / 2
+      const sx = outer.x + strokeInset
+      const sy = outer.y + strokeInset
+      const sw = Math.max(0, outer.w - ringWidth)
+      const sh = Math.max(0, outer.h - ringWidth)
+      const sr = Math.max(0, Math.min(rounding, sw / 2, sh / 2) - strokeInset * 0.5)
+      c.strokeStyle = this._colorToCSS({ ...color, a: Math.min(1, Math.max(0.75, color.a)) })
+      c.lineWidth = ringWidth
+      c.beginPath()
+      if (sr > 0) c.roundRect(sx, sy, sw, sh, sr)
+      else c.rect(sx, sy, sw, sh)
+      c.stroke()
+    }
+    this._restore()
+    this._invalidateState()
   }
 
   strokeRect(x: number, y: number, w: number, h: number, color: Color, lineWidth = 1, rounding = 0): void {
@@ -200,13 +414,15 @@ export class DrawList {
     offsetY = 0,
   ): void {
     const c = this.ctx
+    if (color.a <= 0 || !supportsCanvasShadow(c)) return
     this._count('path')
-    this._save()
     const rect = this._snapRect(x, y, w, h)
+    this._save()
+    const scale = shadowScale(c)
     c.shadowColor = this._colorToCSS(color)
-    c.shadowBlur = blur
-    c.shadowOffsetX = offsetX
-    c.shadowOffsetY = offsetY
+    c.shadowBlur = blur * Math.sqrt(scale.x * scale.y)
+    c.shadowOffsetX = offsetX * scale.x
+    c.shadowOffsetY = offsetY * scale.y
     c.fillStyle = 'rgba(0,0,0,1)'
     if (rounding > 0) {
       c.beginPath()
@@ -236,6 +452,84 @@ export class DrawList {
     this._invalidateState()
   }
 
+  private _paintClippedDropShadow(
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    blur: number,
+    color: Color,
+    rounding: number,
+    offsetX: number,
+    offsetY: number,
+    behind: boolean,
+  ): void {
+    const c = this.ctx
+    if (color.a <= 0 || !supportsCanvasShadow(c)) return
+    this._count('path')
+    const rect = this._snapRect(x, y, w, h)
+    if (rect.w <= 0 || rect.h <= 0) return
+    this._save()
+    const scale = shadowScale(c)
+    const extent = Math.max(blur * 2 + Math.abs(offsetX), blur * 2 + Math.abs(offsetY), 1)
+    const hasExteriorClip = typeof c.rect === 'function' && typeof c.clip === 'function'
+    if (hasExteriorClip) {
+      c.beginPath()
+      c.rect(rect.x - extent, rect.y - extent, rect.w + extent * 2, rect.h + extent * 2)
+      if (rounding > 0 && typeof c.roundRect === 'function') {
+        c.roundRect(rect.x, rect.y, rect.w, rect.h, rounding)
+      } else {
+        c.rect(rect.x, rect.y, rect.w, rect.h)
+      }
+      c.clip('evenodd')
+    }
+    if (behind) {
+      c.globalCompositeOperation = 'destination-over'
+    }
+    const transform = typeof c.getTransform === 'function' ? c.getTransform() : null
+    const canShiftCaster = hasExteriorClip &&
+      transform !== null &&
+      Math.abs(transform.b) < 1e-6 &&
+      Math.abs(transform.c) < 1e-6 &&
+      transform.a > 0 &&
+      transform.d > 0
+    const casterShiftLogical = canShiftCaster ? Math.ceil(rect.w + extent * 2 + 64) : 0
+    const casterShiftDevice = canShiftCaster ? casterShiftLogical * transform.a : 0
+    const casterX = rect.x + casterShiftLogical
+    c.fillStyle = 'rgba(0,0,0,1)'
+    const paintShadowPass = (passBlur: number, passColor: Color, passOx: number, passOy: number): void => {
+      c.shadowColor = this._colorToCSS(passColor)
+      c.shadowBlur = passBlur * Math.sqrt(scale.x * scale.y)
+      c.shadowOffsetX = passOx * scale.x - casterShiftDevice
+      c.shadowOffsetY = passOy * scale.y
+      if (rounding > 0 && typeof c.roundRect === 'function') {
+        c.beginPath()
+        c.roundRect(casterX, rect.y, rect.w, rect.h, rounding)
+        c.fill()
+      } else {
+        c.fillRect(casterX, rect.y, rect.w, rect.h)
+      }
+    }
+    this._shadowPasses(blur, color, offsetX, offsetY, paintShadowPass)
+    this._restore()
+    this._invalidateState()
+  }
+
+  private _shadowPasses(blur: number, color: Color, offsetX: number, offsetY: number,
+    paintShadowPass: (blur: number, color: Color, dx: number, dy: number) => void): void {
+    if (blur >= 8) {
+      paintShadowPass(blur, { ...color, a: color.a * 0.72 }, offsetX, offsetY)
+      paintShadowPass(
+        Math.max(2, Math.min(5, blur * 0.2)),
+        { ...color, a: Math.min(1, color.a * 0.45) },
+        offsetX * 0.25,
+        Math.max(1, Math.min(2, offsetY * 0.25)),
+      )
+    } else {
+      paintShadowPass(blur, color, offsetX, offsetY)
+    }
+  }
+
   shadowBehind(
     x: number,
     y: number,
@@ -247,25 +541,7 @@ export class DrawList {
     offsetX = 0,
     offsetY = 0,
   ): void {
-    const c = this.ctx
-    this._count('path')
-    this._save()
-    const rect = this._snapRect(x, y, w, h)
-    c.globalCompositeOperation = 'destination-over'
-    c.shadowColor = this._colorToCSS(color)
-    c.shadowBlur = blur
-    c.shadowOffsetX = offsetX
-    c.shadowOffsetY = offsetY
-    c.fillStyle = 'rgba(0,0,0,1)'
-    if (rounding > 0) {
-      c.beginPath()
-      c.roundRect(rect.x, rect.y, rect.w, rect.h, rounding)
-      c.fill()
-    } else {
-      c.fillRect(rect.x, rect.y, rect.w, rect.h)
-    }
-    this._restore()
-    this._invalidateState()
+    this._paintClippedDropShadow(x, y, w, h, blur, color, rounding, offsetX, offsetY, true)
   }
 
   outerShadow(
@@ -279,33 +555,7 @@ export class DrawList {
     offsetX = 0,
     offsetY = 0,
   ): void {
-    const c = this.ctx
-    this._count('path')
-    const rect = this._snapRect(x, y, w, h)
-    this._save()
-    const extent = Math.max(blur * 2 + Math.abs(offsetX), blur * 2 + Math.abs(offsetY), 1)
-    c.beginPath()
-    c.rect(rect.x - extent, rect.y - extent, rect.w + extent * 2, rect.h + extent * 2)
-    if (rounding > 0) {
-      c.roundRect(rect.x, rect.y, rect.w, rect.h, rounding)
-    } else {
-      c.rect(rect.x, rect.y, rect.w, rect.h)
-    }
-    c.clip('evenodd')
-    c.shadowColor = this._colorToCSS(color)
-    c.shadowBlur = blur
-    c.shadowOffsetX = offsetX
-    c.shadowOffsetY = offsetY
-    c.fillStyle = 'rgba(0,0,0,1)'
-    if (rounding > 0) {
-      c.beginPath()
-      c.roundRect(rect.x, rect.y, rect.w, rect.h, rounding)
-      c.fill()
-    } else {
-      c.fillRect(rect.x, rect.y, rect.w, rect.h)
-    }
-    this._restore()
-    this._invalidateState()
+    this._paintClippedDropShadow(x, y, w, h, blur, color, rounding, offsetX, offsetY, false)
   }
 
   fillText(
@@ -323,10 +573,12 @@ export class DrawList {
     const c = this.ctx
     this._count('fillText')
     this._setFillStyle(this._colorToCSS(color))
-    this._setFont(this._fontString(fontSize, fontFamily, fontWeight, fontStyle))
+    const font = this._fontString(fontSize, fontFamily, fontWeight, fontStyle)
+    this._setFont(font)
     this._setTextAlign(align)
     this._setTextBaseline(baseline)
-    const pos = snapPointToPixels(c, x, y)
+    const opticalY = baseline === 'middle' ? y + this._opticalMiddleOffset(font, fontSize) : y
+    const pos = snapPointToPixels(c, x, opticalY)
     c.fillText(text, pos.x, pos.y)
   }
 
@@ -334,6 +586,36 @@ export class DrawList {
     this._count('measureText')
     this._setFont(this._fontString(fontSize, fontFamily, fontWeight, fontStyle))
     return this.ctx.measureText(text)
+  }
+
+  /** Sort indicators use the defaults. Expanders and steppers supply their own proportions. */
+  chevron(x: number, y: number, direction: 'up' | 'down' | 'right', color: Color,
+    half = 3, tip = 1.6, back = 1.4, lineWidth = 1.35): void {
+    const ctx = this.ctx
+    withCanvasState(ctx, () => {
+      ctx.beginPath()
+      if (direction === 'right') {
+        ctx.moveTo(x - back, y - half)
+        ctx.lineTo(x + tip, y)
+        ctx.lineTo(x - back, y + half)
+      } else {
+        const sign = direction === 'up' ? -1 : 1
+        ctx.moveTo(x - half, y - sign * back)
+        ctx.lineTo(x, y + sign * tip)
+        ctx.lineTo(x + half, y - sign * back)
+      }
+      if (typeof ctx.stroke === 'function') {
+        ctx.strokeStyle = this._colorToCSS(color)
+        ctx.lineWidth = lineWidth
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        ctx.stroke()
+      } else {
+        ctx.fillStyle = this._colorToCSS(color)
+        ctx.closePath()
+        ctx.fill()
+      }
+    })
   }
 
   line(x1: number, y1: number, x2: number, y2: number, color: Color, lineWidth = 1): void {
@@ -558,13 +840,61 @@ export class DrawList {
   }
 
   private _fontString(fontSize: number, fontFamily: string, fontWeight?: string | number, fontStyle?: 'normal' | 'italic'): string {
-    const key = `${fontStyle ?? ''}|${fontWeight ?? ''}|${fontSize}|${fontFamily}`
+    const key = textCacheKey(fontSize, fontFamily, fontWeight, fontStyle)
     let font = DrawList._fontCache.get(key)
     if (!font) {
-      font = [fontStyle === 'italic' ? 'italic' : '', fontWeight ?? '', `${fontSize}px`, fontFamily].filter(Boolean).join(' ')
+      font = formatCanvasFont(fontSize, fontFamily, fontWeight, fontStyle)
       DrawList._fontCache.set(key, font)
     }
     return font
+  }
+
+  private _opticalMiddleOffset(font: string, fontSize: number): number {
+    let cache = DrawList._opticalMiddleCaches.get(this.ctx)
+    if (!cache) {
+      cache = new BoundedCache<string, number>(FONT_CACHE_CAPACITY)
+      DrawList._opticalMiddleCaches.set(this.ctx, cache)
+    }
+    const cacheKey = `${TextMeasurer.revision}|${font}`
+    const cached = cache.get(cacheKey)
+    if (cached !== undefined) return cached
+    let offset = 0
+    if (typeof this.ctx.measureText === 'function' && Number.isFinite(fontSize) && fontSize > 0) {
+      const mMiddle = this.ctx.measureText('Ag中')
+      const ascent = mMiddle?.actualBoundingBoxAscent
+      const descent = mMiddle?.actualBoundingBoxDescent
+      if (typeof ascent === 'number' && typeof descent === 'number' && Number.isFinite(ascent) && Number.isFinite(descent) && (ascent > 0 || descent > 0)) {
+        // Detect canvas contexts whose measureText always reports
+        // alphabetic-baseline metrics regardless of ctx.textBaseline.
+        this.ctx.textBaseline = 'alphabetic'
+        const mAlpha = this.ctx.measureText('Ag中')
+        this.ctx.textBaseline = 'middle'
+        this._textBaseline = 'middle'
+        const baselineAgnostic = mAlpha?.actualBoundingBoxAscent === ascent && mAlpha?.actualBoundingBoxDescent === descent
+        let raw = 0
+        if (baselineAgnostic) {
+          const fontAscent = mMiddle?.fontBoundingBoxAscent
+          const fontDescent = mMiddle?.fontBoundingBoxDescent
+          if (
+            typeof fontAscent === 'number' &&
+            typeof fontDescent === 'number' &&
+            Number.isFinite(fontAscent) &&
+            Number.isFinite(fontDescent) &&
+            (fontAscent > 0 || fontDescent > 0)
+          ) {
+            raw = ((ascent - descent) - (fontAscent - fontDescent)) / 2
+          } else if (Math.abs(ascent - descent) <= fontSize * 0.4) {
+            raw = (ascent - descent) / 2
+          }
+        } else {
+          raw = (ascent - descent) / 2
+        }
+        const limit = fontSize * 0.15
+        offset = Math.max(-limit, Math.min(limit, raw))
+      }
+    }
+    cache.set(cacheKey, offset)
+    return offset
   }
 
   private _snapRect(x: number, y: number, w: number, h: number) {
@@ -583,4 +913,11 @@ export class DrawList {
     if (!DrawList._profileEnabled) return
     DrawList._stats[key]++
   }
+}
+
+export function paintTreeExpander(dl: DrawList, x: number, y: number, expanded: boolean, fontSize: number, color: Color): void {
+  const half = Math.max(2.6, fontSize * 0.24)
+  const depth = Math.max(1.8, half * 0.58)
+  dl.chevron(x, y, expanded ? 'down' : 'right', color,
+    half, depth, depth * 0.6, 1.4)
 }

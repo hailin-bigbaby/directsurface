@@ -21,28 +21,46 @@ export function runCleanupSteps(steps: Iterable<DisposeFn>): void {
   if (failed) throw firstError
 }
 
+export function makeIdempotentDisposer(dispose: DisposeFn): DisposeFn {
+  let pending: DisposeFn | undefined = dispose
+  return () => {
+    const callback = pending
+    pending = undefined
+    callback?.()
+  }
+}
+
 export class DisposableBag implements Disposable {
-  private _disposers: DisposeFn[] = []
+  private readonly _disposers = new Set<DisposeFn>()
   private _disposed = false
 
   get disposed(): boolean {
     return this._disposed
   }
 
+  /** add returns a function that executes cleanup. register returns a cancellation only. */
   add(dispose: DisposeFn): DisposeFn {
-    if (this._disposed) {
-      dispose()
-      return () => {}
-    }
+    return this._track(dispose).run
+  }
 
-    let active = true
-    const wrapped = (): void => {
-      if (!active) return
-      active = false
-      dispose()
+  register(dispose: DisposeFn): DisposeFn {
+    return this._track(dispose).detach
+  }
+
+  private _track(dispose: DisposeFn) {
+    let pending: DisposeFn | undefined = dispose
+    const detach = () => {
+      pending = undefined
+      this._disposers.delete(run)
     }
-    this._disposers.push(wrapped)
-    return wrapped
+    const run = () => {
+      const callback = pending
+      detach()
+      callback?.()
+    }
+    if (this._disposed) run()
+    else this._disposers.add(run)
+    return { run, detach }
   }
 
   addDisposable(disposable: Disposable): DisposeFn {
@@ -72,8 +90,10 @@ export class DisposableBag implements Disposable {
   }
 
   setTimeout(callback: () => void, delay?: number): DisposeFn {
-    const timer = setTimeout(callback, delay)
-    return this.add(() => clearTimeout(timer))
+    if (this._disposed) return () => {}
+    const timer = setTimeout(() => { cancel(); callback() }, delay)
+    const cancel = this.add(() => clearTimeout(timer))
+    return cancel
   }
 
   setInterval(callback: () => void, delay?: number): DisposeFn {
@@ -82,15 +102,17 @@ export class DisposableBag implements Disposable {
   }
 
   requestAnimationFrame(callback: FrameRequestCallback): DisposeFn {
-    const frame = requestAnimationFrame(callback)
-    return this.add(() => cancelAnimationFrame(frame))
+    if (this._disposed) return () => {}
+    const frame = requestAnimationFrame(time => { cancel(); callback(time) })
+    const cancel = this.add(() => cancelAnimationFrame(frame))
+    return cancel
   }
 
   dispose(): void {
     if (this._disposed) return
     this._disposed = true
-    const disposers = this._disposers
-    this._disposers = []
+    const disposers = [...this._disposers]
+    this._disposers.clear()
     runCleanupSteps(disposers.reverse())
   }
 }

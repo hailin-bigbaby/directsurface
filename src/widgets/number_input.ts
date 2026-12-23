@@ -1,8 +1,9 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 // NumberInput: 数字输入框
 // 支持右侧上下步进按钮、min/max/step 约束、键盘输入、鼠标滚轮调节
 // 编辑时支持光标定位、文字选中、鼠标拖选
 
-import { RenderBox } from '../layout/render_box'
+import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import {
@@ -10,13 +11,13 @@ import {
   resolveSingleLineTextOriginX,
 } from '../rendering/single_line_text_renderer'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
-import { RenderObject } from '../core/render_object'
+import { constrainSize, RenderObject } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import type { PointerEvent, WheelPointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
 import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import {
   resolveSingleLineEditableTextLayout,
@@ -29,12 +30,12 @@ import {
   deriveTextInputStyle,
   type TextInputStyleTokens,
 } from '../theme/component_styles'
+import { pushSurfaceInnerClip } from './surface_appearance'
 import {
   layoutFormFieldInlineContent,
-  measureFormFieldHeight,
+  formFieldPaintContext,
   paintFormFieldInlineDecorations,
   paintFormFieldShell,
-  resolveFormFieldBorderColor,
   resolveFormFieldState,
   resolveFormFieldTextColor,
   type FormFieldStatus,
@@ -107,19 +108,18 @@ export class RenderNumberInput extends RenderBox implements
   private _disabled: boolean
   private _readonly: boolean
   private _status: FormFieldStatus
-  private _helperText: string
   private _prefixText: string
   private _suffixText: string
   private _fieldWidth = 160
 
   private _focused = false
   private _hovered = false
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && !this.readonly)
   private _hoveredBtn: NumberStepperDirection | null = null
   private _pressedBtn: NumberStepperDirection | null = null
   private _editText = ''
   private _editing = false
-  private _textInput = new TextInputController({ onInvalidate: () => this.markNeedsPaint() })
+  private _textInput = new TextInputController({ source: this, onInvalidate: () => this.markNeedsPaint() })
   private readonly _valueEditorEvents = new ValueEditorEventEmitter<
     number,
     NumberInputValueChangeReason,
@@ -148,7 +148,7 @@ export class RenderNumberInput extends RenderBox implements
   private _dragStartPosition?: Offset
   private _lastDragPosition?: Offset
 
-  constructor(opts: {
+  constructor(opts: RenderBoxOptions & {
     value?: number
     valueState?: NumberInputValueState
     allowEmpty?: boolean
@@ -170,11 +170,10 @@ export class RenderNumberInput extends RenderBox implements
     disabled?: boolean
     readonly?: boolean
     status?: FormFieldStatus
-    helperText?: string
     prefixText?: string
     suffixText?: string
   }) {
-    super()
+    super(opts)
     this.commitMode = opts.commitMode ?? 'normalize'
     this.allowEmpty = opts.allowEmpty ?? false
     this.integer = opts.integer ?? false
@@ -196,10 +195,9 @@ export class RenderNumberInput extends RenderBox implements
     this._disabled = opts.disabled ?? false
     this._readonly = opts.readonly ?? false
     this._status = opts.status ?? 'default'
-    this._helperText = opts.helperText ?? ''
     this._prefixText = opts.prefixText ?? ''
     this._suffixText = opts.suffixText ?? ''
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get valueState(): NumberInputValueState { return this._valueState }
@@ -277,12 +275,12 @@ export class RenderNumberInput extends RenderBox implements
           else if (this._focused) this._endEdit()
         },
         () => { if (wasFocused) this._valueEditorEvents.emitBlur() },
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -300,12 +298,12 @@ export class RenderNumberInput extends RenderBox implements
         },
         () => this.cancelEdit(),
         () => { if (wasFocused) this._valueEditorEvents.emitBlur() },
-        () => this._syncFocusRegistration(),
+        () => this._focusRegistration.refresh(),
         () => this.markNeedsPaint(),
       ])
       return
     }
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -313,14 +311,6 @@ export class RenderNumberInput extends RenderBox implements
   set status(status: FormFieldStatus) {
     if (this._status === status) return
     this._status = status
-    this.markNeedsPaint()
-  }
-
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (this._helperText === helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -339,7 +329,7 @@ export class RenderNumberInput extends RenderBox implements
   }
 
   get btnWidth(): number {
-    return deriveNumberStepperStyle(this.currentTheme).width
+    return deriveNumberStepperStyle(this.themeForLayoutMetrics()).width
   }
 
   visitChildren(_visitor: (child: RenderObject) => void): void {}
@@ -347,7 +337,7 @@ export class RenderNumberInput extends RenderBox implements
   get isFocused(): boolean { return this._focused }
   get isEditing(): boolean { return this._editing }
   get isComposing(): boolean { return this._textInput.composing }
-  shouldIgnoreKeyDown(event: KeyboardEvent): boolean { return event.isComposing || event.keyCode === 229 || this.isComposing }
+  shouldIgnoreKeyDown(event: KeyboardEvent): boolean { return isImeCompositionKey(event) || this.isComposing }
   get draftText(): string { return this._editText }
   validateEdit(): boolean {
     if (!this._editing) return true
@@ -390,15 +380,15 @@ export class RenderNumberInput extends RenderBox implements
       ? TextMeasurer.measureWidth(this.label, inputStyle.fontSize, inputStyle.fontFamily) + inputStyle.itemSpacing
       : 0
     const width = constraints.maxWidth === Infinity ? 160 + labelWidth : constraints.maxWidth
+    this.size = constrainSize(constraints, {
+      width,
+      height: inputStyle.height,
+    })
+    if (context.pass === 'measure') return
     const minimumFieldWidth = this.btnWidth + inputStyle.padding * 2 + 1
     this._fieldWidth = Math.min(width, Math.max(minimumFieldWidth, width - labelWidth))
-    this.size = {
-      width,
-      height: measureFormFieldHeight(inputStyle, inputStyle.height, this.helperText),
-    }
     if (this._editing && this._focused) {
-      this._singleLineInput.scrollToCursor()
-      this._singleLineInput.updateComposerPosition()
+      this._editSession.refreshLayout(!!this.parent)
     }
   }
 
@@ -430,7 +420,7 @@ export class RenderNumberInput extends RenderBox implements
     const g = this.globalOffset
     const bw = this._stepperWidth()
     const inputStyle = this._inputStyle()
-    const layout = layoutFormFieldInlineContent(inputStyle, g, this._fieldWidth - bw, inputStyle.height, {
+    const layout = layoutFormFieldInlineContent(inputStyle, g, this._fieldWidth - bw, this.size.height, {
       prefixText: this.prefixText,
       suffixText: this.suffixText,
     })
@@ -439,7 +429,7 @@ export class RenderNumberInput extends RenderBox implements
 
   private _measureText(text: string): number {
     const inputStyle = this._inputStyle()
-    return TextMeasurer.measureWidth(text, inputStyle.fontSize, inputStyle.fontFamily)
+    return TextMeasurer.measureWidth(text, inputStyle.fontSize, inputStyle.numericFontFamily)
   }
 
   private _textOriginX(text: string): number {
@@ -461,20 +451,20 @@ export class RenderNumberInput extends RenderBox implements
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
     const { x, y } = offset
     const w = this._fieldWidth
     const s = deriveTextInputStyle(context.theme)
     const stepper = deriveNumberStepperStyle(context.theme)
     const bw = resolveNumberStepperWidth(w, stepper.width)
-    const fieldHeight = s.height
+    const fieldHeight = this.size.height
     const textColor = !this._editing && this.valueState !== 'value' && !this.disabled ? s.placeholderText : resolveFormFieldTextColor(s, this.disabled)
     paintFormFieldShell(context, offset, w, fieldHeight, {
       focused: this._focused,
       hovered: this._hovered,
       disabled: this.disabled,
       status: this.status,
-      helperText: this.helperText,
     })
 
     // 数值文字区域
@@ -510,7 +500,7 @@ export class RenderNumberInput extends RenderBox implements
         displayText,
         measureText: text => this._measureText(text),
         fontSize: s.fontSize,
-        fontFamily: s.fontFamily,
+        fontFamily: s.numericFontFamily,
         textX,
         textY: y + fieldHeight / 2,
         lineTop: y + 4,
@@ -523,11 +513,22 @@ export class RenderNumberInput extends RenderBox implements
       })
     } else {
       dl.fillText(displayText, taX + taW, y + fieldHeight / 2,
-        textColor, s.fontSize, s.fontFamily, 'right', 'middle')
+        textColor, s.fontSize, s.numericFontFamily, 'right', 'middle')
     }
 
     dl.popClip()
 
+    const borderState = resolveFormFieldState({
+      focused: this._focused,
+      hovered: this._hovered,
+      disabled: this.disabled,
+    })
+    pushSurfaceInnerClip(
+      dl,
+      { x, y, width: w, height: fieldHeight },
+      s.borderRadius,
+      borderState === 'focused' ? 1.5 : Math.max(1, s.borderWidth),
+    )
     paintNumberStepper(dl, {
       rect: { x: x + w - bw, y, w: bw, h: fieldHeight },
       tokens: stepper,
@@ -535,21 +536,7 @@ export class RenderNumberInput extends RenderBox implements
       pressed: this._pressedBtn,
       disabled: this.disabled,
     })
-
-    const borderState = resolveFormFieldState({
-      focused: this._focused,
-      hovered: this._hovered,
-      disabled: this.disabled,
-    })
-    dl.strokeRect(
-      x,
-      y,
-      w,
-      fieldHeight,
-      resolveFormFieldBorderColor(s, borderState, this.status),
-      borderState === 'focused' ? 1.5 : Math.max(1, s.borderWidth),
-      s.borderRadius,
-    )
+    dl.popClip()
 
     if (this.label) {
       const labelX = x + w + s.itemSpacing
@@ -564,27 +551,12 @@ export class RenderNumberInput extends RenderBox implements
   }
 
   private _inputStyle(): TextInputStyleTokens {
-    return deriveTextInputStyle(this.currentTheme)
-  }
-
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || this.readonly) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
+    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
   private _hitField(position: Offset): boolean {
     const g = this.globalOffset
-    const fieldHeight = this._inputStyle().height
+    const fieldHeight = this.size.height
     return position.x >= g.x &&
       position.x <= g.x + this._fieldWidth &&
       position.y >= g.y &&
@@ -599,7 +571,7 @@ export class RenderNumberInput extends RenderBox implements
       x: g.x,
       y: g.y,
       w: this._fieldWidth,
-      h: this._inputStyle().height,
+      h: this.size.height,
     }, this._stepperWidth())
   }
 
@@ -607,7 +579,7 @@ export class RenderNumberInput extends RenderBox implements
     const g = this.globalOffset
     const bw = this._stepperWidth()
     return p.x >= g.x && p.x < g.x + this._fieldWidth - bw &&
-           p.y >= g.y && p.y <= g.y + this._inputStyle().height
+           p.y >= g.y && p.y <= g.y + this.size.height
   }
 
   // ---- 焦点 / 编辑 ----
@@ -646,7 +618,7 @@ export class RenderNumberInput extends RenderBox implements
         session.refresh({ syncSelectionFromComposer: true })
       },
       onKeyDown: (e, session) => {
-        if (e.isComposing || e.keyCode === 229 || this._textInput.composing) return
+        if (isImeCompositionKey(e) || this._textInput.composing) return
         if (this.onKeyDown?.(e)) return
         if (['Backspace','Delete'].includes(e.key) && !this._editText && this.valueState !== 'value') { this._draftChanged = true; this.onDraftChange?.('') }
         if (e.key === 'Enter') {
@@ -963,12 +935,7 @@ export class RenderNumberInput extends RenderBox implements
       'rejected',
       () => this._endEdit(),
       () => this._textInput.dispose(),
-      () => {
-        if (this._focusRegistered && typeof window !== 'undefined') {
-          FocusManager.instance.unregister(this)
-          this._focusRegistered = false
-        }
-      },
+      () => this._focusRegistration.release(),
       () => this._valueEditorEvents.dispose(),
       () => { this.onCommitRequest = undefined },
       () => super.dispose(),

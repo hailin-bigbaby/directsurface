@@ -176,3 +176,49 @@ describe('CommandShortcutController', () => {
     manager.dispose()
   })
 })
+
+it('reports a failed shortcut once and keeps direct API failures observable', async () => {
+  const manager = new CommandManager()
+  const failure = new Error('failed command')
+  const execute = vi.fn(async () => { throw failure })
+  const onError = vi.fn()
+  manager.addInterceptor({ onError })
+  manager.rootScope.register({ id: 'fail', title: 'Fail', shortcut: 'Ctrl+S', execute })
+  const binding = new CommandShortcutController({ commandManager: manager })
+  try {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, isComposing: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(execute).toHaveBeenCalledOnce()
+    expect(onError).toHaveBeenCalledOnce()
+    await expect(manager.execute('fail')).rejects.toBe(failure)
+    expect(onError).toHaveBeenCalledTimes(2)
+  } finally {
+    binding.dispose()
+    manager.dispose()
+  }
+})
+
+it.each(['added', 'removed'])('reports once when an interceptor is %s during execution', async change => {
+  const manager = new CommandManager()
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const onError = vi.fn()
+  let reject!: (error: Error) => void
+  const started = new Promise<void>(resolve => {
+    manager.rootScope.register({
+      id: 'load', title: 'Load',
+      execute: () => new Promise<never>((_, fail) => { reject = fail; resolve() }),
+    })
+  })
+  const off = change === 'removed' ? manager.addInterceptor({ onError }) : undefined
+  try {
+    manager.executeFromUI('load', { trigger: 'click' })
+    await started
+    if (off) off()
+    else manager.addInterceptor({ onError })
+    reject(new Error('late failure'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(onError).toHaveBeenCalledTimes(change === 'added' ? 1 : 0)
+    expect(log).toHaveBeenCalledTimes(change === 'removed' ? 1 : 0)
+  } finally { manager.dispose() }
+})

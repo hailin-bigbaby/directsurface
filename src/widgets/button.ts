@@ -1,3 +1,4 @@
+import type { RenderBoxOptions } from '../layout/render_box'
 // Button: ImGui 风格按钮，支持 hover/active 状态动画
 
 import { DrawList } from '../rendering/draw_list'
@@ -6,11 +7,11 @@ import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
-import { RenderObject } from '../core/render_object'
+import { constrainSize, RenderObject } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import { DisposableBag, type DisposeFn } from '../core/disposable'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
-import { isPrimaryPointerButton } from '../gestures/hit_test'
+import { ButtonPointerInteraction } from './button_pointer_interaction'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
 import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
 import {
@@ -20,12 +21,17 @@ import {
   resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
-import { DefaultThemeMotion, lerpColor, resolveThemeMotion } from '../theme/theme'
+import { DefaultThemeMotion, resolveThemeMotion } from '../theme/theme'
 import { TooltipService } from './tooltip'
 import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } from './focusable_control'
+import { paintControlSurface, surfacePaintBounds } from './surface_appearance'
 
 export class RenderButton extends FocusableControl implements InteractiveRenderObject, GestureArenaMember {
   static override debugTypeName = 'RenderButton'
+  override get paintBounds() {
+    return surfacePaintBounds(super.paintBounds)
+  }
+
   private _label: string
   onClick?: () => void
   private _loading: boolean
@@ -38,9 +44,10 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   private _spinAngle = 0
   private _spinDisposer?: DisposeFn
   private _disposables = new DisposableBag()
+  private readonly _pointer: ButtonPointerInteraction
   private readonly _pendingGesture = new PendingPointerGesture()
 
-  constructor(opts: {
+  constructor(opts: RenderBoxOptions & {
     label: string
     onClick?: () => void
     disabled?: boolean
@@ -48,7 +55,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     variant?: ButtonVariant
     tooltip?: string
   }) {
-    super({ disabled: (opts.disabled ?? false) || (opts.loading ?? false) })
+    super({ ...opts, disabled: (opts.disabled ?? false) || (opts.loading ?? false) })
     this._label = opts.label
     this.onClick = opts.onClick
     this._variant = opts.variant ?? 'default'
@@ -59,6 +66,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     this._hoverAnim = new AnimationController({ duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
     this._pressAnim = new AnimationController({ duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
 
+    this._pointer = new ButtonPointerInteraction(this, this._interaction, this._pendingGesture, this._hoverAnim, this._pressAnim)
     this._hoverAnim.addListener(() => this.markNeedsPaint())
     this._pressAnim.addListener(() => this.markNeedsPaint())
     this._disposables.addDisposable(this._hoverAnim)
@@ -91,20 +99,9 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     }
   }
 
-  private _resetInteraction(): void {
-    const wasHovered = this._interaction.isHovered
-    const wasPressed = this._interaction.isPressed
-    this._interaction.release()
-    this._interaction.leaveHover()
-    this._pendingGesture.resolveTerminal(
-      'rejected',
-      () => { if (wasPressed) this._pressAnim.reverse() },
-      () => { if (wasHovered) this._hoverAnim.reverse() },
-      () => {
-        if (wasHovered && this.tooltip) TooltipService.currentOrNull?.hide()
-      },
-      () => this.markNeedsPaint(),
-    )
+  protected resetPointerInteraction(): void {
+    if (this._disposables.disposed) return
+    this._pointer.reset()
   }
 
   private _applyInteractivityDisabled(disabled: boolean): boolean {
@@ -158,14 +155,14 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const s = deriveButtonStyle(context.theme, this._variant)
-    const textW = TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily)
+    const textW = TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily, s.fontWeight)
     const contentW = this.loading
       ? this._loadingContentWidth(s, textW)
       : textW
-    this.size = {
-      width: Math.max(constraints.minWidth, Math.min(constraints.maxWidth, contentW + s.paddingH * 2)),
-      height: Math.max(constraints.minHeight, s.fontSize + s.paddingV * 2),
-    }
+    this.size = constrainSize(constraints, {
+      width: contentW + s.paddingH * 2,
+      height: s.fontSize + s.paddingV * 2,
+    })
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
@@ -188,14 +185,23 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
         ? resolveBgColor(s, 'pressed')
         : hoverBg
 
-    // 渐变高光（顶部稍亮）
-    const bgTop = bg.a <= 0 ? bg : lerpColor(bg, { r: 255, g: 255, b: 255, a: 1 }, 0.06)
-    dl.fillRectGradient(x, y, w, h, bgTop, bg, s.borderRadius)
-
-    // 边框
-    if (s.borderWidth > 0) {
-      dl.strokeRect(x, y, w, h, s.borderColor, s.borderWidth, s.borderRadius)
-    }
+    const isBorderlessVariant = this._variant === 'text' || this._variant === 'link'
+    paintControlSurface(
+      dl,
+      { x, y, width: w, height: h },
+      {
+        background: bg,
+        border: s.borderColor,
+        borderWidth: s.borderWidth,
+        borderRadius: s.borderRadius,
+      },
+      {
+        interactive: !isBorderlessVariant,
+        pressed: this._interaction.isPressed,
+        disabled: this._interaction.isDisabled,
+        highContrast: context.theme.contrastMode === 'high',
+      },
+    )
     if (this.isFocused && !this.isDisabled) {
       paintFocusRing(dl, s.focusedBorder, x, y, w, h, s.borderRadius)
     }
@@ -205,7 +211,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     if (this.loading) {
       const spinnerSize = this._spinnerSize(s)
       const spinnerGap = this._spinnerGap(s)
-      const textW = TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily)
+      const textW = TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily, s.fontWeight)
       const contentW = this._loadingContentWidth(s, textW)
       const availableContentW = Math.max(0, w - s.paddingH * 2)
       const contentX = x + s.paddingH + Math.max(0, (availableContentW - contentW) / 2)
@@ -231,6 +237,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
           color: textColor,
           fontSize: s.fontSize,
           fontFamily: s.fontFamily,
+          fontWeight: s.fontWeight,
         })
       }
     } else {
@@ -245,6 +252,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
         color: textColor,
         fontSize: s.fontSize,
         fontFamily: s.fontFamily,
+        fontWeight: s.fontWeight,
         align: 'center',
       })
       if (this._variant === 'link' && this.label) {
@@ -271,63 +279,26 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   // ---- 交互 ----
 
   onPointerDown(e: PointerEvent): void {
-    if (!isPrimaryPointerButton(e)) return
-    if (this._interaction.isDisabled || !this.hitTest(e.position)) return
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(e)) return
-    this._resetPendingGesture()
-    if (!this._interaction.press()) return
-    this.requestFocus()
-    this._pendingGesture.begin(e, this, { captureOnAccept: false })
-    this._pressAnim.forward()
-    this.markNeedsPaint()
+    this._pointer.onPointerDown(e)
   }
 
   onPointerUp(e: PointerEvent): void {
-    if (!isPrimaryPointerButton(e)) return
-    if (this._interaction.isDisabled) return
-    if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(e)) return
-    const shouldClick = this._interaction.isPressed && this.hitTest(e.position)
-    const wasPressed = this._interaction.release()
-    this._pendingGesture.resolveTerminal(
-      shouldClick ? 'accepted' : 'rejected',
-      () => { if (wasPressed) this._pressAnim.reverse() },
-      () => this.markNeedsPaint(),
-      () => { if (shouldClick) this.onClick?.() },
-    )
+    this._pointer.onPointerUp(e)
   }
 
   onPointerMove(e: PointerEvent): void {
-    if (this._interaction.isDisabled) return
-    const isHovered = this.hitTest(e.position)
-    const hoverChanged = isHovered
-      ? this._interaction.enterHover()
-      : this._interaction.leaveHover()
-    if (hoverChanged) {
-      if (isHovered) {
-        this._hoverAnim.forward()
-        if (this.tooltip) TooltipService.currentOrNull?.show(this.tooltip, e.position)
-      } else {
-        this._hoverAnim.reverse()
-        if (this.tooltip) TooltipService.currentOrNull?.hide()
-      }
-      this.markNeedsPaint()
-    } else if (this._interaction.isHovered && this.tooltip) {
-      TooltipService.currentOrNull?.updatePos(e.position)
-    }
+    this._pointer.onPointerMove(e)
   }
 
   onPointerCancel(e: PointerEvent): void {
     if (this._disposables.disposed) return
     if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(e)) return
-    this._resetInteraction()
+    this.resetPointerInteraction()
   }
 
   onPointerLeave(_e: PointerEvent): void {
     if (this._disposables.disposed) return
-    if (!this._interaction.leaveHover()) return
-    this._hoverAnim.reverse()
-    if (this.tooltip) TooltipService.currentOrNull?.hide()
-    this.markNeedsPaint()
+    this._pointer.onPointerLeave(_e)
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
@@ -339,17 +310,11 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   }
 
   acceptGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
-    this._pendingGesture.accept(pointerId, pointerType)
+    this._pointer.acceptGesture(pointerId, pointerType)
   }
 
   rejectGesture(pointerId: number, pointerType: 'mouse' | 'touch' | 'pen' = 'mouse'): void {
-    if (!this._pendingGesture.reject(pointerId, pointerType)) return
-    if (this._interaction.release()) this._pressAnim.reverse()
-    this.markNeedsPaint()
-  }
-
-  private _resetPendingGesture(): void {
-    this._pendingGesture.resetPending()
+    this._pointer.rejectGesture(pointerId, pointerType)
   }
 
   protected override onDisabledStateChanged(disabled: boolean, previous: ControlInteractionSnapshot): void {

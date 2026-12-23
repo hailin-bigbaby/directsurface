@@ -21,6 +21,10 @@ export class OverlayInvalidator {
     this._paintInvalidator = invalidator
   }
 
+  get hasPaintInvalidator(): boolean {
+    return this._paintInvalidator !== undefined
+  }
+
   requestPaint(fallback?: () => void): void {
     if (this._suppressDepth > 0) return
     if (this._paintInvalidator) {

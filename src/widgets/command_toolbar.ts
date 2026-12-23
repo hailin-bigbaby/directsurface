@@ -1,9 +1,5 @@
-import {
-  commandManagerContextKey,
-  type CommandManager,
-  type CommandState,
-} from '../core/command'
-import type { DisposeFn } from '../core/disposable'
+import type { CommandManager, CommandState } from '../core/command'
+import { CommandBinding } from './command_binding'
 import type { BoxConstraints, LayoutContext, PipelineOwner } from '../core/render_object'
 import type { IconName } from './icon'
 import { RenderToolbar, type ToolbarGroup, type ToolbarItem, type ToolbarSlot } from './toolbar'
@@ -39,15 +35,17 @@ export interface RenderCommandToolbarOptions {
 export class RenderCommandToolbar extends RenderToolbar {
   static override debugTypeName = 'RenderCommandToolbar'
   private _commandGroups: CommandToolbarGroup[]
-  private readonly _commandManager?: CommandManager
-  private _commandSubscription?: DisposeFn
-  private _subscribedManager?: CommandManager
+  private readonly _binding: CommandBinding
   private _lastVersion = -1
 
   constructor(options: RenderCommandToolbarOptions) {
     super()
     this._commandGroups = [...options.groups]
-    this._commandManager = options.commandManager
+    this._binding = new CommandBinding(this, options.commandManager, rebound => {
+      if (rebound) this.resetPointerInteraction()
+      this._lastVersion = -1
+      this._syncToolbarGroups()
+    })
   }
 
   get commandGroups(): readonly CommandToolbarGroup[] {
@@ -62,49 +60,35 @@ export class RenderCommandToolbar extends RenderToolbar {
 
   override attach(owner: PipelineOwner): void {
     super.attach(owner)
-    this._syncCommandSubscription()
+    this._lastVersion = -1
+    this._binding.attach()
   }
 
   override detach(): void {
-    this._commandSubscription?.()
-    this._commandSubscription = undefined
-    this._subscribedManager = undefined
+    this.resetPointerInteraction()
+    this._binding.detach()
+    this._lastVersion = -1
     super.detach()
   }
 
   override performLayout(constraints: BoxConstraints, context: LayoutContext): void {
-    this._syncCommandSubscription()
+    if (this.owner && this._binding.sync()) this._lastVersion = -1
     this._syncToolbarGroups()
     super.performLayout(constraints, context)
   }
 
   override dispose(): void {
-    this._commandSubscription?.()
-    this._commandSubscription = undefined
-    this._subscribedManager = undefined
+    this._binding.detach()
     super.dispose()
   }
 
-  private _syncCommandSubscription(): void {
-    const manager = this._resolveCommandManager()
-    if (manager === this._subscribedManager) return
-    this._commandSubscription?.()
-    this._commandSubscription = undefined
-    this._subscribedManager = manager
-    if (!manager) return
-    this._commandSubscription = manager.subscribe(() => {
-      this._lastVersion = -1
-      this._syncToolbarGroups()
-    })
-  }
-
   private _syncToolbarGroups(): void {
-    const manager = this._resolveCommandManager()
+    const manager = this._binding.resolve()
     if (!manager) {
       super.setGroups([])
       return
     }
-    if (this._lastVersion === manager.version) return
+    if (this.owner && this._lastVersion === manager.version) return
     this._lastVersion = manager.version
     const next = this._resolveToolbarGroups(manager)
     const sameGeometry = this.groups.length === next.length && next.every((group, index) => {
@@ -146,7 +130,8 @@ export class RenderCommandToolbar extends RenderToolbar {
           tooltip: this._resolveTooltip(item, state),
           showLabel: item.showLabel,
           onClick: () => {
-            void manager.execute(item.commandId, { source: this, trigger: 'click' })
+            if (this._binding.resolve() !== manager) return
+            manager.executeFromUI(item.commandId, { source: this, trigger: 'click' })
           },
         }]
       }),
@@ -155,9 +140,5 @@ export class RenderCommandToolbar extends RenderToolbar {
 
   private _resolveTooltip(item: CommandToolbarCommandItem, state: CommandState): string | undefined {
     return item.tooltip ?? state.reason ?? state.description
-  }
-
-  private _resolveCommandManager(): CommandManager | undefined {
-    return this._commandManager ?? this.getAppContext(commandManagerContextKey)
   }
 }

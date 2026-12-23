@@ -17,33 +17,14 @@ export class RenderPasswordField extends RenderTextBox {
     readonly?: boolean
     disabled?: boolean
     status?: FormFieldStatus
-    helperText?: string
     prefixText?: string
     suffixText?: string
     clearable?: boolean
     maxLength?: number
     revealed?: boolean
     onRevealChange?: (revealed: boolean) => void
-    fieldHeight?: number
   }) {
-    super({
-      ...options,
-      value: options.value,
-      placeholder: options.placeholder,
-      onChange: options.onChange,
-      onSubmit: options.onSubmit,
-      onBlur: options.onBlur,
-      password: !(options.revealed ?? false),
-      readonly: options.readonly,
-      disabled: options.disabled,
-      status: options.status,
-      helperText: options.helperText,
-      prefixText: options.prefixText,
-      suffixText: options.suffixText,
-      clearable: options.clearable,
-      maxLength: options.maxLength,
-      fieldHeight: options.fieldHeight,
-    })
+    super({ ...options, password: !(options.revealed ?? false) })
     this._revealed = options.revealed ?? false
     this.onRevealChange = options.onRevealChange
     this.onTrailingIconClick = () => this.toggleReveal()

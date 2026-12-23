@@ -1,5 +1,7 @@
+import { pointInHalfOpenRect } from '../core/geometry'
 import type { Offset } from '../core/render_object'
 import { DrawList } from '../rendering/draw_list'
+import type { Color } from '../theme/theme'
 import {
   resolveBgColor,
   resolveTextColor,
@@ -51,25 +53,37 @@ export function paintNumberStepper(
   const upperState = resolveState('up', opts)
   const lowerState = resolveState('down', opts)
 
+  const dividerColor: Color = { ...tokens.border, a: Math.min(tokens.border.a, 0.55) }
   dl.fillRect(rect.x, rect.y + 1, rect.w - 1, Math.max(0, halfHeight - 1), resolveBgColor(tokens.background, upperState), 0)
   dl.fillRect(rect.x, rect.y + halfHeight, rect.w - 1, Math.max(0, halfHeight - 1), resolveBgColor(tokens.background, lowerState), 0)
-  dl.line(rect.x, rect.y + 1, rect.x, rect.y + rect.h - 1, tokens.border, 1)
-  dl.line(rect.x, rect.y + halfHeight, rect.x + rect.w - 1, rect.y + halfHeight, tokens.border, 1)
+  dl.line(rect.x, rect.y + 1, rect.x, rect.y + rect.h - 1, dividerColor, 1)
+  dl.line(rect.x, rect.y + halfHeight, rect.x + rect.w - 1, rect.y + halfHeight, dividerColor, 1)
 
-  const arrowSize = Math.max(0, Math.min(4, rect.w * 0.22, rect.h * 0.14))
+  const maxArrowW = Math.max(0, (rect.w - 3) / 2)
+  const maxArrowH = Math.max(0, (halfHeight - 3) / 2)
+  if (maxArrowW < 1.2 || maxArrowH < 1) return
+
+  const arrowW = Math.min(3.4, Math.max(1.2, rect.w * 0.2), maxArrowW)
+  const arrowH = Math.min(2.2, Math.max(1, rect.h * 0.09), maxArrowH)
   const centerX = rect.x + rect.w / 2
   const upperY = rect.y + halfHeight / 2
   const lowerY = rect.y + halfHeight + halfHeight / 2
-  dl.fillPolygon([
-    { x: centerX - arrowSize, y: upperY + arrowSize / 2 },
-    { x: centerX + arrowSize, y: upperY + arrowSize / 2 },
-    { x: centerX, y: upperY - arrowSize / 2 },
-  ], resolveTextColor(tokens.arrowText, upperState))
-  dl.fillPolygon([
-    { x: centerX - arrowSize, y: lowerY - arrowSize / 2 },
-    { x: centerX + arrowSize, y: lowerY - arrowSize / 2 },
-    { x: centerX, y: lowerY + arrowSize / 2 },
-  ], resolveTextColor(tokens.arrowText, lowerState))
+  if (typeof dl.chevron === 'function') {
+    const lineWidth = Math.min(1.35, Math.max(0.8, arrowW * 0.6))
+    dl.chevron(centerX, upperY, 'up', resolveTextColor(tokens.arrowText, upperState), arrowW, arrowH * 0.65, arrowH * 0.5, lineWidth)
+    dl.chevron(centerX, lowerY, 'down', resolveTextColor(tokens.arrowText, lowerState), arrowW, arrowH * 0.65, arrowH * 0.5, lineWidth)
+  } else {
+    dl.fillPolygon([
+      { x: centerX - arrowW, y: upperY + arrowH },
+      { x: centerX + arrowW, y: upperY + arrowH },
+      { x: centerX, y: upperY - arrowH },
+    ], resolveTextColor(tokens.arrowText, upperState))
+    dl.fillPolygon([
+      { x: centerX - arrowW, y: lowerY - arrowH },
+      { x: centerX + arrowW, y: lowerY - arrowH },
+      { x: centerX, y: lowerY + arrowH },
+    ], resolveTextColor(tokens.arrowText, lowerState))
+  }
 }
 
 function resolveState(
@@ -84,13 +98,4 @@ function resolveState(
   if (opts.pressed === direction) return 'pressed'
   if (opts.hovered === direction) return 'hovered'
   return 'normal'
-}
-
-function pointInHalfOpenRect(position: Offset, rect: NumberStepperRect): boolean {
-  return rect.w > 0 &&
-    rect.h > 0 &&
-    position.x >= rect.x &&
-    position.x < rect.x + rect.w &&
-    position.y >= rect.y &&
-    position.y < rect.y + rect.h
 }

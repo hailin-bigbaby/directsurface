@@ -1,6 +1,6 @@
-import { BoundedCache } from './bounded_cache'
+import { BoundedCache } from '../core/bounded_cache'
 import { ellipsizeText } from '../core/text_overflow'
-import { TextMeasurer } from '../core/text_measurer'
+import { textCacheKey, TextMeasurer } from '../core/text_measurer'
 import type { Color } from '../theme/theme'
 import type { DrawList } from './draw_list'
 
@@ -43,7 +43,7 @@ export function fitSingleLineText(
     measureFunction = TextMeasurer.measureWidth
   }
   const key = text.length <= 4096
-    ? JSON.stringify([text, String(maxWidth), String(fontSize), fontFamily, fontWeight, fontStyle]) : undefined
+    ? textCacheKey(fontSize, fontFamily, fontWeight, fontStyle, text, maxWidth) : undefined
   const cached = key === undefined ? undefined : fittedTextCache.get(key)
   if (cached) return { ...cached }
   const fitted = Number.isFinite(maxWidth)

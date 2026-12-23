@@ -613,11 +613,10 @@ describe('RenderColorPicker contexts', () => {
     picker.dispose()
   })
 
-  it('uses helper text and status in the trigger shell contract', () => {
+  it('paints the trigger at its natural height with status and decorations', () => {
     const picker = new RenderColorPicker({
       label: 'Accent',
       status: 'error',
-      helperText: 'Required',
       prefixText: '#',
       suffixText: 'RGBA',
     })
@@ -625,12 +624,13 @@ describe('RenderColorPicker contexts', () => {
 
     picker.layout(constraints, false, { theme: ImGuiDarkTheme })
 
-    expect(picker.size.height).toBe(inputStyle.height + inputStyle.helperGap + inputStyle.helperLineHeight)
+    expect(picker.size.height).toBe(inputStyle.height)
 
     const painted = createRecordingPaintContext(ImGuiDarkTheme)
     picker.performPaint(painted.context, { x: 0, y: 0 })
 
-    expect((painted.context.ctx as any).fillText).toHaveBeenCalledWith('Required', expect.any(Number), expect.any(Number))
+    expect(picker.status).toBe('error')
+    expect(picker).not.toHaveProperty('helperText')
     picker.dispose()
   })
 

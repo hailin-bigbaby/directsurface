@@ -1,3 +1,4 @@
+import { normalizeGridRange } from './grid_range'
 import { SelectionController } from '../../core/selection_controller'
 import { ClipboardController } from '../../core/clipboard'
 import type {
@@ -367,7 +368,7 @@ export class GridInteractionController<T extends Record<string, any> = any> {
       selectedSourceRows: [...this._selectedSourceRows].sort((a, b) => a - b),
       selectedRowIds: this.sortedRowIds(),
       currentCell: this.currentCell,
-      selectedRanges: this._selectedRanges.map(range => this.normalizeRange(range)),
+      selectedRanges: this._selectedRanges.map(range => normalizeGridRange(range)),
       focusedRow: this.focusedRow,
       focusedCol: this.focusedColIndex,
     }
@@ -1011,7 +1012,7 @@ export class GridInteractionController<T extends Record<string, any> = any> {
   normalizedActiveRange(): GridCellRange | null {
     const active = this._selectedRanges[0]
     if (!active) return null
-    return this.normalizeRange(active)
+    return normalizeGridRange(active)
   }
 
   private focusedItem(): GridGroupItem<T> | GridDataItem<T> | null {
@@ -1110,7 +1111,7 @@ export class GridInteractionController<T extends Record<string, any> = any> {
 
   private expandMergeRange(range: GridCellRange): GridCellRange {
     if (!this.rowMerges) return range
-    const expanded = this.normalizeRange(range)
+    const expanded = normalizeGridRange(range)
     let changed = true
     while (changed) {
       changed = false
@@ -1169,15 +1170,6 @@ export class GridInteractionController<T extends Record<string, any> = any> {
       endCol: Math.max(0, Math.min(colCount - 1, range.endCol)),
     }))
     this.normalizeMergeSelection()
-  }
-
-  private normalizeRange(range: GridCellRange): GridCellRange {
-    return {
-      startRow: Math.min(range.startRow, range.endRow),
-      startCol: Math.min(range.startCol, range.endCol),
-      endRow: Math.max(range.startRow, range.endRow),
-      endCol: Math.max(range.startCol, range.endCol),
-    }
   }
 
   private _normalizeFocusedColumn(preferredColIndex?: number): number {

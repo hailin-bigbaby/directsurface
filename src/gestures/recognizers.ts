@@ -7,7 +7,7 @@ import { PopupManager } from '../core/popup_manager'
 import { RenderObject, type Offset } from '../core/render_object'
 import { DisposableBag } from '../core/disposable'
 import { FocusManager } from '../core/focus_manager'
-import { TooltipService } from '../widgets/tooltip'
+import { TooltipManager, TooltipService, type TooltipContent } from '../widgets/tooltip'
 import {
   PointerDispatchSessions,
   type PointerDispatchDebugSnapshot,
@@ -317,8 +317,15 @@ export class EventDispatcher {
 
   constructor(canvas: HTMLCanvasElement, private readonly options: EventDispatcherOptions = {}) {
     this.canvas = canvas
-    FocusManager.instance.setRootResolver(() => this.roots)
-    this._bindEvents()
+    const cancel = () => this._cancelPointerSequencesFromWindow()
+    this.disposables.add(FocusManager.instance.input.onBlock(() => {
+      if (this.disposed) return
+      cancel()
+    }))
+    if (canvas) {
+      FocusManager.instance.setRootResolver(() => this.roots)
+      this._bindEvents()
+    }
   }
 
   dispose(): void {
@@ -378,8 +385,24 @@ export class EventDispatcher {
     if (this.popupAnchorRoot === root) this.popupAnchorRoot = null
     if (FocusManager.instance.activeRoot === root) FocusManager.instance.setActiveRoot(null)
     this.debugIgnoredRoots.delete(root)
+    this.cancelPointersForRoot(root)
+  }
+
+  /** @internal Losing modal eligibility ends the gesture even if no platform up follows. */
+  cancelPointersForRoot(root: RenderObject): void {
     this.activationSequencer.invalidateScope({ kind: 'main', target: root })
     this._cancelPointerSessionsForRoot(root)
+  }
+
+  /** @internal Popup and interceptor presses have no main-tree hit path.
+   * Terminate them when changing modal layers, including during pointerdown. */
+  cancelOverlayPointers(): void {
+    this._cancelPointerSequencesFromWindow(true)
+  }
+
+  /** @internal Cancel active gestures and clear hover on blur. */
+  cancelWindowPointers(): void {
+    this._cancelPointerSequencesFromWindow()
   }
 
   private _interceptors: PointerRouteInterceptor[] = []
@@ -630,6 +653,9 @@ export class EventDispatcher {
         this._targetBelongsToRoot(entry.target, root)
       ) || session.hoverOwner === root
       try {
+        // A modal opened from pointerup must also suppress the activation
+        // that would otherwise follow the already running release.
+        if (ownsActiveSequence) this.sessions.preventActivation(identity)
         if (ownsActiveSequence && !this.sessions.isTerminating(identity)) {
           this._handlePointerCancel({
             pointerId: identity.pointerId,
@@ -707,22 +733,19 @@ export class EventDispatcher {
   }
 
   private _updateTooltip(result: HitTestResult, pos: Offset): void {
-    let tooltipEntry: import('./hit_test').HitTestEntry | undefined
+    let target: (HitTestTarget & { tooltip?: TooltipContent; tooltipDelay?: number }) | undefined
     for (let i = result.path.length - 1; i >= 0; i--) {
-      const entry = result.path[i]!
-      if ((entry.target as any).tooltip) {
-        tooltipEntry = entry
-        break
-      }
+      target = result.path[i]!.target
+      if (target.tooltip) break
     }
     const tooltipService = TooltipService.currentOrNull
     if (!tooltipService) return
-    if (tooltipEntry) {
-      tooltipService.show(
-        (tooltipEntry.target as any).tooltip,
-        pos,
-        (tooltipEntry.target as any).tooltipDelay as number | undefined,
-      )
+    if (target?.tooltip) {
+      if (tooltipService instanceof TooltipManager) {
+        tooltipService.showForTarget(target, target.tooltip, pos, target.tooltipDelay)
+      } else {
+        tooltipService.show(target.tooltip, pos, target.tooltipDelay)
+      }
       tooltipService.updatePos(pos)
       return
     }
@@ -881,9 +904,18 @@ export class EventDispatcher {
     }
   }
 
+  // A global blocker can appear between press and release. Captured targets
+  // bypass popup hit testing, so terminate the old gesture before dispatch.
+  private _cancelBlockedSequence(event: PointerEvent): boolean {
+    if (!PopupManager.instance.blocksWindowInput || !this.sessions.hasActiveSequence(event)) return false
+    this._handlePointerCancel({ ...event, type: 'cancel', buttons: 0 })
+    return true
+  }
+
   private _handlePointerMove(pe: import('./hit_test').PointerEvent): void {
     if (this.disposed) return
     if (this.sessions.isTerminating(pe)) return
+    if (this._cancelBlockedSequence(pe)) return
     const moveSession = this.sessions.rememberPointerEvent(pe)
     const sequenceToken = this.sessions.sequenceToken(pe)
     const frameToken = this.sessions.beginDispatchFrame(pe)
@@ -979,6 +1011,7 @@ export class EventDispatcher {
   private _handlePointerUp(pe: import('./hit_test').PointerEvent): void {
     if (this.disposed) return
     if (this.sessions.isTerminating(pe)) return
+    if (this._cancelBlockedSequence(pe)) return
     this.sessions.rememberPointerEvent(pe)
     const termination = this.sessions.beginTermination(pe, 'up')
     const frameToken = this.sessions.beginDispatchFrame(pe)
@@ -1209,12 +1242,13 @@ export class EventDispatcher {
     if (failed) throw failure
   }
 
-  private _cancelPointerSequencesFromWindow(): void {
+  private _cancelPointerSequencesFromWindow(overlaysOnly = false): void {
     let firstError: unknown
     let failed = false
     for (const identity of this.sessions.pointerIdentities()) {
       const session = this.sessions.get(identity)
       if (!session || this.sessions.isTerminating(identity)) continue
+      if (overlaysOnly && (session.routeScope === 'main' || !this.sessions.hasActiveSequence(identity))) continue
       try {
         PopupManager.instance.observePointer({ ...identity, type: 'cancel', position: session.lastPosition ?? { x: 0, y: 0 } })
         if (this.sessions.hasActiveSequence(identity)) {
@@ -1239,6 +1273,28 @@ export class EventDispatcher {
       }
     }
     if (failed) throw firstError
+  }
+
+  private _handleMouseLeave(
+    pos: Offset = { x: -1, y: -1 },
+    e: Pick<MouseEvent, 'button' | 'buttons'> = { button: 0, buttons: 0 },
+  ): void {
+    if (this.disposed) return
+    try {
+      if (this.sessions.isTerminating(0)) return
+      if (this.sessions.hasActiveSequence(0)) {
+        this.sessions.rememberPosition(0, pos)
+        this._clearHoveredTargets(0, pos)
+        return
+      }
+      this.routeArbiter.routePointerMove({
+        pointerId: 0, position: pos, type: 'move',
+        button: e.button, buttons: e.buttons, pointerType: 'mouse',
+      }, this.sessions.get(0))
+      this._clearHoveredTargets(0, pos)
+    } finally {
+      PopupManager.instance.observePointer({ pointerId: 0, pointerType: 'mouse', position: pos, type: 'cancel' })
+    }
   }
 
   private _dispatchChangedTouches(
@@ -1493,24 +1549,7 @@ export class EventDispatcher {
       this._handlePointerUp(pe)
     })
 
-    this._listen('mouseleave', (e) => {
-      const pos = this._getCanvasPos(e)
-      try {
-        if (this.sessions.isTerminating(0)) return
-        if (this.sessions.hasActiveSequence(0)) {
-          this.sessions.rememberPosition(0, pos)
-          this._clearHoveredTargets(0, pos)
-          return
-        }
-        this.routeArbiter.routePointerMove({
-          pointerId: 0, position: pos, type: 'move',
-          button: e.button, buttons: e.buttons, pointerType: 'mouse',
-        }, this.sessions.get(0))
-        this._clearHoveredTargets(0, pos)
-      } finally {
-        PopupManager.instance.observePointer({ pointerId: 0, pointerType: 'mouse', position: pos, type: 'cancel' })
-      }
-    })
+    this._listen('mouseleave', e => this._handleMouseLeave(this._getCanvasPos(e), e))
 
     this._listenWindow('blur', () => {
       this._cancelPointerSequencesFromWindow()

@@ -1,5 +1,7 @@
 # DropTreeEdit 树形下拉
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderDropTreeEdit` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；下拉树的 popup 尺寸和内部 padding 不属于普通盒模型。详见[组件通用布局属性](../common-layout-properties.md)。
 
 DirectSurface UI 的树形单选下拉公共类名是 `RenderDropTreeEdit`。它用于从树形数据中选择一个节点，常见于Team目录、模板分类、组织结构、项目分类、权限菜单等层级字典。
@@ -161,7 +163,6 @@ const templateRoots: TreeNode<{ categoryCode: string }>[] = [
 | `readonly` | `boolean` | `false` | 只读。不可聚焦、不可打开、不可清除，显示锁图标。 |
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可打开、不可清除。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单状态。可选 `'default'`、`'success'`、`'warning'`、`'error'`。 |
-| `helperText` | `string` | `''` | 字段下方帮助或错误文案。会增加组件Priority度。 |
 | `prefixText` | `string` | `''` | 输入区域左侧固定文本。 |
 | `suffixText` | `string` | `''` | 输入区域右侧固定文本。 |
 | `clearable` | `boolean` | `false` | 有值、非禁用、非只读时显示清除按钮；可搜索模式的删除键只编辑查询词，纯选择模式仍支持键盘清除。 |
@@ -208,7 +209,6 @@ const categoryTree = new RenderDropTreeEdit({
 | `readonly` | `boolean` | 是 | 只读状态。设为 `true` 会关闭 popup、清理 query、失焦并注销焦点。 |
 | `disabled` | `boolean` | 是 | 禁用状态。设为 `true` 会关闭 popup、清理 query、失焦并注销焦点。 |
 | `status` | `FormFieldStatus` | 是 | 状态色。赋值会重绘。 |
-| `helperText` | `string` | 是 | 帮助文案。赋值会重新 layout。 |
 | `prefixText` | `string` | 是 | 前缀文本。赋值会重绘。 |
 | `suffixText` | `string` | 是 | 后缀文本。赋值会重绘。 |
 | `clearable` | `boolean` | 是 | 是否显示清除按钮。赋值会重绘。 |
@@ -528,7 +528,6 @@ const requiredDepartmentTree = new RenderDropTreeEdit({
   prefixText: 'Team',
   clearable: true,
   status: state.departmentId ? 'default' : 'error',
-  helperText: state.departmentId ? '' : '请选择Team',
   expandedKeysOnOpen: ['dept-internal'],
   queryTextBuilder: node => [node.key, node.label, node.data?.py ?? ''],
   onChange: value => {
@@ -540,7 +539,6 @@ const requiredDepartmentTree = new RenderDropTreeEdit({
 布局注意：
 
 - 组件宽度由父布局约束决定；无限宽度下默认使用 220。
-- `helperText` 会增加组件总Priority度。
 - 已选 label 只在单行内裁剪，不会自动换行。
 - 分类父节点建议设置 `selectable: false`，避免用户误选分类容器。
 

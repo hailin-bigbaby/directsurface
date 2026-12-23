@@ -1,4 +1,6 @@
-import { FocusManager, type Focusable } from '../core/focus_manager'
+import { isImeCompositionKey } from '../core/keyboard_event'
+import { unionRect } from '../core/geometry'
+import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import type { CopyableSelection } from '../core/clipboard'
 import { TextEditSession, type TextEditSessionApi } from '../core/text_edit_session'
 import { TextInputController } from '../core/text_input_controller'
@@ -16,7 +18,8 @@ import {
   resolveScrollbarViewport,
   type ScrollbarGeometry,
 } from '../rendering/scrollbar'
-import { deriveScrollbarStyle } from '../theme/component_styles'
+import { compositeColor, deriveScrollbarStyle, resolveContrastText } from '../theme/component_styles'
+import { nextGraphemeBoundary, previousGraphemeBoundary } from '../core/grapheme'
 import {
   resolveThemeEditor,
   resolveThemeSyntax,
@@ -117,6 +120,13 @@ interface FoldMarkerRect {
   size: number
 }
 
+interface SearchHighlight {
+  start: number
+  end: number
+  background: Color
+  active: boolean
+}
+
 interface ColumnRange {
   start: number
   end: number
@@ -129,7 +139,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   readonly ownsController: boolean
   readonly lineWidthCache = new Map<number, LineWidthCacheEntry>()
 
-  readonly textInput = new TextInputController({ onInvalidate: () => this._invalidateCaret() })
+  readonly textInput = new TextInputController({ source: this, onInvalidate: () => this._invalidateCaret() })
 
   readonly editSession = new TextEditSession({
     controller: this.textInput,
@@ -153,7 +163,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
 
   private _focused = false
   private _hovered = false
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => this.visible)
   private _readonly: boolean
   private _appearance: SurfaceAppearance
   private _scrollX = 0
@@ -220,7 +230,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     this._unsubscribeControllerChange = this.controller.subscribeChange(change => {
       this._handleControllerChange(change.result)
     })
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get value(): string {
@@ -307,7 +317,7 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   }
 
   focusIn(): void {
-    if (typeof window !== 'undefined' && this._focusRegistered && FocusManager.instance.current !== this) {
+    if (FocusManager.available && this._focusRegistration.registered && FocusManager.instance.current !== this) {
       FocusManager.instance.setFocus(this)
       return
     }
@@ -794,17 +804,14 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     this._unsubscribeControllerChange()
     this._unsubscribeControllerChange = () => {}
     this.textInput.dispose()
-    if (this._focusRegistered && typeof window !== 'undefined') {
-      FocusManager.instance.unregister(this)
-      this._focusRegistered = false
-    }
+    this._focusRegistration.release()
     this.lineWidthCache.clear()
     super.dispose()
   }
 
   protected override onVisibilityChanged(_visible: boolean): void {
     if (!this.visible) this._clearInteractionState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   private _paintGutterLine(options: {
@@ -844,16 +851,18 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     const centerY = y + lineHeight / 2
     const textX = x + gutterWidth + this._foldLaneWidth() - this._scrollX
     const selectionRange = this._selectionColumnRangeForLine(logicalLine, lineText)
-    if (logicalLine === this.controller.cursor.line && this._focused) {
+    const currentLine = logicalLine === this.controller.cursor.line && this._focused
+    const matches = this._searchHighlights(logicalLine, lineText, context)
+    if (currentLine) {
       dl.fillRect(x + gutterWidth, y, this._viewW - gutterWidth, lineHeight, theme.stateHoverOverlay, 0)
     }
     if (this.showIndentGuides) this._paintIndentGuides(dl, context, logicalLine, textX, y, lineHeight)
     if (this.folding) this._paintFoldMarker(dl, context, logicalLine, textX, y, lineHeight)
     const paintText = (originX: number) => {
       this._paintDecorationsForLine(dl, context, logicalLine, lineText, originX, y, lineHeight, true)
-      this._paintSelectionForLine(dl, context, logicalLine, originX, y, lineHeight, lineText)
-      this._paintSearchMatchesForLine(dl, context, logicalLine, originX, y, lineHeight)
-      this._paintTokens(dl, context, logicalLine, lineText, originX, centerY, fontSize, fontFamily, syntax, selectionRange)
+      this._paintSelectionForLine(dl, context, selectionRange, originX, y, lineHeight, lineText)
+      this._paintSearchMatchesForLine(dl, context, matches, lineText, originX, y, lineHeight)
+      this._paintTokens(dl, context, logicalLine, lineText, originX, centerY, fontSize, fontFamily, syntax, selectionRange, matches, currentLine)
       this._paintDecorationsForLine(dl, context, logicalLine, lineText, originX, y, lineHeight)
     }
     const insertions = this._inlinePreviewGeometry(logicalLine, context)
@@ -909,15 +918,48 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     fontSize: number,
     fontFamily: string,
     syntax: ThemeSyntaxTokens,
-    selectionRange: ColumnRange | null,
+    selection: ColumnRange | null,
+    matches: readonly SearchHighlight[],
+    currentLine: boolean,
   ): void {
+    const theme = context.theme
+    const editor = resolveThemeEditor(theme)
+    const lineBg = currentLine ? compositeColor(theme.stateHoverOverlay, theme.surfacePanel) : theme.surfacePanel
+    const selectedBg = selection ? compositeColor(editor.selectionBg, lineBg) : lineBg
+
+    // Tokens and matches are in document order. Split only at actual boundaries
+    // and composite in the same order as the background paint passes.
+    let matchIndex = 0
+    const paintRange = (start: number, end: number, color = theme.textPrimary) => {
+      while (start < end) {
+        while (matchIndex < matches.length && matches[matchIndex]!.end <= start) matchIndex++
+        const match = matches[matchIndex]
+        const selected = selection && selection.start <= start && start < selection.end
+        let stop = end
+        if (selection && start < selection.end) stop = Math.min(stop, selected ? selection.end : selection.start)
+        let bg = selected ? selectedBg : lineBg
+        const foreground = selected ? editor.selectionText : color
+        if (match) {
+          if (start < match.start) stop = Math.min(stop, match.start)
+          else {
+            stop = Math.min(stop, match.end)
+            bg = compositeColor(match.background, bg)
+          }
+        }
+        const ink = selected || (match && match.start <= start)
+          ? resolveContrastText(theme, bg, foreground)
+          : foreground
+        this._paintTextSegment(dl, context, text, start, stop, textX, textY, ink, fontSize, fontFamily)
+        start = stop
+      }
+    }
     if (text.length > LONG_LINE_TOKEN_LIMIT) {
       const window = this._visibleColumnWindow(text, context)
-      this._paintTextRange(dl, context, text, window.startColumn, window.startColumn + window.text.length, textX, textY, context.theme.textPrimary, fontSize, fontFamily, selectionRange)
+      paintRange(window.startColumn, window.startColumn + window.text.length)
       return
     }
     if (text !== this.controller.document.getLine(line)) {
-      this._paintTextRange(dl, context, text, 0, text.length, textX, textY, context.theme.textPrimary, fontSize, fontFamily, selectionRange)
+      paintRange(0, text.length)
       return
     }
     const tokens = this._lineTokenProvider?.({
@@ -926,21 +968,13 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
       document: this.controller.document,
       documentVersion: this.controller.document.version,
     }) ?? this.controller.getLineTokens(line)
-    if (tokens.length === 0) {
-      this._paintTextRange(dl, context, text, 0, text.length, textX, textY, context.theme.textPrimary, fontSize, fontFamily, selectionRange)
-      return
-    }
     let cursor = 0
     for (const token of tokens) {
-      if (token.startColumn > cursor) {
-        this._paintTextRange(dl, context, text, cursor, token.startColumn, textX, textY, context.theme.textPrimary, fontSize, fontFamily, selectionRange)
-      }
-      this._paintTextRange(dl, context, text, token.startColumn, token.endColumn, textX, textY, this._tokenColor(token.type, context, syntax), fontSize, fontFamily, selectionRange)
+      paintRange(cursor, token.startColumn)
+      paintRange(token.startColumn, token.endColumn, this._tokenColor(token.type, context, syntax))
       cursor = token.endColumn
     }
-    if (cursor < text.length) {
-      this._paintTextRange(dl, context, text, cursor, text.length, textX, textY, context.theme.textPrimary, fontSize, fontFamily, selectionRange)
-    }
+    paintRange(cursor, text.length)
   }
 
   private _paintDecorationsForLine(
@@ -991,32 +1025,6 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     return context.theme.accentDanger
   }
 
-  private _paintTextRange(
-    dl: DrawList,
-    context: PaintContext,
-    text: string,
-    rangeStart: number,
-    rangeEnd: number,
-    textX: number,
-    textY: number,
-    color: Color,
-    fontSize: number,
-    fontFamily: string,
-    selectionRange: ColumnRange | null,
-  ): void {
-    if (rangeEnd <= rangeStart) return
-    const selectedStart = selectionRange ? Math.max(rangeStart, selectionRange.start) : rangeEnd
-    const selectedEnd = selectionRange ? Math.min(rangeEnd, selectionRange.end) : rangeStart
-    if (!selectionRange || selectedEnd <= selectedStart) {
-      this._paintTextSegment(dl, context, text, rangeStart, rangeEnd, textX, textY, color, fontSize, fontFamily)
-      return
-    }
-    this._paintTextSegment(dl, context, text, rangeStart, selectedStart, textX, textY, color, fontSize, fontFamily)
-    const editorTheme = resolveThemeEditor(context.theme)
-    this._paintTextSegment(dl, context, text, selectedStart, selectedEnd, textX, textY, editorTheme.selectionText, fontSize, fontFamily)
-    this._paintTextSegment(dl, context, text, selectedEnd, rangeEnd, textX, textY, color, fontSize, fontFamily)
-  }
-
   private _paintTextSegment(
     dl: DrawList,
     context: PaintContext,
@@ -1047,13 +1055,12 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
   private _paintSelectionForLine(
     dl: DrawList,
     context: PaintContext,
-    line: number,
+    selectionRange: ColumnRange | null,
     textX: number,
     y: number,
     lineHeight: number,
     lineText: string,
   ): void {
-    const selectionRange = this._selectionColumnRangeForLine(line, lineText)
     if (!selectionRange) return
     const x0 = textX + this._measureTextPrefix(lineText, selectionRange.start, context)
     const x1 = textX + this._measureTextPrefix(lineText, selectionRange.end, context)
@@ -1076,37 +1083,53 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     }
   }
 
+  private _searchHighlights(line: number, text: string, context: PaintContext): readonly SearchHighlight[] {
+    if (!this._searchQuery) return []
+    const editor = resolveThemeEditor(context.theme)
+    const visible = this._visibleColumnBounds(context)
+    const matches = this.controller.findMatchesInLine(line, this._searchQuery, {
+      caseSensitive: this._searchCaseSensitive,
+      startColumn: visible.start,
+      endColumn: visible.end,
+    })
+    if (!matches.length) return []
+    const ranges: SearchHighlight[] = []
+    const composing = this.textInput.composing && this.controller.cursor.line === line
+    const cursor = this.controller.cursor.column
+    for (const match of matches) {
+      // The painted line includes uncommitted IME text. Never highlight it.
+      if (composing && match.start.column < cursor && cursor < match.end.column) continue
+      const shift = composing && cursor <= match.start.column ? this.textInput.compositionText.length : 0
+      const start = match.start.column + shift
+      const end = match.end.column + shift
+      const active = !!this._activeSearchMatch && sameRange(match, this._activeSearchMatch)
+      ranges.push({
+        start: previousGraphemeBoundary(text, start + 1),
+        end: nextGraphemeBoundary(text, end - 1),
+        active,
+        background: active ? editor.searchActiveMatchBg : editor.searchMatchBg,
+      })
+    }
+    return ranges
+  }
+
   private _paintSearchMatchesForLine(
     dl: DrawList,
     context: PaintContext,
-    line: number,
+    matches: readonly SearchHighlight[],
+    lineText: string,
     textX: number,
     y: number,
     lineHeight: number,
   ): void {
-    if (this._searchQuery.length === 0) return
-    const editorTheme = resolveThemeEditor(context.theme)
-    const lineText = this.controller.document.getLine(line)
-    const visibleColumns = this._visibleColumnBounds(context)
-    const matches = this.controller.findMatchesInLine(line, this._searchQuery, {
-      caseSensitive: this._searchCaseSensitive,
-      startColumn: visibleColumns.start,
-      endColumn: visibleColumns.end,
-    })
+    const editor = resolveThemeEditor(context.theme)
     for (const match of matches) {
-      const x0 = textX + this._measureTextPrefix(lineText, match.start.column, context)
-      const x1 = textX + this._measureTextPrefix(lineText, match.end.column, context)
-      const active = this._activeSearchMatch ? sameRange(match, this._activeSearchMatch) : false
-      dl.fillRect(
-        x0,
-        y + 2,
-        Math.max(4, x1 - x0),
-        lineHeight - 4,
-        active ? editorTheme.searchActiveMatchBg : editorTheme.searchMatchBg,
-        2,
-      )
-      if (active) {
-        dl.strokeRect(x0, y + 2, Math.max(4, x1 - x0), lineHeight - 4, editorTheme.searchActiveMatchBorder, 1, 2)
+      const x0 = textX + this._measureTextPrefix(lineText, match.start, context)
+      const x1 = textX + this._measureTextPrefix(lineText, match.end, context)
+      const width = Math.max(4, x1 - x0)
+      dl.fillRect(x0, y + 2, width, lineHeight - 4, match.background, 2)
+      if (match.active) {
+        dl.strokeRect(x0, y + 2, width, lineHeight - 4, editor.searchActiveMatchBorder, 1, 2)
       }
     }
   }
@@ -1374,6 +1397,12 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
       session.refresh({ syncComposer: true, resetBlink: true })
     }
   }
+
+  private _isCompositionKey(event: KeyboardEvent): boolean {
+    return this.textInput.composing || isImeCompositionKey(event)
+  }
+
+  protected get tabNavigates(): boolean { return this.readonly }
 
   private _handleIndentKey(event: KeyboardEvent): boolean {
     if (event.key !== 'Tab') return false
@@ -2138,21 +2167,6 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     return Math.max(44, 22 + digits * this._fontSize(context) * 0.62)
   }
 
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (!this.visible) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
-  }
-
   private _clearInteractionState(): void {
     this._selectionAutoScroll.stop()
     if (typeof window !== 'undefined' && FocusManager.instance.current === this) {
@@ -2205,14 +2219,6 @@ function sameRange(a: TextRange, b: TextRange): boolean {
     a.start.column === b.start.column &&
     a.end.line === b.end.line &&
     a.end.column === b.end.column
-}
-
-function unionRect(a: Rect, b: Rect): Rect {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  const right = Math.max(a.x + a.width, b.x + b.width)
-  const bottom = Math.max(a.y + a.height, b.y + b.height)
-  return { x, y, width: right - x, height: bottom - y }
 }
 
 function isSelectableJsonToken(type: string): boolean {

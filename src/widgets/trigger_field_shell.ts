@@ -1,3 +1,5 @@
+import { DrawList } from '../rendering/draw_list'
+import { paintSingleLineText } from '../rendering/text_painter'
 import type { Offset } from '../core/render_object'
 import type { PaintContext } from '../rendering/paint_context'
 import { deriveTextInputStyle } from '../theme/component_styles'
@@ -5,6 +7,8 @@ import type { Color } from '../theme/theme'
 import type { IconName } from './icon'
 import {
   layoutFormFieldInlineContent,
+  resolveFormFieldTextColor,
+  resolveFormFieldPlaceholderColor,
   paintFormFieldInlineDecorations,
   paintFormFieldShell,
   type FormFieldInlineLayout,
@@ -13,7 +17,6 @@ import {
 
 export interface TriggerFieldShellLayout extends FormFieldInlineLayout {
   fieldHeight: number
-  totalHeight: number
 }
 
 export function paintTriggerFieldShell(
@@ -25,7 +28,6 @@ export function paintTriggerFieldShell(
     hovered?: boolean
     disabled?: boolean
     status?: FormFieldStatus
-    helperText?: string
     leadingText?: string
     leadingIcon?: IconName
     prefixText?: string
@@ -34,17 +36,16 @@ export function paintTriggerFieldShell(
     reserveTrailingWidth?: number
     trailingIcon?: IconName
     trailingIconColor?: Color
-    fieldHeight?: number
+    height: number
   },
 ): TriggerFieldShellLayout {
   const style = deriveTextInputStyle(context.theme)
-  const fieldHeight = opts.fieldHeight ?? style.height
+  const fieldHeight = opts.height
   const shell = paintFormFieldShell(context, offset, width, fieldHeight, {
     focused: opts.focused,
     hovered: opts.hovered,
     disabled: opts.disabled,
     status: opts.status,
-    helperText: opts.helperText,
   })
   const layout = layoutFormFieldInlineContent(style, offset, width, fieldHeight, {
     leadingText: opts.leadingText,
@@ -67,6 +68,54 @@ export function paintTriggerFieldShell(
   return {
     ...layout,
     fieldHeight: shell.fieldHeight,
-    totalHeight: shell.totalHeight,
+  }
+}
+
+export function paintTriggerValue(context: PaintContext, offset: Offset, options: {
+  width: number
+  height: number
+  icon: IconName
+  text: string
+  placeholder: string
+  isFocused: boolean
+  hovered: boolean
+  disabled: boolean
+  readonly: boolean
+  status: FormFieldStatus
+  prefixText?: string
+  suffixText?: string
+  showClearButton: boolean
+  expanded: boolean
+}): void {
+  const dl = new DrawList(context)
+  const style = deriveTextInputStyle(context.theme)
+  const readonlyVisual = options.readonly && !options.disabled
+  const shell = paintTriggerFieldShell(context, offset, options.width, {
+    height: options.height,
+    focused: readonlyVisual ? false : options.isFocused,
+    hovered: readonlyVisual ? false : options.hovered,
+    disabled: options.disabled,
+    status: options.status,
+    leadingIcon: options.icon,
+    prefixText: options.prefixText,
+    suffixText: options.suffixText,
+    showClearButton: options.showClearButton,
+    reserveTrailingWidth: style.fontSize,
+    trailingIcon: options.expanded ? 'chevron-up' : 'chevron-down',
+    trailingIconColor: options.disabled || readonlyVisual ? style.textDisabled : style.text,
+  })
+  const text = options.text
+  if (shell.valueRect.w > 0) {
+    paintSingleLineText(dl, {
+      text: text || options.placeholder,
+      x: shell.valueRect.x,
+      y: offset.y + shell.fieldHeight / 2,
+      maxWidth: shell.valueRect.w,
+      color: text
+        ? resolveFormFieldTextColor(style, options.disabled)
+        : resolveFormFieldPlaceholderColor(style, options.disabled),
+      fontSize: style.fontSize,
+      fontFamily: style.fontFamily,
+    })
   }
 }

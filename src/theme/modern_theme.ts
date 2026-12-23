@@ -1,7 +1,31 @@
 import { createTheme, rgba, type ResolvedTheme } from './theme'
-import { ImGuiLightTheme } from './default_theme'
+import { densityOverrides } from './theme_foundations'
+import { SlateLightTheme } from './default_theme'
+import { createSeedTheme } from './theme_seed'
 
-export const ModernCompactLightTheme: ResolvedTheme = createTheme(ImGuiLightTheme, {
+/**
+ * PorcelainLightTheme: Modern neutral-porcelain standard flagship theme.
+ * Pairs a crisp neutral-zinc canvas (#F5F6F8) with pure porcelain sheets (#FFFFFF),
+ * recessed field wells, and a composed cobalt-indigo accent.
+ */
+export const PorcelainLightTheme: ResolvedTheme = createSeedTheme({
+  mode: 'light',
+  neutralTone: 'porcelain',
+  accentHue: 256,
+  accentChroma: 0.148,
+  density: 'standard',
+  radiusScale: 'standard',
+  overrides: {
+    surfaceControlHover: rgba(244, 245, 248),
+    surfaceControlActive: rgba(235, 237, 242),
+  },
+})
+
+export const ModernCompactLightTheme: ResolvedTheme = createTheme(SlateLightTheme, {
+  ...densityOverrides('compact'),
+  scrollbarSize: 10,
+  statusBarHeight: 22,
+
   surfaceCanvas: rgba(243, 246, 250),
   surfaceContent: rgba(255, 255, 255),
   surfaceWindowTitle: rgba(241, 244, 248),
@@ -9,33 +33,30 @@ export const ModernCompactLightTheme: ResolvedTheme = createTheme(ImGuiLightThem
   surfacePanel: rgba(255, 255, 255),
   surfacePopup: rgba(255, 255, 255),
   surfaceControl: rgba(255, 255, 255),
-  surfaceControlHover: rgba(246, 248, 251),
-  surfaceControlActive: rgba(237, 242, 247),
-  surfaceNav: rgba(247, 249, 252),
-  surfaceDataHeader: rgba(243, 246, 249),
+  surfaceControlHover: rgba(244, 247, 251),
+  surfaceControlActive: rgba(236, 241, 247),
+  surfaceNav: rgba(246, 248, 252),
+  surfaceDataHeader: rgba(243, 246, 250),
   surfaceDataBody: rgba(255, 255, 255),
 
-  windowRounding: 5,
-  windowPadding: 8,
+  windowRounding: 8,
   windowBorderSize: 1,
-  framePadding: 5,
-  itemSpacing: 5,
-  frameRounding: 4,
+  frameRounding: 5,
   frameBorderSize: 1,
 
-  textPrimary: rgba(31, 41, 55),
-  textSecondary: rgba(81, 94, 112),
-  textPlaceholder: rgba(102, 112, 133),
-  textDisabled: rgba(128, 141, 158),
+  textPrimary: rgba(24, 32, 44),
+  textSecondary: rgba(78, 90, 108),
+  textPlaceholder: rgba(98, 110, 130),
+  textDisabled: rgba(120, 133, 150),
   textAccent: rgba(29, 95, 191),
   textOnAccent: rgba(255, 255, 255),
   textOnDanger: rgba(255, 255, 255),
-  textOnSelection: rgba(31, 41, 55),
+  textOnSelection: rgba(24, 32, 44),
 
   borderWindow: rgba(154, 166, 181),
   borderPanel: rgba(211, 219, 228),
   borderControl: rgba(134, 148, 166),
-  borderControlHover: rgba(91, 126, 165),
+  borderControlHover: rgba(84, 119, 162),
   borderSubtle: rgba(228, 234, 241),
   borderData: rgba(218, 226, 234),
   borderDataStrong: rgba(173, 187, 201),
@@ -65,45 +86,22 @@ export const ModernCompactLightTheme: ResolvedTheme = createTheme(ImGuiLightThem
   selectionBg: rgba(226, 237, 255),
   selectionStrong: rgba(200, 220, 255),
 
-  fieldBg: rgba(255, 255, 255),
+  fieldBg: rgba(247, 249, 252),
   fieldFocusBorder: rgba(29, 95, 191),
   fieldSelectionBg: rgba(29, 95, 191, 0.2),
 
   scrollbarBg: rgba(15, 23, 42, 0.025),
-  scrollbarGrab: rgba(203, 213, 225),
+  scrollbarGrab: rgba(196, 207, 220),
   scrollbarGrabHovered: rgba(148, 163, 184),
   scrollbarGrabActive: rgba(100, 116, 139),
-  scrollbarRounding: 5,
-  scrollbarSize: 10,
+  scrollbarRounding: 6,
 
   loadingMaskBg: rgba(243, 246, 250, 0.78),
   loadingSpinnerColor: rgba(29, 95, 191),
-  loadingSpinnerTrackColor: rgba(31, 41, 55, 0.14),
-  loadingTextColor: rgba(81, 94, 112),
-  loadingSpinnerSize: 24,
+  loadingSpinnerTrackColor: rgba(24, 32, 44, 0.14),
+  loadingTextColor: rgba(78, 90, 108),
   loadingSpinnerLineWidth: 3,
-  loadingTextGap: 8,
 
-  controlHeight: 28,
-  dataRowHeight: 29,
-  dataHeaderHeight: 30,
-  panelHeaderHeight: 30,
-  toolbarHeight: 34,
-  statusBarHeight: 22,
-  contentPadding: 8,
-
-  fontSize: 13,
-  typography: {
-    bodyFontSize: 13,
-    bodyLineHeight: 18,
-    bodyFontWeight: 400,
-    titleFontSize: 15,
-    titleLineHeight: 21,
-    titleFontWeight: 600,
-    secondaryFontSize: 12,
-    secondaryLineHeight: 17,
-    secondaryFontWeight: 400,
-  },
   motion: {
     fastDuration: 90,
     normalDuration: 150,
@@ -112,23 +110,23 @@ export const ModernCompactLightTheme: ResolvedTheme = createTheme(ImGuiLightThem
   elevation: {
     modalScrim: rgba(15, 23, 42, 0.36),
     drawerScrim: rgba(15, 23, 42, 0.24),
-    popupShadowColor: rgba(15, 23, 42, 0.18),
-    popupShadowBlur: 18,
+    popupShadowColor: rgba(15, 23, 42, 0.15),
+    popupShadowBlur: 20,
     popupShadowOffsetX: 0,
-    popupShadowOffsetY: 6,
+    popupShadowOffsetY: 8,
     windowShadowColor: rgba(15, 23, 42, 0.22),
-    windowShadowBlur: 24,
+    windowShadowBlur: 28,
     windowShadowOffsetX: 0,
-    windowShadowOffsetY: 10,
-    cardShadowColor: rgba(15, 23, 42, 0.1),
-    cardShadowBlur: 18,
+    windowShadowOffsetY: 11,
+    cardShadowColor: rgba(15, 23, 42, 0.06),
+    cardShadowBlur: 6,
     cardShadowOffsetX: 0,
-    cardShadowOffsetY: 6,
-    cardHighlightColor: rgba(255, 255, 255, 0.32),
+    cardShadowOffsetY: 2,
+    cardHighlightColor: rgba(255, 255, 255, 0.44),
   },
   editor: {
     selectionBg: rgba(191, 217, 255, 0.92),
-    selectionText: rgba(31, 41, 55),
+    selectionText: rgba(24, 32, 44),
     searchMatchBg: rgba(254, 215, 170, 0.68),
     searchActiveMatchBg: rgba(251, 191, 36, 0.74),
     searchActiveMatchBorder: rgba(180, 83, 9),
@@ -153,6 +151,6 @@ export const ModernCompactLightTheme: ResolvedTheme = createTheme(ImGuiLightThem
     boolean: rgba(29, 78, 216),
     function: rgba(109, 40, 217),
     type: rgba(15, 118, 110),
-    meta: rgba(81, 94, 112),
+    meta: rgba(78, 90, 108),
   },
 })

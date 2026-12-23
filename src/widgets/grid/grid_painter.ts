@@ -1,4 +1,5 @@
 import { DrawList } from '../../rendering/draw_list'
+import type { SurfaceAppearance } from '../surface_appearance'
 import { gridBodyBorderSegments, gridColumnBorderEdges } from './grid_border_geometry'
 import { paintFrozenBoundary } from '../../rendering/frozen_boundary_painter'
 import { ellipsizeText } from '../../core/text_overflow'
@@ -13,6 +14,7 @@ import { resolveSingleLineEditableTextLayout } from '../../core/single_line_text
 import { paintSingleLineText } from '../../rendering/text_painter'
 import {
   resolveBgColor,
+  resolveMutedSortArrowColor,
   resolveTextColor,
   type ResolvedGridCellStyleTokens,
   type ScrollbarStyleTokens,
@@ -86,6 +88,7 @@ export interface GridPainterSnapshot<T extends Record<string, any>> {
   editInput: GridEditingController<T>['input']
   gridTokens: ResolvedGridCellStyleTokens
   scrollbarTokens: ScrollbarStyleTokens
+  appearance?: SurfaceAppearance
   getCellError?: (sourceRowIndex: number, key: string, rowIndex: number, colIndex: number) => GridCellErrorState | null
   getCellDisplayText?: (args: GridCellDisplayTextArgs<T>) => string | null | undefined
   getGroupDisplayText?: (args: GridGroupDisplayTextArgs<T>) => string | null | undefined
@@ -111,9 +114,15 @@ export class GridPainter<T extends Record<string, any> = any> {
     const bodyH = snapshot.viewport.viewHeight
     const footerY = bodyY + bodyH
 
-    dl.fillRect(offset.x, offset.y, width, height, snapshot.gridTokens.windowBg, snapshot.gridTokens.frameRounding)
+    const flush = snapshot.appearance === 'flush'
+    const frameRadius = flush ? 0 : snapshot.gridTokens.frameRounding
+    dl.fillRect(offset.x, offset.y, width, height, snapshot.gridTokens.windowBg, frameRadius)
     // State fills must not change the backdrop of translucent frame colors.
-    dl.pushRoundedClip(offset.x + 1, offset.y + 1, Math.max(0, width - 2), Math.max(0, height - 2), Math.max(0, snapshot.gridTokens.frameRounding - 1))
+    if (flush) {
+      dl.pushClip(offset.x, offset.y, Math.max(0, width), Math.max(0, height))
+    } else {
+      dl.pushRoundedClip(offset.x + 1, offset.y + 1, Math.max(0, width - 2), Math.max(0, height - 2), Math.max(0, frameRadius - 1))
+    }
 
     this.paintHeader(context, dl, offset.x, offset.y, viewWidth, snapshot)
     if (snapshot.viewport.filterRowHeight > 0) {
@@ -142,11 +151,13 @@ export class GridPainter<T extends Record<string, any> = any> {
         width,
         height,
         snapshot.gridTokens.disabledOverlay,
-        snapshot.gridTokens.frameRounding,
+        frameRadius,
       )
     }
     dl.popClip()
-    dl.strokeRect(offset.x, offset.y, width, height, snapshot.gridTokens.windowBorder, 1, snapshot.gridTokens.frameRounding)
+    if (!flush) {
+      dl.strokeRect(offset.x, offset.y, width, height, snapshot.gridTokens.windowBorder, 1, frameRadius)
+    }
   }
 
   private paintColumnBorders(dl: DrawList, x: number, y: number, height: number, snapshot: GridPainterSnapshot<T>): void {
@@ -235,6 +246,7 @@ export class GridPainter<T extends Record<string, any> = any> {
             color: resolveTextColor(tokens.headerTextState, headerState),
             fontSize: tokens.fontSize,
             fontFamily: tokens.fontFamily,
+            fontWeight: 600,
           })
           dl.popClip()
         }
@@ -245,11 +257,13 @@ export class GridPainter<T extends Record<string, any> = any> {
           const arrowColor = resolveTextColor(tokens.headerArrowText, headerState)
           const order = grouped ? groupedDef?.order ?? 'asc' : snapshot.sortState.order
           if (grouped || snapshot.sortState.key === column.key) {
-            if (order === 'asc') this.drawArrow(dl, arrowX, arrowY, 'up', arrowColor)
-            else if (order === 'desc') this.drawArrow(dl, arrowX, arrowY, 'down', arrowColor)
+            if (order === 'asc') dl.chevron(arrowX, arrowY, 'up', arrowColor)
+            else if (order === 'desc') dl.chevron(arrowX, arrowY, 'down', arrowColor)
           } else if (column.sortable) {
-            this.drawArrow(dl, arrowX, arrowY - 3, 'up', arrowColor)
-            this.drawArrow(dl, arrowX, arrowY + 3, 'down', arrowColor)
+            const headerBg = resolveBgColor(tokens.headerBgState, headerState)
+            const mutedArrowColor = resolveMutedSortArrowColor(context.theme, arrowColor, headerBg)
+            dl.chevron(arrowX, arrowY - 2.6, 'up', mutedArrowColor)
+            dl.chevron(arrowX, arrowY + 2.6, 'down', mutedArrowColor)
           }
         }
 
@@ -1142,31 +1156,6 @@ export class GridPainter<T extends Record<string, any> = any> {
     return String(value ?? '')
   }
 
-  private drawArrow(
-    dl: DrawList,
-    x: number,
-    y: number,
-    direction: 'up' | 'down',
-    color: Color,
-  ): void {
-    const ctx = (dl as any).ctx as CanvasRenderingContext2D
-    ctx.save()
-    ctx.fillStyle = `rgba(${color.r},${color.g},${color.b},${color.a})`
-    ctx.beginPath()
-    if (direction === 'up') {
-      ctx.moveTo(x, y - 3)
-      ctx.lineTo(x - 4, y + 2)
-      ctx.lineTo(x + 4, y + 2)
-    } else {
-      ctx.moveTo(x, y + 3)
-      ctx.lineTo(x - 4, y - 2)
-      ctx.lineTo(x + 4, y - 2)
-    }
-    ctx.closePath()
-    ctx.fill()
-    ctx.restore()
-  }
-
   private drawDisclosureArrow(
     dl: DrawList,
     x: number,
@@ -1176,19 +1165,27 @@ export class GridPainter<T extends Record<string, any> = any> {
   ): void {
     const ctx = (dl as any).ctx as CanvasRenderingContext2D
     ctx.save()
-    ctx.fillStyle = `rgba(${color.r},${color.g},${color.b},${color.a})`
     ctx.beginPath()
     if (direction === 'down') {
-      ctx.moveTo(x - 4, y - 2)
-      ctx.lineTo(x + 4, y - 2)
-      ctx.lineTo(x, y + 3)
+      ctx.moveTo(x - 3.2, y - 1.5)
+      ctx.lineTo(x, y + 1.9)
+      ctx.lineTo(x + 3.2, y - 1.5)
     } else {
-      ctx.moveTo(x - 2, y - 4)
-      ctx.lineTo(x - 2, y + 4)
-      ctx.lineTo(x + 3, y)
+      ctx.moveTo(x - 1.5, y - 3.2)
+      ctx.lineTo(x + 1.9, y)
+      ctx.lineTo(x - 1.5, y + 3.2)
     }
-    ctx.closePath()
-    ctx.fill()
+    if (typeof ctx.stroke === 'function') {
+      ctx.strokeStyle = `rgba(${color.r},${color.g},${color.b},${color.a})`
+      ctx.lineWidth = 1.4
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.stroke()
+    } else {
+      ctx.fillStyle = `rgba(${color.r},${color.g},${color.b},${color.a})`
+      ctx.closePath()
+      ctx.fill()
+    }
     ctx.restore()
   }
 }

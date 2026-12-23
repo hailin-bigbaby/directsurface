@@ -1,6 +1,15 @@
 import type { RenderObject } from './render_object'
 import { DispatchPhase } from '../gestures/hit_test'
 
+/** Process-key handling and ongoing composition belong to the active input session. */
+export function isImeCompositionKey(event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>): boolean {
+  return event.isComposing || event.keyCode === 229
+}
+
+export function isCommandShortcut(event: KeyboardEvent, key: string): boolean {
+  return (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === key
+}
+
 export type KeyboardEventType = 'keydown' | 'keyup'
 export interface KeyboardEventListenerOptions {
   capture?: boolean

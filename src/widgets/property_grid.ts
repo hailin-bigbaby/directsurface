@@ -1,3 +1,7 @@
+import { formatPropertyValue } from '../core/property_display'
+import { withPickedFile } from '../runtime/application_files'
+import { isImageBase64DataUri } from '../core/image_source'
+import { pointInRect } from '../core/geometry'
 import { pushSurfaceInnerClip } from './surface_appearance'
 import { FocusManager, type Focusable } from '../core/focus_manager'
 import { applicationFiles } from '../runtime/application_file_binding'
@@ -7,7 +11,7 @@ import type { PaintContext } from '../rendering/paint_context'
 import { DrawList } from '../rendering/draw_list'
 import { TextMeasurer } from '../core/text_measurer'
 import { ellipsizeText } from '../core/text_overflow'
-import type { Color } from '../theme/theme'
+import { parseHexColor } from '../rendering/paint_color'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import type { InteractiveRenderObject, PointerEvent, WheelPointerEvent } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
@@ -38,10 +42,14 @@ const PROPERTY_GRID_MIN_ROWS_VIEW_HEIGHT = 72
 export interface PropertyGridRow {
   readonly id?: string
   readonly group: string
+  readonly groupLabel?: string
+  readonly parentId?: string
   readonly name: string
   readonly propPath?: string
   readonly label?: string
   readonly value: string
+  readonly displayValue?: string
+  readonly valuePresentation?: 'default' | 'compact'
   readonly kind?: PropertyGridEditorKind
   readonly editor?: PropertyGridEditorKind
   readonly editable?: boolean
@@ -51,6 +59,7 @@ export interface PropertyGridRow {
   readonly enumItems?: readonly PropertyGridEnumItem[]
   readonly unit?: string
   readonly step?: number
+  readonly numberStepBase?: number
   readonly min?: number
   readonly max?: number
   readonly decimals?: number
@@ -111,6 +120,8 @@ export interface RenderPropertyGridOptions {
   emptyText?: string
   rowHeight?: number
   groupHeight?: number
+  /** Group adjacent rows by their display label while retaining programmatic group keys. */
+  groupByLabel?: boolean
   nameColumnWidth?: number
   showDescriptionPanel?: boolean
   descriptionEmptyText?: string
@@ -129,6 +140,8 @@ interface PaintRow {
   readonly name?: string
   readonly value?: string
   readonly row?: PropertyGridRow
+  readonly depth?: number
+  readonly expanded?: boolean
 }
 
 interface PropertyGridDescriptionLayout {
@@ -140,6 +153,7 @@ interface PropertyGridDescriptionLayout {
 }
 
 export class RenderPropertyGrid extends RenderBox implements InteractiveRenderObject, Focusable {
+  private readonly _expandedRows = new Set<string>()
   static override debugTypeName = 'RenderPropertyGrid'
 
   tooltip = ''
@@ -150,6 +164,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   private _emptyText: string
   private _rowHeight: number
   private _groupHeight: number
+  private readonly _groupByLabel: boolean
   private _nameColumnWidth: number
   private _showDescriptionPanel: boolean
   private _descriptionEmptyText: string
@@ -162,6 +177,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   private readonly _popupEditors: PropertyGridPopupEditors
   private _hoveredIndex = -1
   private _selectedRowId?: string
+  private _revealSelectionOnLayout = false
   private _focused = false
   private readonly _scrollY = new ScrollController({ axis: 'y' })
   private readonly _vScrollbarController = new ScrollbarAxisController('vertical')
@@ -188,10 +204,12 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     this._emptyText = options.emptyText ?? '未选择节点'
     this._rowHeight = options.rowHeight ?? 26
     this._groupHeight = options.groupHeight ?? 24
+    this._groupByLabel = !!options.groupByLabel
     this._nameColumnWidth = options.nameColumnWidth ?? 112
     this._showDescriptionPanel = options.showDescriptionPanel ?? false
     this._descriptionEmptyText = options.descriptionEmptyText ?? '选择属性查看说明'
     this._selectedRowId = options.selectedRowId
+    this._revealSelectionOnLayout = !!this._selectedRowId
     this._onSelectedRowChange = options.onSelectedRowChange
     this._onEditRequested = options.onEditRequested
     this._onValueCommit = options.onValueCommit
@@ -302,6 +320,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     const next = value && this._rowByKey(value) ? value : undefined
     if (this._selectedRowId === next) return
     this._selectedRowId = next
+    this._revealSelectionOnLayout = !!next
     this._resetDescriptionScroll()
     this.markNeedsLayout()
   }
@@ -355,7 +374,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
 
   override attach(owner: PipelineOwner): void {
     super.attach(owner)
-    if (typeof window !== 'undefined') FocusManager.instance.register(this)
+    if (FocusManager.available) FocusManager.instance.register(this)
   }
 
   override dispose(): void {
@@ -364,7 +383,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     this._popupEditors.dispose()
     this._vScrollbarController.reset()
     this._descriptionVScrollbarController.reset()
-    if (typeof window !== 'undefined') FocusManager.instance.unregister(this)
+    if (FocusManager.available) FocusManager.instance.unregister(this)
     super.dispose()
   }
 
@@ -376,13 +395,13 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     return this._requestEdit(row, { selectAll: true })
   }
 
-  commitEdit(): boolean {
-    if (this._popupEditors.isEditing) return false
-    return this._inlineEditing.commitEdit()
+  commitEdit(options?: { restoreFocus?: boolean }): boolean {
+    if (this._popupEditors.isEditing || this._inlineEditing.isComposing) return false
+    return this._inlineEditing.commitEdit(options)
   }
 
-  cancelEdit(): boolean {
-    return this._inlineEditing.cancelEdit() || this._popupEditors.cancelEdit()
+  cancelEdit(options?: { restoreFocus?: boolean }): boolean {
+    return this._inlineEditing.cancelEdit(options) || this._popupEditors.cancelEdit()
   }
 
   activateValue(group: string, name: string): boolean {
@@ -444,7 +463,10 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     })
     this._resolveDescriptionLayout(desiredDescriptionHeight)
     this._clampScroll()
-    if (this._selectedRowId) this._scrollRowIntoView(this._selectedRowId)
+    if (this._revealSelectionOnLayout) {
+      this._revealSelectionOnLayout = false
+      if (this._selectedRowId) this._scrollRowIntoView(this._selectedRowId)
+    }
     this._inlineEditing.refreshGeometry()
     this._popupEditors.syncGeometry()
   }
@@ -493,12 +515,22 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
             dl.fillRect(offset.x, y, contentWidth, h, theme.surfaceControlHover)
           }
           const nameWidth = this._resolvedNameColumnWidth(contentWidth)
+          const nameInset = this._nameInset(row)
           dl.fillRect(offset.x, y, nameWidth, h, theme.surfaceControl)
+          if (row.expanded !== undefined) {
+            paintIconGlyph(context, {
+              name: row.expanded ? 'chevron-down' : 'chevron-right',
+              x: offset.x + nameInset - 16,
+              y: y + (h - 12) / 2,
+              size: 12,
+              color: theme.textSecondary,
+            })
+          }
           dl.fillText(
-            fitText(row.row?.label ?? row.name ?? '', Math.max(0, nameWidth - 12), fontSize, fontFamily),
-            offset.x + 8,
+            fitText(row.row?.label ?? row.name ?? '', Math.max(0, nameWidth - nameInset - 4), fontSize, fontFamily),
+            offset.x + nameInset,
             y + h / 2,
-            theme.textSecondary,
+            theme.textPrimary,
             fontSize,
             fontFamily,
           )
@@ -515,7 +547,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
           const valueX = offset.x + nameWidth + 8
           const valueWidth = Math.max(0, contentWidth - nameWidth - 16)
           this._paintValueCell(context, dl, row.row, row.value ?? '', valueX, y, valueWidth, h, fontSize, fontFamily)
-          if (row.row?.editable && !this._inlineEditing.isEditingRow(row.row) && !this._popupEditors.isEditingRow(row.row)) {
+          if (row.row?.editable && !(row.row.valuePresentation === 'compact' && (row.row.editor ?? row.row.kind) === 'boolean') && !this._inlineEditing.isEditingRow(row.row) && !this._popupEditors.isEditingRow(row.row)) {
             const iconSize = Math.min(fontSize, h - 8)
             paintIconGlyph(context, {
               name: editIndicatorIcon(row.row),
@@ -570,7 +602,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   onPointerDown(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
     if (!this.hitTest(event.position)) return
-    if (typeof window !== 'undefined') FocusManager.instance.setFocus(this)
+    if (FocusManager.available) FocusManager.instance.setFocus(this)
     this.tooltip = ''
     const key = pointerKey(event)
     const descriptionScrollbarResult = this._descriptionVScrollbarController.beginPointer(
@@ -618,6 +650,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       key,
     )
     if (scrollbarResult.handled) {
+      this._revealSelectionOnLayout = false
       this._columnDividerHovered = false
       event.stopPropagation?.()
       event.preventActivation?.()
@@ -661,6 +694,11 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       return
     }
     this._selectRow(paintRow.row)
+    if (paintRow.expanded !== undefined) {
+      if ((event.clickCount ?? 1) === 1) this._setRowExpanded(paintRow, !paintRow.expanded)
+      event.stopPropagation?.()
+      return
+    }
     if (!paintRow.row.editable) {
       event.stopPropagation?.()
       return
@@ -691,6 +729,12 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
 
   onKeyDown(event: KeyboardEvent): boolean {
     if (this._inlineEditing.isEditing) return this._inlineEditing.handleKeyDown(event)
+    const selected = this._paintRows.find(row => row.key && row.key === this._selectedRowId)
+    if (selected?.expanded !== undefined && ['Enter', ' ', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      this._setRowExpanded(selected, event.key === 'ArrowRight' || (event.key !== 'ArrowLeft' && !selected.expanded))
+      event.preventDefault()
+      return true
+    }
     if (event.key === 'ArrowDown') {
       const moved = this._moveSelection(1)
       if (!moved) return false
@@ -775,6 +819,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
         pointerKey(event),
       )
       if (!result.handled) return
+      this._revealSelectionOnLayout = false
       this._scrollY.setOffset(result.scrollOffset ?? this.scrollY, {
         viewportSize: this._viewHeight,
         contentSize: this._contentHeight,
@@ -922,6 +967,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     }
     const scrollable = this._contentHeight > this._viewHeight
     const before = this.scrollY
+    this._revealSelectionOnLayout = false
     this._scrollY.scrollBy(event.deltaY > 0 ? 40 : -40, { viewportSize: this._viewHeight, contentSize: this._contentHeight })
     if (this.scrollY === before) return scrollable
     this._inlineEditing.refreshGeometry()
@@ -960,8 +1006,9 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       const mixed = state === 'mixed'
       const boxSize = 12
       const boxY = y + (height - boxSize) / 2
-      dl.fillRect(x, boxY, boxSize, boxSize, checked ? theme.accentPrimary : theme.surfaceControl, 2)
-      dl.strokeRect(x, boxY, boxSize, boxSize, checked ? theme.accentPrimaryHover : theme.borderControl, 1, 2)
+      const boxBg = checked ? theme.accentPrimary : theme.surfaceControl
+      const boxBorder = !checked || theme.contrastMode === 'high' ? theme.borderControl : undefined
+      dl.fillAndStrokeRect(x, boxY, boxSize, boxSize, boxBg, boxBorder, 1, 3, { hairline: true })
       if (checked) {
         const iconSize = boxSize - 2
         paintIconGlyph(context, {
@@ -973,7 +1020,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
         })
       }
       if (mixed) dl.fillRect(x + 3, boxY + boxSize / 2 - 1, boxSize - 6, 2, theme.accentPrimary, 1)
-      dl.fillText(state, x + boxSize + 7, y + height / 2, row?.editable ? theme.textAccent : theme.textPrimary, fontSize, fontFamily)
+      if (row?.valuePresentation !== 'compact') dl.fillText(state, x + boxSize + 7, y + height / 2, row?.editable ? theme.textAccent : theme.textPrimary, fontSize, fontFamily)
       return
     }
     const swatch = parseHexColor(value)
@@ -987,7 +1034,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       ? theme.accentDanger
       : row?.status === 'warning'
         ? theme.accentWarning
-        : row?.editable ? theme.textAccent : theme.textPrimary
+        : row?.editable && row.valuePresentation !== 'compact' ? theme.textAccent : theme.textPrimary
     dl.fillText(
       fitText(display, Math.max(0, width - (textX - x) - 16), fontSize, fontFamily),
       textX,
@@ -1250,6 +1297,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     const key = row ? this._keyForRow(row) : undefined
     if (this._selectedRowId === key) return false
     this._selectedRowId = key
+    this._revealSelectionOnLayout = !!key
     this._onSelectedRowChange?.(row)
     if (key) this._scrollRowIntoView(key)
     this._resetDescriptionScroll()
@@ -1299,7 +1347,8 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     if (index < 0) return false
     const nextRow = {
       ...row,
-      value: formatPropertyGridValue(value),
+      value: formatPropertyValue(value),
+      displayValue: undefined,
     }
     this._rows = [
       ...this._rows.slice(0, index),
@@ -1357,7 +1406,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     const inNameCell = position.x < this.globalOffset.x + nameWidth
     if (inNameCell) {
       const label = row.label ?? row.name
-      this.tooltip = this._textOverflows(label, Math.max(0, nameWidth - 12)) ? label : ''
+      this.tooltip = this._textOverflows(label, Math.max(0, nameWidth - this._nameInset(paintRow) - 4)) ? label : ''
       return
     }
     const display = propertyGridDisplayValue(row)
@@ -1483,15 +1532,23 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   private _rebuildPaintRows(): void {
     const paintRows: PaintRow[] = []
     const keyCounts = new Map<string, number>()
+    const parents = new Set(this._rows.flatMap(row => row.parentId === undefined ? [] : [row.parentId]))
+    const openDepths = new Map<string, number>()
     let activeGroup = ''
     for (const row of this._rows) {
-      if (row.group !== activeGroup) {
-        activeGroup = row.group
-        paintRows.push({ type: 'group', group: activeGroup })
+      const parentDepth = row.parentId === undefined ? -1 : openDepths.get(row.parentId)
+      if (parentDepth === undefined) continue
+      const depth = parentDepth + 1
+      const group = this._groupByLabel ? row.groupLabel ?? row.group : row.group
+      if (group !== activeGroup) {
+        activeGroup = group
+        paintRows.push({ type: 'group', group: row.groupLabel ?? activeGroup })
       }
       const baseKey = row.id ?? row.propPath ?? `${row.group}\u0000${row.name}`
       const count = keyCounts.get(baseKey) ?? 0
       keyCounts.set(baseKey, count + 1)
+      const expanded = row.id !== undefined && parents.has(row.id) ? this._expandedRows.has(row.id) : undefined
+      if (expanded && row.id !== undefined) openDepths.set(row.id, depth)
       paintRows.push({
         type: 'property',
         group: row.group,
@@ -1499,9 +1556,27 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
         name: row.name,
         value: row.value,
         row,
+        depth,
+        expanded,
       })
     }
     this._paintRows = paintRows
+  }
+
+  private _nameInset(row: PaintRow): number {
+    return 8 + (row.depth ?? 0) * 14 + (row.expanded === undefined ? 0 : 16)
+  }
+
+  private _setRowExpanded(row: PaintRow, expanded: boolean): void {
+    const id = row.row?.id
+    if (id === undefined || row.expanded === expanded) return
+    if (expanded) this._expandedRows.add(id)
+    else this._expandedRows.delete(id)
+    this._rebuildPaintRows()
+    this._hoveredIndex = -1
+    this.tooltip = ''
+    this.markNeedsLayout()
+    this.markNeedsPaint()
   }
 
   private _paintRowIndexAt(globalY: number): number {
@@ -1602,10 +1677,6 @@ function wrapPropertyGridText(text: string, maxWidth: number, fontSize: number, 
   return lines.length > 0 ? lines : ['']
 }
 
-function pointInRect(point: Offset, rect: Rect): boolean {
-  return point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height
-}
-
 function fitText(text: string, width: number, fontSize: number, fontFamily: string): string {
   return ellipsizeText(text, width, value => TextMeasurer.measureWidth(value, fontSize, fontFamily))
 }
@@ -1628,27 +1699,22 @@ function isBuiltInPropertyGridEditor(editor: PropertyGridEditorKind | undefined)
 }
 
 function openImageSourceFilePicker(context: PropertyGridEditContext): boolean {
-  const files=applicationFiles()
+  const files = applicationFiles(context.grid)
   if (!files.pickerAvailable) {
     context.setError(`${context.row.group}.${context.row.name} requires a file picker.`)
     return false
   }
-  void files.pickFiles({accept:'image/*'}).then(async selected=>{
-    const file = selected[0]
-    if (!file) return
-    const source=await files.readDataUrl(file)
+  void withPickedFile(files, { accept: 'image/*' }, file => files.readDataUrl(file)).then(source => {
+    if (source === undefined) return
     if (!isImageBase64DataUri(source)) {
       context.setError(`${context.row.group}.${context.row.name} must be a base64 image data URI.`)
       return
     }
     context.commit(source)
-  }).catch(error=>context.setError(error instanceof Error?error.message:String(error)))
+  }).catch(error => context.setError(error instanceof Error ? error.message : String(error)))
   return true
 }
 
-function isImageBase64DataUri(value: string): boolean {
-  return /^data:image\/[a-zA-Z0-9.+-]+;base64,/.test(value)
-}
 
 function formattedDisplayValue(row: PropertyGridRow | undefined, value: string): string {
   if (!row?.unit || value.trim().endsWith(row.unit)) return value
@@ -1662,6 +1728,7 @@ function enumDisplayValue(row: PropertyGridRow | undefined, value: string): stri
 }
 
 function propertyGridDisplayValue(row: PropertyGridRow | undefined, value = row?.value ?? ''): string {
+  if (row?.displayValue !== undefined) return row.displayValue
   const editor = row?.editor ?? row?.kind
   if (editor === 'boolean') return readBooleanState(value)
   return editor === 'enum' ? enumDisplayValue(row, value) : formattedDisplayValue(row, value)
@@ -1673,28 +1740,4 @@ function readBooleanState(value: unknown): 'true' | 'false' | 'mixed' {
   const text = String(value).trim().toLowerCase()
   if (text === 'mixed') return 'mixed'
   return text === 'true' || text === '1' || text === 'yes' || text === 'on' ? 'true' : 'false'
-}
-
-function parseHexColor(value: string): Color | undefined {
-  const text = value.trim()
-  const match = /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(text)
-  if (!match) return undefined
-  const hex = match[1]!
-  return {
-    r: Number.parseInt(hex.slice(0, 2), 16),
-    g: Number.parseInt(hex.slice(2, 4), 16),
-    b: Number.parseInt(hex.slice(4, 6), 16),
-    a: hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1,
-  }
-}
-
-function formatPropertyGridValue(value: unknown): string {
-  if (value === undefined || value === null) return ''
-  if (typeof value === 'string') return value
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
 }

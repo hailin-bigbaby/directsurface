@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardBindingController } from './keyboard_binding_controller'
 import { FocusManager, FocusScope, FocusScopeType } from './focus_manager'
 import { RenderWindow } from '../widgets/window'
+import { RenderLoadingModal } from '../widgets/loading_modal'
 
 describe('KeyboardBindingController', () => {
   afterEach(() => {
@@ -26,6 +27,21 @@ describe('KeyboardBindingController', () => {
     expect(calls).toEqual(['high'])
   })
 
+  it('stops a key when a shortcut opens and closes a scope synchronously', () => {
+    const low = vi.fn()
+    const manager = FocusManager.instance
+    KeyboardBindingController.instance.addBinding(low)
+    KeyboardBindingController.instance.addBinding(() => {
+      const scope = new FocusScope(FocusScopeType.Modal)
+      const previous = manager.pushScope(scope)
+      manager.popScope(previous, scope)
+    }, 10)
+    const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(low).not.toHaveBeenCalled()
+  })
+
   it('honors a window listener cancelling Enter before a matching command', () => {
     const win = new RenderWindow({title:'Capture'})
     const command = vi.fn(()=>true)
@@ -38,6 +54,21 @@ describe('KeyboardBindingController', () => {
       window.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter', cancelable:true}))
       expect(command).toHaveBeenCalledOnce()
     } finally {win.dispose()}
+  })
+
+  it('consumes Web shortcuts before bindings while global loading is visible', () => {
+    const loading = new RenderLoadingModal()
+    const command = vi.fn(() => true)
+    KeyboardBindingController.instance.addBinding(command)
+    const press = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F8', cancelable: true }))
+    try {
+      loading.show()
+      expect(press()).toBe(false)
+      expect(command).not.toHaveBeenCalled()
+      loading.close()
+      press()
+      expect(command).toHaveBeenCalledTimes(1)
+    } finally { loading.dispose() }
   })
 
   it('uses newest binding first for equal priorities and supports removal', () => {

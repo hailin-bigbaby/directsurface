@@ -1,8 +1,11 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
+import { pointInRect } from '../core/geometry'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
 import type { BoxConstraints, Offset } from '../core/render_object'
 import {
   APP_CONTEXT_PROVIDER,
+  notifyContextChange,
   AppContextRegistry,
 } from '../core/app_context'
 import { RenderBox } from '../layout/render_box'
@@ -112,7 +115,13 @@ export class RenderPromptModal extends RenderBox implements Popup {
     const disposePrevious = this._disposeAppContextOnDispose
     this._appContext = context
     this._disposeAppContextOnDispose = disposeOnDispose
-    if (previousContext && previousContext !== context && disposePrevious) previousContext.dispose()
+    if (previousContext !== context) {
+      try {
+        notifyContextChange(this)
+      } finally {
+        if (disposePrevious) previousContext?.dispose()
+      }
+    }
   }
 
   visitChildren(visitor: (child: RenderObject) => void): void {
@@ -145,7 +154,7 @@ export class RenderPromptModal extends RenderBox implements Popup {
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (!this.visible || event.isComposing || event.keyCode === 229) return false
+    if (!this.visible || isImeCompositionKey(event)) return false
     const layout = this._layout(PopupManager.instance.context)
     if (this._scroller.key(event, layout)) return true
     if (event.key === 'Tab') {
@@ -328,11 +337,4 @@ export class RenderPromptModal extends RenderBox implements Popup {
       maxHeight: layout.inputRect.h,
     }, true, { theme: popupContext.theme })
   }
-}
-
-function pointInRect(point: Offset, rect: { x: number; y: number; w: number; h: number }): boolean {
-  return point.x >= rect.x &&
-    point.x <= rect.x + rect.w &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.h
 }

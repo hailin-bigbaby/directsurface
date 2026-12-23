@@ -1,11 +1,14 @@
+import { colorToHex, parseHexColor } from '../rendering/paint_color'
+import { pointInRect } from '../core/geometry'
+import type { RenderBoxOptions } from '../layout/render_box'
 // ColorPicker: 颜色选择器
 // 架构：触发器（RenderColorPicker）+ 独立弹出层（ColorPickerPopup，interceptor 模式）
 // 通过 popup anchor 引用按需解析位置，窗口移动时弹出层跟随
 // 拖拽为实时预览，点击"确认"才提交颜色，"取消"恢复原色
 
-import { DrawList } from '../rendering/draw_list'
+import { DrawList, prepareCircleShadow } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
-import type { ResolvedTheme, Color } from '../theme/theme'
+import { rgba, type ResolvedTheme, type Color } from '../theme/theme'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject } from '../core/render_object'
@@ -29,6 +32,7 @@ import {
   derivePopupStyle,
   deriveTextInputStyle,
   resolveBgColor,
+  resolveContrastText,
   resolveTextColor,
   type ColorPickerStyleTokens,
   type PopupStyleTokens,
@@ -36,7 +40,7 @@ import {
 } from '../theme/component_styles'
 import { drawPopupPanel } from '../rendering/popup_painter'
 import { FocusableControl, type ControlInteractionSnapshot } from './focusable_control'
-import { measureFormFieldHeight, type FormFieldStatus } from './form_field_shell'
+import { formFieldPaintContext, type FormFieldStatus } from './form_field_shell'
 import { paintTriggerFieldShell } from './trigger_field_shell'
 import {
   ValueEditorEventEmitter,
@@ -81,24 +85,6 @@ function rgbToHsv(r: number, g: number, b: number): { h: number; s: number; v: n
     h *= 60
   }
   return { h, s: max === 0 ? 0 : d / max, v: max }
-}
-
-function colorToHex(c: Color, includeAlpha = c.a < 1): string {
-  const toHex = (n: number) => Math.round(n).toString(16).padStart(2, '0')
-  return `#${toHex(c.r)}${toHex(c.g)}${toHex(c.b)}${includeAlpha ? toHex(c.a * 255) : ''}`
-}
-
-function parseHexColor(value: string): Color | null {
-  const hex = value.trim()
-  if (!/^#[0-9a-fA-F]{8}$/.test(hex) && !/^#[0-9a-fA-F]{6}$/.test(hex)) return null
-  const digits = hex.slice(1)
-  const withAlpha = digits.length === 8
-  return {
-    r: parseInt(digits.slice(0, 2), 16),
-    g: parseInt(digits.slice(2, 4), 16),
-    b: parseInt(digits.slice(4, 6), 16),
-    a: withAlpha ? parseInt(digits.slice(6, 8), 16) / 255 : 1,
-  }
 }
 
 function clamp01(value: number): number {
@@ -470,11 +456,11 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     const point = event.position
     // 检查按钮
     const btns = this._btnRects(popupContext)
-    if (this._inRect(point, btns.ok)) { this._confirm(); return }
-    if (this._inRect(point, btns.cancel)) { this._cancel(); return }
-    if (btns.clear && this._inRect(point, btns.clear)) { this._clear(); return }
+    if (pointInRect(point, btns.ok)) { this._confirm(); return }
+    if (pointInRect(point, btns.cancel)) { this._cancel(); return }
+    if (btns.clear && pointInRect(point, btns.clear)) { this._clear(); return }
 
-    if (this._inRect(point, this._hexRect(popupContext))) {
+    if (pointInRect(point, this._hexRect(popupContext))) {
       this._setFocusZone('hex')
       this._hexCursor = this._hexCursorAt(point, popupContext)
       PopupManager.instance.requestPaint()
@@ -498,9 +484,9 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     // hover 按钮
     const btns = this._btnRects(popupContext)
     const prev = this._hoveredBtn
-    if (this._inRect(point, btns.ok)) this._hoveredBtn = 'ok'
-    else if (this._inRect(point, btns.cancel)) this._hoveredBtn = 'cancel'
-    else if (btns.clear && this._inRect(point, btns.clear)) this._hoveredBtn = 'clear'
+    if (pointInRect(point, btns.ok)) this._hoveredBtn = 'ok'
+    else if (pointInRect(point, btns.cancel)) this._hoveredBtn = 'cancel'
+    else if (btns.clear && pointInRect(point, btns.clear)) this._hoveredBtn = 'clear'
     else this._hoveredBtn = null
     if (this._hoveredBtn !== prev) PopupManager.instance.requestPaint()
   }
@@ -535,11 +521,6 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
 
   onWheel(_event: WheelPointerEvent): boolean {
     return true
-  }
-
-  private _inRect(p: Offset, rect: { x: number; y: number; w: number; h: number }): boolean {
-    return p.x >= rect.x && p.x <= rect.x + rect.w &&
-           p.y >= rect.y && p.y <= rect.y + rect.h
   }
 
   private _anchorRect(): { x: number; y: number; w: number; h: number } {
@@ -638,17 +619,23 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     ctx.fillStyle = gradB
     ctx.fillRect(svX, svY, svSize, svSize)
     ctx.restore()
+    dl.strokeRect(svX, svY, svSize, svSize, context.theme.borderSubtle, 1, s.borderRadius)
 
     // SV 光标
     const cursorX = svX + this._hsv.s * svSize
     const cursorY = svY + (1 - this._hsv.v) * svSize
+    const cursorR = s.fontSize * 0.4
     ctx.save()
-    ctx.strokeStyle = '#fff'
-    ctx.lineWidth = 2
-    ctx.shadowColor = 'rgba(0,0,0,0.5)'
-    ctx.shadowBlur = 3
+    prepareCircleShadow(ctx, cursorX, cursorY, cursorR, rgba(0, 0, 0, 0.45), 3)
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)'
+    ctx.lineWidth = 3
     ctx.beginPath()
-    ctx.arc(cursorX, cursorY, s.fontSize * 0.4, 0, Math.PI * 2)
+    ctx.arc(cursorX, cursorY, cursorR, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.strokeStyle = '#fff'
+    ctx.lineWidth = 1.75
+    ctx.beginPath()
+    ctx.arc(cursorX, cursorY, cursorR, 0, Math.PI * 2)
     ctx.stroke()
     ctx.restore()
     if (this._focusZone === 'sv') {
@@ -707,10 +694,12 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     })()
     this._paintSwatch(ctx, dl, svX, previewY, previewW, previewH, origColor, s)
     this._paintSwatch(ctx, dl, svX + previewW + s.itemSpacing, previewY, previewW, previewH, color, s)
+    const origTextColor = resolveContrastText(context.theme, origColor, rgba(255, 255, 255), popupStyle.bgColor)
+    const currentTextColor = resolveContrastText(context.theme, color, rgba(255, 255, 255), popupStyle.bgColor)
     dl.fillText('原色', svX + previewW / 2, previewY + previewH / 2,
-      s.textDisabled, s.previewLabelFontSize, s.fontFamily, 'center', 'middle')
+      origTextColor, s.previewLabelFontSize, s.fontFamily, 'center', 'middle', 500)
     dl.fillText('当前', svX + previewW + s.itemSpacing + previewW / 2, previewY + previewH / 2,
-      s.textDisabled, s.previewLabelFontSize, s.fontFamily, 'center', 'middle')
+      currentTextColor, s.previewLabelFontSize, s.fontFamily, 'center', 'middle', 500)
 
     // ---- Hex 输入框 ----
     const hexRect = this._hexRect(popupContext)
@@ -743,9 +732,10 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
 
     // ---- 确认/取消按钮 ----
     const btns = this._btnRects(popupContext)
-    if (btns.clear) this._paintBtn(dl, s, btns.clear, '清空', false, this._hoveredBtn === 'clear')
-    this._paintBtn(dl, s, btns.cancel, '取消', false, this._hoveredBtn === 'cancel')
-    this._paintBtn(dl, s, btns.ok, '确认', true, this._hoveredBtn === 'ok')
+    const highContrast = context.theme.contrastMode === 'high'
+    if (btns.clear) this._paintBtn(dl, s, btns.clear, '清空', false, this._hoveredBtn === 'clear', highContrast)
+    this._paintBtn(dl, s, btns.cancel, '取消', false, this._hoveredBtn === 'cancel', highContrast)
+    this._paintBtn(dl, s, btns.ok, '确认', true, this._hoveredBtn === 'ok', highContrast)
   }
 
   private _paintSwatch(
@@ -772,13 +762,22 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     dl: DrawList,
     style: ColorPickerStyleTokens,
     rect: { x: number; y: number; w: number; h: number },
-    label: string, primary: boolean, hovered: boolean
+    label: string, primary: boolean, hovered: boolean, highContrast: boolean,
   ): void {
     const state = hovered ? 'hovered' : 'normal'
     const bg = resolveBgColor(primary ? style.confirmButtonBg : style.cancelButtonBg, state)
     const text = resolveTextColor(primary ? style.confirmButtonText : style.cancelButtonText, state)
-    dl.fillRect(rect.x, rect.y, rect.w, rect.h, bg, style.borderRadius)
-    dl.strokeRect(rect.x, rect.y, rect.w, rect.h, style.borderColor, 1, style.borderRadius)
+    dl.fillAndStrokeRect(
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      bg,
+      !primary || highContrast ? style.borderColor : undefined,
+      1,
+      style.borderRadius,
+      { hairline: true },
+    )
     dl.fillText(label, rect.x + rect.w / 2, rect.y + rect.h / 2,
       text, style.fontSize, style.fontFamily, 'center', 'middle')
   }
@@ -786,13 +785,12 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
   private _paintBarThumb(ctx: CanvasRenderingContext2D, style: ColorPickerStyleTokens, x: number, y: number, _barH: number): void {
     const rr = style.barThumbRadius
     ctx.save()
-    ctx.shadowColor = 'rgba(0,0,0,0.4)'
-    ctx.shadowBlur = 3
+    prepareCircleShadow(ctx, x, y, rr, rgba(0, 0, 0, 0.4), 3)
     ctx.beginPath()
     ctx.arc(x, y, rr, 0, Math.PI * 2)
     ctx.fillStyle = '#fff'
     ctx.fill()
-    ctx.strokeStyle = 'rgba(0,0,0,0.3)'
+    ctx.strokeStyle = 'rgba(0,0,0,0.32)'
     ctx.lineWidth = 1
     ctx.stroke()
     ctx.restore()
@@ -827,7 +825,6 @@ export class RenderColorPicker extends FocusableControl implements
   private _disabled = false
   private _readonly = false
   private _status: FormFieldStatus = 'default'
-  private _helperText = ''
   private _prefixText = ''
   private _suffixText = ''
   private _popup: ColorPickerPopup
@@ -837,7 +834,7 @@ export class RenderColorPicker extends FocusableControl implements
     undefined
   >()
 
-  constructor(opts: {
+  constructor(opts: RenderBoxOptions & {
     color?: Color
     label?: string
     valueState?: 'value' | 'empty' | 'mixed'
@@ -845,12 +842,11 @@ export class RenderColorPicker extends FocusableControl implements
     disabled?: boolean
     readonly?: boolean
     status?: FormFieldStatus
-    helperText?: string
     prefixText?: string
     suffixText?: string
     onChange?: (color: Color) => void
   }) {
-    super({ disabled: opts.disabled ?? false })
+    super(opts)
     this.color = opts.color ?? { r: 100, g: 149, b: 237, a: 1 }
     this.label = opts.label ?? ''
     this._valueState = opts.valueState ?? 'value'
@@ -858,7 +854,6 @@ export class RenderColorPicker extends FocusableControl implements
     this._disabled = opts.disabled ?? false
     this._readonly = opts.readonly ?? false
     this._status = opts.status ?? 'default'
-    this._helperText = opts.helperText ?? ''
     this._prefixText = opts.prefixText ?? ''
     this._suffixText = opts.suffixText ?? ''
     this.onChange = opts.onChange
@@ -924,14 +919,6 @@ export class RenderColorPicker extends FocusableControl implements
     this.markNeedsPaint()
   }
 
-  get helperText(): string { return this._helperText }
-  set helperText(helperText: string) {
-    if (this._helperText === helperText) return
-    this._helperText = helperText
-    this.markNeedsLayout()
-    this.markNeedsPaint()
-  }
-
   get prefixText(): string { return this._prefixText }
   set prefixText(prefixText: string) {
     if (this._prefixText === prefixText) return
@@ -959,14 +946,15 @@ export class RenderColorPicker extends FocusableControl implements
       x: g.x,
       y: g.y,
       width: this.size.width,
-      height: this._inputTokens(this.currentTheme).height,
+      height: this.size.height,
     }
   }
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const input = this._inputTokens(context.theme)
     const s = this._styleTokens(context.theme)
-    const swatchW = this._triggerSwatchWidth(input, s)
+    const height = Math.max(constraints.minHeight, Math.min(input.height, constraints.maxHeight))
+    const swatchW = this._triggerSwatchWidth(height, s)
     const valueText = this.valueText
     const labelW = this.label
       ? TextMeasurer.measureWidth(this.label, input.fontSize, input.fontFamily)
@@ -980,29 +968,29 @@ export class RenderColorPicker extends FocusableControl implements
     const width = constraints.maxWidth === Infinity
       ? naturalWidth
       : constraints.maxWidth
-    const naturalHeight = measureFormFieldHeight(input, input.height, this.helperText)
     this.size = {
       width: Math.max(constraints.minWidth, width),
-      height: Math.max(constraints.minHeight, naturalHeight),
+      height,
     }
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
+    context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
     const { y } = offset
     const input = this._inputTokens(context.theme)
     const s = this._styleTokens(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, this.size.width, {
+      height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this.isFocused,
       hovered: readonlyVisual ? false : this._interaction.isHovered,
       disabled: this.disabled,
       status: this.status,
-      helperText: this.helperText,
       leadingText: this.label,
       prefixText: this.prefixText,
       suffixText: this.suffixText,
-      reserveTrailingWidth: this._triggerSwatchWidth(input, s),
+      reserveTrailingWidth: this._triggerSwatchWidth(this.size.height, s),
     })
 
     const valueText = this.valueText
@@ -1131,7 +1119,7 @@ export class RenderColorPicker extends FocusableControl implements
 
   hitTest(point: Offset): boolean {
     const g = this.globalOffset
-    const fieldHeight = this._inputTokens(this.currentTheme).height
+    const fieldHeight = this.size.height
     return point.x >= g.x && point.x <= g.x + this.size.width &&
            point.y >= g.y && point.y <= g.y + fieldHeight
   }
@@ -1156,7 +1144,7 @@ export class RenderColorPicker extends FocusableControl implements
   }
 
   private _syncReadonlyFocusRegistration(): void {
-    if (typeof window === 'undefined') return
+    if (!FocusManager.available) return
     if (this.readonly) {
       FocusManager.instance.unregister(this)
       return
@@ -1172,7 +1160,7 @@ export class RenderColorPicker extends FocusableControl implements
     return deriveColorPickerStyle(theme)
   }
 
-  private _triggerSwatchWidth(input: TextInputStyleTokens, style: ColorPickerStyleTokens): number {
-    return Math.max(input.height, input.height * style.triggerSwatchWidthFactor)
+  private _triggerSwatchWidth(height: number, style: ColorPickerStyleTokens): number {
+    return Math.max(height, height * style.triggerSwatchWidthFactor)
   }
 }

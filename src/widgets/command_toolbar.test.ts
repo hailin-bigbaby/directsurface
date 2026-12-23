@@ -13,6 +13,83 @@ const constraints = {
 }
 
 describe('RenderCommandToolbar', () => {
+  it('cancels a press across managers and follows subsequent changes in a replacement registry', async () => {
+    const calls: string[] = []
+    const a = new CommandManager()
+    const b = new CommandManager()
+    const first = new AppContextRegistry(undefined, [[commandManagerContextKey, a]])
+    const second = new AppContextRegistry(undefined, [[commandManagerContextKey, b]])
+    const owner = new PipelineOwner({ appContext: first })
+    a.register({ id: 'save', title: 'Save', execute: () => calls.push('A') })
+    b.register({ id: 'save', title: 'Save', execute: () => calls.push('B') })
+    const toolbar = new RenderCommandToolbar({
+      groups: [{ id: 'doc', slot: 'leading', items: [{ kind: 'command', commandId: 'save' }] }],
+    })
+    toolbar.attach(owner)
+    toolbar.layout(constraints)
+    const rect = toolbar.itemRect('save')!
+    const position = { x: rect.x + 4, y: rect.y + 4 }
+    toolbar.onPointerDown({ pointerId: 1, type: 'down', position })
+    owner.setAppContext(second)
+    toolbar.onPointerUp({ pointerId: 1, type: 'up', position })
+    await Promise.resolve()
+    expect(calls).toEqual([])
+    toolbar.onPointerDown({ pointerId: 2, type: 'down', position })
+    toolbar.onPointerUp({ pointerId: 2, type: 'up', position })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls).toEqual(['B'])
+    second.delete(commandManagerContextKey)
+    expect(toolbar.groups).toEqual([])
+    toolbar.dispose()
+    first.dispose()
+    second.dispose()
+    a.dispose()
+    b.dispose()
+  })
+
+  it.each(['reattach', 'replace'])('does not reuse a previous manager with the same version on %s', async mode => {
+    const a = new CommandManager()
+    const b = new CommandManager()
+    const oldAction = vi.fn()
+    const newAction = vi.fn()
+    let allowed = false
+    a.register({ id: 'save', title: 'A', execute: oldAction })
+    b.register({ id: 'save', title: 'B', enabled: () => allowed, execute: newAction })
+    const first = new AppContextRegistry(undefined, [[commandManagerContextKey, a]])
+    const second = new AppContextRegistry(undefined, [[commandManagerContextKey, b]])
+    const toolbar = new RenderCommandToolbar({
+      groups: [{ id: 'doc', slot: 'leading', items: [{ kind: 'command', commandId: 'save' }] }],
+    })
+    toolbar.attach(new PipelineOwner({ appContext: first }))
+    toolbar.layout(constraints)
+    const previous = toolbar.groups[0]!.items[0]!
+    expect(previous).toMatchObject({ label: 'A', disabled: false })
+    if (mode === 'reattach') {
+      toolbar.detach()
+      toolbar.attach(new PipelineOwner({ appContext: second }))
+      toolbar.layout({ ...constraints, maxWidth: 310 })
+    } else {
+      first.set(commandManagerContextKey, b)
+    }
+    expect(toolbar.groups[0]!.items[0]).toMatchObject({ label: 'B', disabled: true })
+    if (previous.kind === 'button') previous.onClick?.()
+    allowed = true
+    b.invalidate()
+    toolbar.layout(constraints)
+    const rect = toolbar.itemRect('save')!
+    const position = { x: rect.x + 4, y: rect.y + 4 }
+    toolbar.onPointerDown({ pointerId: 1, type: 'down', position })
+    toolbar.onPointerUp({ pointerId: 1, type: 'up', position })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(oldAction).not.toHaveBeenCalled()
+    expect(newAction).toHaveBeenCalledOnce()
+    toolbar.dispose()
+    a.dispose()
+    b.dispose()
+    first.dispose()
+    second.dispose()
+  })
+
   it('resolves command state into toolbar items', () => {
     const manager = new CommandManager({
       permissionService: {

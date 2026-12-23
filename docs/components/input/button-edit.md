@@ -1,6 +1,8 @@
 # ButtonEdit 带动作按钮的文本输入
 
-> **通用布局能力**：`RenderButtonEdit` 支持 `width`、`height`、min/max、`margin` 和槽位对齐；`fieldHeight` 只控制输入主体高度。详见[组件通用布局属性](../common-layout-properties.md)。
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
+> **通用布局能力**：`RenderButtonEdit` 支持 `width`、`height`、min/max、`margin` 和槽位对齐。详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderButtonEdit` 是尾部带一个或多个动作按钮的单行文本输入。它适合“值仍然是文本，但需要从外部选择、查找、生成或打开”的业务字段，例如文件路径、项目编码、模板名称和对象引用。
 
@@ -152,18 +154,16 @@ const buttons: ButtonEditButton[] = [
 | `readonly` | `boolean` | `false` | 文本只读；尾部动作仍然可以使用。 |
 | `disabled` | `boolean` | `false` | 禁用整个字段，包括文本和全部动作按钮。 |
 | `status` | `FormFieldStatus` | `'default'` | 字段状态色。 |
-| `helperText` | `string` | `''` | 字段下方的帮助或错误文字。 |
 | `prefixText` | `string` | `''` | 输入区域左侧固定文本。 |
 | `suffixText` | `string` | `''` | 输入区域右侧固定文本。 |
 | `clearable` | `boolean` | `false` | 有值、非只读、非禁用时显示清除按钮。 |
 | `maxLength` | `number` | `undefined` | 最大文本长度。 |
-| `fieldHeight` | `number` | 主题默认高度 | 输入主体高度，不包含 `helperText`。 |
 
 `buttons` 是必填配置，但可以传入 `[]`。如果确定不需要任何尾部动作，应直接使用 `RenderTextBox`，避免让组件名称误导维护者。
 
 ## 属性和方法
 
-`RenderButtonEdit` 继承 `RenderTextBox`，所以 `value`、`placeholder`、`readonly`、`disabled`、`status`、`helperText`、`clearable`、`maxLength`、`isFocused`、`reset()`、`focusIn()` 和 `focusOut()` 等 API 与 TextBox 一致。
+`RenderButtonEdit` 继承 `RenderTextBox`，所以 `value`、`placeholder`、`readonly`、`disabled`、`status`、`clearable`、`maxLength`、`isFocused`、`reset()`、`focusIn()` 和 `focusOut()` 等 API 与 TextBox 一致。
 
 新增的公开属性：
 

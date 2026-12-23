@@ -41,7 +41,7 @@ export class CommandShortcutController implements Disposable {
       })
       if (!state.visible || !state.enabled) continue
       event.preventDefault()
-      void this._options.commandManager.execute(command.id, {
+      this._options.commandManager.executeFromUI(command.id, {
         source,
         trigger: 'keyboard',
         event,

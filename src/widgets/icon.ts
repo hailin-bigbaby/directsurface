@@ -117,6 +117,7 @@ function fillFluentPathIcon(
     pathCache.set(pathData, path)
   }
   const ctx = context.ctx
+  if (typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function') return false
   ctx.save()
   ctx.fillStyle = colorToCSS(color)
   ctx.translate(x, y)
@@ -158,6 +159,13 @@ export function paintIconGlyph(context: PaintContext, options: PaintIconGlyphOpt
   const inset = size * 0.22
   const fluentPathIcon = resolveFluentPathIcon(name, size)
   if (fluentPathIcon && fillFluentPathIcon(context, color, x, y, size, fluentPathIcon.viewBoxSize, fluentPathIcon.pathData)) {
+    return
+  }
+
+  if (fluentPathIcon && options.strokeWidth === undefined &&
+      typeof context.ctx.bezierCurveTo === 'function' && typeof context.ctx.scale === 'function' &&
+      typeof context.ctx.translate === 'function') {
+    paintCatalogPath(context, fluentPathIcon, x, y, size, color)
     return
   }
 
@@ -331,6 +339,35 @@ export function paintIconGlyph(context: PaintContext, options: PaintIconGlyphOpt
       dl.line(x + size * 0.24, y + size * 0.38, x + size * 0.14, centerY, color, strokeWidth)
       dl.line(x + size * 0.24, y + size * 0.62, x + size * 0.14, centerY, color, strokeWidth)
       return
+    case 'database':
+      strokeIconPath(context, color, strokeWidth, ctx => {
+        const left = x + size * 0.18
+        const right = x + size * 0.82
+        const top = y + size * 0.24
+        const bottom = y + size * 0.73
+        const curve = size * 0.18
+        ctx.moveTo(left, top)
+        ctx.bezierCurveTo(left, top - curve, right, top - curve, right, top)
+        ctx.bezierCurveTo(right, top + curve, left, top + curve, left, top)
+        ctx.lineTo(left, bottom)
+        ctx.bezierCurveTo(left, bottom + curve, right, bottom + curve, right, bottom)
+        ctx.lineTo(right, top)
+      })
+      return
+    case 'text-field':
+      paintLetterIcon(context, 'T', x, y, size, color, 600)
+      return
+    case 'braces':
+      paintLetterIcon(context, '{}', x, y, size, color, 600)
+      return
+    case 'checkbox':
+      dl.strokeRect(x + inset, y + inset, size - inset * 2, size - inset * 2, color, strokeWidth, 1)
+      return
+    case 'question-circle':
+      dl.strokeCircle(centerX, centerY, size * 0.39, color, strokeWidth)
+      paintLetterIcon(context, '?', x, y, size, color)
+      return
+    case 'list':
     case 'list-bullets':
       dl.fillCircle(x + size * 0.2, y + size * 0.3, size * 0.035, color)
       dl.fillCircle(x + size * 0.2, y + size * 0.5, size * 0.035, color)
@@ -383,6 +420,40 @@ export function paintIconGlyph(context: PaintContext, options: PaintIconGlyphOpt
       dl.line(x + size * 0.7, y + size * 0.3, x + size * 0.3, y + size * 0.7, color, strokeWidth)
       return
   }
+  paintCatalogPath(context, fluentPathIcon, x, y, size, color)
+}
+
+// Generated catalog glyphs use absolute move, line, horizontal, vertical, cubic and close commands.
+const catalogCommands = new WeakMap<IconPathDefinition, { op: string; args: number[] }[]>()
+
+function paintCatalogPath(context: PaintContext, glyph: IconPathDefinition, x: number, y: number, size: number, color: Color): void {
+  let commands = catalogCommands.get(glyph)
+  if (!commands) {
+    commands = Array.from(glyph.pathData.matchAll(/([MCLHVZ])([^MCLHVZ]*)/g), ([, op, values]) => ({
+      op: op!, args: (values!.match(/-?(?:\d*\.\d+|\d+)/g) ?? []).map(Number),
+    }))
+    catalogCommands.set(glyph, commands)
+  }
+  const ctx = context.ctx
+  if (typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function') return
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.scale(size / glyph.viewBoxSize, size / glyph.viewBoxSize)
+  ctx.fillStyle = colorToCSS(color)
+  ctx.beginPath()
+  let px = 0, py = 0
+  for (const { op, args } of commands) {
+    switch (op) {
+      case 'M': ctx.moveTo(px = args[0]!, py = args[1]!); break
+      case 'L': ctx.lineTo(px = args[0]!, py = args[1]!); break
+      case 'H': ctx.lineTo(px = args[0]!, py); break
+      case 'V': ctx.lineTo(px, py = args[0]!); break
+      case 'C': ctx.bezierCurveTo(args[0]!, args[1]!, args[2]!, args[3]!, px = args[4]!, py = args[5]!); break
+      case 'Z': ctx.closePath(); break
+    }
+  }
+  ctx.fill()
+  ctx.restore()
 }
 
 function resolveFluentPathIcon(name: IconName, size: number): IconPathDefinition {

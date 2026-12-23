@@ -1,5 +1,5 @@
 import { pushSurfaceInnerClip } from './surface_appearance'
-import { FocusManager } from '../core/focus_manager'
+import { FocusManager, FocusRegistration } from '../core/focus_manager'
 import type { Focusable } from '../core/focus_manager'
 import type { CopyableSelection } from '../core/clipboard'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
@@ -46,7 +46,7 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
   private _hoveredKey = ''
   private _focusedIndex = -1
   private _focused = false
-  private _focusRegistered = false
+  private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && this.visible)
   private _disabled: boolean
   private _scroll = new ScrollController()
   private readonly _vScrollbarController = new ScrollbarAxisController('vertical')
@@ -77,7 +77,7 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
     this._copyable = options.copyable ?? true
     this._copyText = options.copyText
     this._syncItemsState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   get items(): ListViewItem<T>[] { return this._items }
@@ -102,7 +102,7 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
     if (this._disabled === disabled) return
     this._disabled = disabled
     if (disabled) this._clearInteractionState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
     this.markNeedsPaint()
   }
 
@@ -440,16 +440,13 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
   }
 
   override dispose(): void {
-    if (this._focusRegistered && typeof window !== 'undefined') {
-      FocusManager.instance.unregister(this)
-      this._focusRegistered = false
-    }
+    this._focusRegistration.release()
     super.dispose()
   }
 
   protected override onVisibilityChanged(_visible: boolean): void {
     if (!this.visible) this._clearInteractionState()
-    this._syncFocusRegistration()
+    this._focusRegistration.refresh()
   }
 
   private _containsKey(key: string): boolean {
@@ -488,21 +485,6 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
     this.setHoveredKey('')
     this._focusedIndex = -1
     this._vScrollbarController.reset()
-  }
-
-  private _syncFocusRegistration(): void {
-    if (typeof window === 'undefined') return
-    if (this.disabled || !this.visible) {
-      if (this._focusRegistered) {
-        FocusManager.instance.unregister(this)
-        this._focusRegistered = false
-      }
-      return
-    }
-    if (!this._focusRegistered) {
-      FocusManager.instance.register(this)
-      this._focusRegistered = true
-    }
   }
 
   private _moveFocus(delta: number): void {

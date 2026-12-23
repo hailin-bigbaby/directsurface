@@ -10,6 +10,7 @@ import {
   deriveScrollbarStyle,
   deriveTableRowStyle,
   resolveBgColor,
+  resolveMutedSortArrowColor,
   resolveTextColor,
   type TableRowStyleTokens,
   type ScrollbarStyleTokens,
@@ -312,6 +313,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
             color: resolveTextColor(s.headerTextState, headerState),
             fontSize: s.fontSize,
             fontFamily: s.fontFamily,
+            fontWeight: 600,
           })
         }
 
@@ -320,12 +322,14 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
           const arrowY = y + this.headerHeight / 2
           const arrowColor = resolveTextColor(s.headerArrowText, isSortedColumn ? 'selected' : 'normal')
           if (this._sortState.key === col.key && this._sortState.order === 'asc') {
-            this._drawArrow(dl, arrowX, arrowY, 'up', arrowColor)
+            dl.chevron(arrowX, arrowY, 'up', arrowColor)
           } else if (this._sortState.key === col.key && this._sortState.order === 'desc') {
-            this._drawArrow(dl, arrowX, arrowY, 'down', arrowColor)
+            dl.chevron(arrowX, arrowY, 'down', arrowColor)
           } else {
-            this._drawArrow(dl, arrowX, arrowY - 3, 'up', arrowColor)
-            this._drawArrow(dl, arrowX, arrowY + 3, 'down', arrowColor)
+            const headerBg = resolveBgColor(s.headerBgState, headerState)
+            const mutedArrowColor = resolveMutedSortArrowColor(context.theme, arrowColor, headerBg)
+            dl.chevron(arrowX, arrowY - 2.6, 'up', mutedArrowColor)
+            dl.chevron(arrowX, arrowY + 2.6, 'down', mutedArrowColor)
           }
         }
 
@@ -466,25 +470,6 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
     dl.popClip()
     // The frame owns the perimeter and must remain above all content and gutters.
     dl.strokeRect(x, y, w, h, s.windowBorder, 1, s.frameRounding)
-  }
-
-  private _drawArrow(dl: DrawList, x: number, y: number, dir: 'up' | 'down', color: Color): void {
-    const ctx = (dl as any).ctx as CanvasRenderingContext2D
-    ctx.save()
-    ctx.fillStyle = `rgba(${color.r},${color.g},${color.b},${color.a})`
-    ctx.beginPath()
-    if (dir === 'up') {
-      ctx.moveTo(x, y - 3)
-      ctx.lineTo(x - 4, y + 2)
-      ctx.lineTo(x + 4, y + 2)
-    } else {
-      ctx.moveTo(x, y + 3)
-      ctx.lineTo(x - 4, y - 2)
-      ctx.lineTo(x + 4, y - 2)
-    }
-    ctx.closePath()
-    ctx.fill()
-    ctx.restore()
   }
 
   // ---- 交互 ----

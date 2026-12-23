@@ -55,6 +55,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
   set currentPage(value: number) {
     const next = this._normalizePage(value)
     if (next === this._currentPage) return
+    this._pressedIndex = -1
     this._currentPage = next
     this.markNeedsLayout()
   }
@@ -63,6 +64,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
   set totalPages(value: number) {
     const next = Math.max(1, Math.floor(value) || 1)
     if (next === this._totalPages) return
+    this._pressedIndex = -1
     this._totalPages = next
     this._currentPage = this._normalizePage(this._currentPage)
     this.markNeedsLayout()
@@ -72,10 +74,8 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const style = derivePaginationStyle(context.theme)
-    const width = this._segments(context.theme).reduce((sum, segment, index, segments) => {
-      const segmentWidth = this._segmentWidth(style, context.theme.fontFamily, segment)
-      return sum + segmentWidth + (index < segments.length - 1 ? style.itemGap : 0)
-    }, 0)
+    const last = this._segmentRects(style, context.theme.fontFamily).at(-1)
+    const width = last ? last.x + last.width : 0
     this.size = constrainSize(constraints, {
       width,
       height: style.height,
@@ -83,18 +83,18 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
-    const style = derivePaginationStyle(context.theme)
+    const theme = this.themeForLayoutMetrics(context.theme)
+    const style = derivePaginationStyle(theme)
+    const colors = derivePaginationStyle(context.theme)
     const dl = new DrawList(context)
-    const segments = this._segments(context.theme)
-    const rects = this._segmentRects(style, context.theme.fontFamily)
+    const rects = this._segmentRects(style, theme.fontFamily)
     const { x, y } = offset
 
-    dl.fillRect(x, y, this.size.width, this.size.height, style.backgroundColor, style.borderRadius)
-    dl.strokeRect(x, y, this.size.width, this.size.height, style.borderColor, 1, style.borderRadius)
+    dl.fillRect(x, y, this.size.width, this.size.height, colors.backgroundColor, style.borderRadius)
+    dl.strokeRect(x, y, this.size.width, this.size.height, colors.borderColor, 1, style.borderRadius)
 
-    for (let index = 0; index < segments.length; index += 1) {
-      const segment = segments[index]!
-      const rect = rects[index]!
+    for (const rect of rects) {
+      const { segment, index } = rect
       const segX = x + rect.x
       const isInteractive = segment.kind === 'prev' || segment.kind === 'next' || segment.kind === 'page'
       if (isInteractive) {
@@ -106,7 +106,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
           pressed: this._pressedIndex === index && this._hoveredIndex === index,
           focused: this.isFocusVisible && this._hoveredIndex === index,
         }
-        dl.fillRect(segX, y + 2, rect.width, this.size.height - 4, resolveBgColor(style.itemBg, state), style.borderRadius)
+        dl.fillRect(segX, y + 2, rect.width, this.size.height - 4, resolveBgColor(colors.itemBg, state), style.borderRadius)
         if (this.isFocused && this._hoveredIndex === index && !this.isDisabled && !interactive.disabled) {
           paintFocusRing(dl, context.theme.focusBorder, segX, y + 2, rect.width, this.size.height - 4, style.borderRadius)
         }
@@ -114,7 +114,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
           segment.label,
           segX + rect.width / 2,
           y + this.size.height / 2,
-          resolveTextColor(style.itemText, state),
+          resolveTextColor(colors.itemText, state),
           style.fontSize,
           style.fontFamily,
           'center',
@@ -125,7 +125,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
           segment.label,
           segX,
           y + this.size.height / 2,
-          style.summaryText,
+          colors.summaryText,
           style.fontSize,
           style.fontFamily,
           'left',
@@ -136,7 +136,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
           segment.label,
           segX + rect.width / 2,
           y + this.size.height / 2,
-          style.summaryText,
+          colors.summaryText,
           style.fontSize,
           style.fontFamily,
           'center',
@@ -153,10 +153,9 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
       return
     }
     this.requestFocus()
-    const index = this._segmentIndexAt(event.position.x)
-    if (index < 0) return
-    const segment = this._segments(this.currentTheme)[index]
-    if (!segment || segment.kind === 'ellipsis' || segment.kind === 'summary' || segment.disabled) return
+    const hit = this._segmentAt(event.position.x)
+    if (!hit || hit.segment.disabled) return
+    const { index } = hit
     this._hoveredIndex = index
     this._pressedIndex = index
     this.markNeedsPaint()
@@ -171,7 +170,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
       }
       return
     }
-    const index = this._segmentIndexAt(event.position.x)
+    const index = this._segmentAt(event.position.x)?.index ?? -1
     if (index !== this._hoveredIndex) {
       this._hoveredIndex = index
       this.markNeedsPaint()
@@ -182,10 +181,8 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
     if (this._pressedIndex < 0) return
     const pressedIndex = this._pressedIndex
     this._pressedIndex = -1
-    const releasedIndex = this.hitTest(event.position)
-      ? this._segmentIndexAt(event.position.x)
-      : -1
-    if (releasedIndex === pressedIndex) this._activateSegment(pressedIndex)
+    const hit = this.hitTest(event.position) ? this._segmentAt(event.position.x) : undefined
+    if (hit?.index === pressedIndex) this._activateSegment(hit.segment)
     this.markNeedsPaint()
   }
 
@@ -244,15 +241,13 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
   private _goToPage(page: number): void {
     const next = this._normalizePage(page)
     if (next === this._currentPage) return
+    this._pressedIndex = -1
     this._currentPage = next
     this.onChange?.(next)
     this.markNeedsLayout()
   }
 
-  private _activateSegment(index: number): void {
-    if (this.isDisabled) return
-    const segment = this._segments(this.currentTheme)[index]
-    if (!segment) return
+  private _activateSegment(segment: InteractiveSegment): void {
     if (segment.kind === 'prev') {
       if (!segment.disabled) this._goToPage(this._currentPage - 1)
       return
@@ -266,30 +261,24 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
     }
   }
 
-  private _segmentIndexAt(globalX: number): number {
-    if (this.isDisabled) return -1
-    const style = derivePaginationStyle(this.currentTheme)
-    const rects = this._segmentRects(style, this.currentTheme.fontFamily)
+  private _segmentAt(globalX: number) {
+    if (this.isDisabled) return
+    const theme = this.themeForLayoutMetrics()
     const localX = globalX - this.globalOffset.x
-    for (let index = 0; index < rects.length; index += 1) {
-      const rect = rects[index]!
-      const segment = this._segments(this.currentTheme)[index]!
+    for (const { segment, index, x, width } of this._segmentRects(derivePaginationStyle(theme), theme.fontFamily)) {
       if (segment.kind === 'ellipsis' || segment.kind === 'summary') continue
-      if (localX >= rect.x && localX <= rect.x + rect.width) return index
+      if (localX >= x && localX < x + width) return { segment, index }
     }
-    return -1
   }
 
-  private _segmentRects(style: PaginationStyleTokens, fontFamily: string): Array<{ x: number; width: number }> {
-    const segments = this._segments(this.currentTheme)
-    const rects: Array<{ x: number; width: number }> = []
+  private _segmentRects(style: PaginationStyleTokens, fontFamily: string) {
     let x = 0
-    for (let index = 0; index < segments.length; index += 1) {
-      const width = this._segmentWidth(style, fontFamily, segments[index]!)
-      rects.push({ x, width })
-      x += width + (index < segments.length - 1 ? style.itemGap : 0)
-    }
-    return rects
+    return this._segments().map((segment, index) => {
+      const width = this._segmentWidth(style, fontFamily, segment)
+      const rect = { segment, index, x, width }
+      x += width + style.itemGap
+      return rect
+    })
   }
 
   private _segmentWidth(style: PaginationStyleTokens, fontFamily: string, segment: PaginationSegment): number {
@@ -299,7 +288,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
     return Math.max(style.minItemWidth, textWidth + style.itemPaddingH * 2)
   }
 
-  private _segments(theme = this.currentTheme): PaginationSegment[] {
+  private _segments(): PaginationSegment[] {
     const pages = this._visiblePages()
     const segments: PaginationSegment[] = [
       { kind: 'prev', label: '上一页', disabled: this._currentPage <= 1 },

@@ -1,6 +1,7 @@
+import { formatPropertyValue } from '../core/property_display'
+import { colorToHex, parseHexColor } from '../rendering/paint_color'
 import type { PopupAnchorTarget } from '../core/popup_anchor'
 import type { Rect } from '../core/render_object'
-import type { Color } from '../theme/theme'
 import { formatISOCalendarDate, parseISOCalendarDate } from './calendar_date'
 import { ColorPickerPopup } from './color_picker'
 import { DatePickerPopup } from './date_picker'
@@ -142,7 +143,7 @@ export class PropertyGridPopupEditors {
       value: enumToken(index),
       label: item.label,
     }))
-    const selectedIndex = items.findIndex(item => propertyGridValueText(item.value) === state.row.value)
+    const selectedIndex = items.findIndex(item => formatPropertyValue(item.value) === state.row.value)
     this._enumPopup.open({
       options,
       selectedValue: selectedIndex >= 0 ? enumToken(selectedIndex) : '',
@@ -173,13 +174,13 @@ export class PropertyGridPopupEditors {
   }
 
   private _openColor(state: PropertyGridPopupEditState): boolean {
-    const color = parsePropertyGridColor(state.row.value) ?? { r: 17, g: 24, b: 39, a: 1 }
+    const color = parseHexColor(state.row.value) ?? { r: 17, g: 24, b: 39, a: 1 }
     this._colorPopup.open({
       color,
       anchor: this._anchor(state),
       onConfirm: next => {
         const current = this._current(state.sessionKey)
-        return current ? this._commitCurrent(current, colorToPropertyGridHex(next), colorToPropertyGridHex(next)) : false
+        return current ? this._commitCurrent(current, colorToHex(next), colorToHex(next)) : false
       },
       onCancel: () => {},
       clearable: state.row.clearable,
@@ -270,34 +271,4 @@ function enumIndex(token: string): number | undefined {
   if (!match) return undefined
   const index = Number(match[1])
   return Number.isInteger(index) ? index : undefined
-}
-
-function propertyGridValueText(value: unknown): string {
-  if (value === undefined || value === null) return ''
-  if (typeof value === 'string') return value
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
-}
-
-function parsePropertyGridColor(value: string): Color | undefined {
-  const match = /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(value.trim())
-  if (!match) return undefined
-  const hex = match[1]!
-  return {
-    r: Number.parseInt(hex.slice(0, 2), 16),
-    g: Number.parseInt(hex.slice(2, 4), 16),
-    b: Number.parseInt(hex.slice(4, 6), 16),
-    a: hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1,
-  }
-}
-
-function colorToPropertyGridHex(color: Color): string {
-  const hex = (value: number): string => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')
-  const alpha = Math.max(0, Math.min(1, color.a))
-  const base = `#${hex(color.r)}${hex(color.g)}${hex(color.b)}`
-  return alpha < 1 ? `${base}${hex(alpha * 255)}` : base
 }

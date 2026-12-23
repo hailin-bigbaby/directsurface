@@ -472,6 +472,63 @@ describe('AppOverlayService.showModalWindow', () => {
     service.dispose()
   })
 
+  it('removes the dialog scope beneath a persistent loading popup and restores the host', async () => {
+    const service = new AppOverlayService()
+    const host = new RenderWindow({ title: 'Host' })
+    const dialog = new RenderWindow({ title: 'Dialog' })
+    const focus = FocusManager.instance
+    service.bindWindowHost(host)
+    service.bindModalWindowHost(createModalWindowHost().host)
+    focus.register(host)
+    focus.setFocus(host)
+    try {
+      const done = service.showModalWindow(dialog)
+      const loading = service.showLoading('Working')
+      dialog.closeWithResult(true)
+      await expect(done).resolves.toBe(true)
+      expect(focus.hasModalScope).toBe(false)
+      expect(PopupManager.instance.blocksWindowInput).toBe(true)
+      expect(focus.current).toBeNull()
+      loading.close()
+      expect(focus.scopeStack).toHaveLength(1)
+      expect(focus.current).toBe(host)
+    } finally {
+      service.dispose()
+      host.dispose()
+    }
+  })
+
+  it.each(['dialog', 'loading'])('restores focus when loading opens before a dialog and %s closes first', async first => {
+    const service = new AppOverlayService()
+    const host = new RenderWindow({ title: 'Host' })
+    const dialog = new RenderWindow({ title: 'Dialog' })
+    const focus = FocusManager.instance
+    service.bindWindowHost(host)
+    service.bindModalWindowHost(createModalWindowHost().host)
+    focus.register(host)
+    focus.setFocus(host)
+    try {
+      const loading = service.showLoading('Working')
+      const done = service.showModalWindow(dialog)
+      expect(focus.current).toBeNull()
+      if (first === 'loading') {
+        loading.close()
+        expect(focus.current).toBe(dialog)
+      }
+      dialog.closeWithResult(true)
+      await expect(done).resolves.toBe(true)
+      if (first === 'dialog') {
+        expect(focus.current).toBeNull()
+        loading.close()
+      }
+      expect(focus.scopeStack).toHaveLength(1)
+      expect(focus.current).toBe(host)
+    } finally {
+      service.dispose()
+      host.dispose()
+    }
+  })
+
   it('disposes and unowns a modal window when closed without a runtime host wrapper', async () => {
     const service = new AppOverlayService()
     const hostWindow = new RenderWindow({ title: 'Host' })

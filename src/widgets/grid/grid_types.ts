@@ -1,6 +1,7 @@
 import type { RenderObject } from '../../core/render_object'
 import type { BoxConstraints, Offset } from '../../core/render_object'
 import type { RenderBoxOptions } from '../../layout/render_box'
+import type { SurfaceAppearance } from '../surface_appearance'
 import type { Color, ResolvedTheme } from '../../theme/theme'
 import type { DropdownOption } from '../dropdown'
 import type { TimePrecision } from '../time_value'
@@ -560,6 +561,7 @@ export interface DataGridOptions<T extends Record<string, any>> extends RenderBo
   sortable?: boolean
   reorderableColumns?: boolean
   reserveScrollbars?: boolean
+  appearance?: SurfaceAppearance
   getCellDisplayText?: (args: GridCellDisplayTextArgs<T>) => string | null | undefined
   getGroupDisplayText?: (args: GridGroupDisplayTextArgs<T>) => string | null | undefined
   resolveRowStyle?: (args: GridRowStyleArgs<T>) => GridRowStyleOverride | null | undefined

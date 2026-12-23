@@ -1,3 +1,5 @@
+import { observeFontChanges } from '../core/font_changes'
+import { unionRect } from '../core/geometry'
 import { sanitizeDiagnosticValue as sanitizePaintRequestDetail } from './diagnostic_value'
 import { DisposableBag } from '../core/disposable'
 import { FocusManager } from '../core/focus_manager'
@@ -301,7 +303,9 @@ function dataUrlToBlob(dataUrl: string): Blob {
 
 export class RuntimeHost {
   readonly canvas: HTMLCanvasElement
-  readonly dpr: number
+  private _dpr: number
+  private readonly _fixedDpr: boolean
+  get dpr(): number { return this._dpr }
   readonly compositor: Compositor
   readonly dispatcher: EventDispatcher
   readonly frameScheduler: FrameScheduler
@@ -345,7 +349,8 @@ export class RuntimeHost {
 
   constructor(opts: RuntimeHostOptions) {
     this.canvas = opts.canvas
-    this.dpr = opts.dpr ?? (window.devicePixelRatio || 1)
+    this._fixedDpr = opts.dpr !== undefined
+    this._dpr = opts.dpr ?? (window.devicePixelRatio || 1)
     this._getViewportSize = opts.getViewportSize ?? (() => ({ width: window.innerWidth, height: window.innerHeight }))
     this._onResize = opts.onResize
     this._onFrame = opts.onFrame
@@ -438,8 +443,8 @@ export class RuntimeHost {
       this.markLayerDirty('tooltip')
       this.scheduleFrame('popup-manager')
     })
-    PopupManager.instance.setContextProvider((anchorRoot, anchorMode) =>
-      this._createPopupContext(anchorRoot, anchorMode))
+    PopupManager.instance.setContextProvider((anchorRoot, anchorMode, popup) =>
+      this._createPopupContext(anchorRoot, anchorMode, popup?.paintInAllWindows))
     PopupManager.instance.setAnchorRootProvider(() => this._preferredPopupAnchorRoot())
     this._tooltipManager = new TooltipManager()
     TooltipService.installCurrent(this._tooltipManager)
@@ -485,10 +490,31 @@ export class RuntimeHost {
     this._disposables.add(() => document.removeEventListener('visibilitychange', syncAnimationVisibility))
     syncAnimationVisibility()
     this._disposables.addDisposable(this.dispatcher)
+    this._disposables.add(observeFontChanges(this.canvas.ownerDocument?.fonts ?? document.fonts, () => {
+      if (this._disposed) return
+      for (const root of this.getRoots()) root.markNeedsLayout()
+      this.markAllLayersDirty()
+      this.scheduleLayout('fonts-changed')
+    }))
     this._disposables.listen(window, 'resize', () => {
       this.resize()
       this.scheduleLayout('window-resize')
     })
+    if (!this._fixedDpr && typeof window.matchMedia === 'function') {
+      let query: MediaQueryList
+      const watch = () => {
+        query?.removeEventListener?.('change', watch)
+        if (this._disposed) return
+        if (this.dpr !== (window.devicePixelRatio || 1)) {
+          this.resize()
+          this.scheduleLayout('device-pixel-ratio')
+        }
+        query = window.matchMedia(`(resolution: ${this.dpr}dppx)`)
+        query?.addEventListener?.('change', watch)
+      }
+      watch()
+      this._disposables.add(() => query?.removeEventListener?.('change', watch))
+    }
     this._disposables.listen(window, 'contextmenu', event => this._handleWindowContextMenu(event), { capture: true })
     this._disposables.listen(window, 'beforeunload', () => this.dispose())
   }
@@ -526,12 +552,24 @@ export class RuntimeHost {
   }
 
   setModalWindows(windows: readonly RenderWindow[], _source?: RenderWindow, focusWindow?: RenderWindow): void {
+    const previous = this.activeModalWindow
     this._modalWindows = [...windows].filter(window => !window.disposed)
     this._moveModalWindowsToFront()
     const topModal = this.activeModalWindow
+    const stack = this._modalWindows
+    if (topModal && topModal !== previous) {
+      this.dispatcher.cancelOverlayPointers()
+      if (this._disposed || stack !== this._modalWindows) return
+    }
     if (topModal) {
       for (const root of this.dispatcher.getRoots()) {
+        if (root === topModal || (root instanceof RenderWindow && root.isOwnedBy(topModal))) continue
+        this.dispatcher.cancelPointersForRoot(root)
+        if (this._disposed || stack !== this._modalWindows) return
+      }
+      for (const root of this.dispatcher.getRoots()) {
         if (root instanceof RenderWindow && root !== (focusWindow ?? topModal)) root.focusOut()
+        if (this._disposed || stack !== this._modalWindows) return
       }
       FocusManager.instance.setFocus(focusWindow ?? topModal)
     }
@@ -1064,19 +1102,18 @@ export class RuntimeHost {
     let transientPaintMs = 0
     let compositeMs = 0
     let completed = false
-    let animationFailed = false
-    let animationError: unknown
+    let updateFailure: { error: unknown } | undefined
 
     try {
       this._flushingFrameCommits = true
       try {
-        this.pipelineOwner.flushFrameCommits()
-        if (timestamp !== undefined) {
-          try { this.animationClock.tick(timestamp) }
-          catch (error) { animationFailed = true; animationError = error }
-        }
+        updateFailure = this.pipelineOwner.flushFrameUpdates(timestamp)
       } finally {
         this._flushingFrameCommits = false
+      }
+      if (this._disposed) {
+        if (updateFailure) throw updateFailure.error
+        return
       }
       layoutNeeded = this.frameScheduler.layoutNeeded
       if (this.consumeLayoutNeeded()) {
@@ -1114,7 +1151,7 @@ export class RuntimeHost {
           layerCount: this.compositor.getLayerOrder().length,
         })
       }
-      if (animationFailed) throw animationError
+      if (updateFailure) throw updateFailure.error
     } finally {
       this._renderingFrame = false
       if (completed && !this._disposed) {
@@ -1123,13 +1160,14 @@ export class RuntimeHost {
         } catch (error) {
           // Failed predicates have been removed; let remaining subscriptions recover next frame.
           if (this.animationClock.subscriberCount > 0) this.scheduleFrame('animation:recover')
-          throw animationFailed ? animationError : error
+          throw updateFailure ? updateFailure.error : error
         }
       }
     }
   }
 
   resize(): RuntimeSize {
+    if (!this._fixedDpr) this._dpr = window.devicePixelRatio || 1
     const size = this._resizeCanvasElement()
     this.performanceMonitor.setViewport(size)
     this.compositor.resize(size.width, size.height, size.dpr)
@@ -1541,7 +1579,15 @@ export class RuntimeHost {
   private _createPopupContext(
     explicitAnchorRoot?: RenderObject,
     anchorMode: PopupAnchorMode = 'stable',
+    global = false,
   ): PopupContext {
+    // All Web windows share a canvas. A global overlay must not follow the hovered root.
+    if (global) return {
+      theme: this.pipelineOwner.theme,
+      animationClock: this.animationClock,
+      viewport: { ...this._canvasViewport(), dpr: this.dpr },
+      setCursor: cursor => { this.canvas.style.cursor = cursor || 'default' },
+    }
     const pointerAnchorRoot = this.dispatcher.getPopupAnchorRoot()
     const focusAnchorRoot = FocusManager.instance.activeRoot
     const storedAnchorRoot = PopupManager.instance.activeAnchorRoot
@@ -1947,14 +1993,6 @@ function sameConstraints(a: BoxConstraints, b: BoxConstraints): boolean {
     a.maxWidth === b.maxWidth &&
     a.minHeight === b.minHeight &&
     a.maxHeight === b.maxHeight
-}
-
-function unionRect(a: DirtyRect, b: DirtyRect): DirtyRect {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  const right = Math.max(a.x + a.width, b.x + b.width)
-  const bottom = Math.max(a.y + a.height, b.y + b.height)
-  return { x, y, width: right - x, height: bottom - y }
 }
 
 function shouldDebugPaintRequests(): boolean {

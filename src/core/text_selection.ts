@@ -1,3 +1,5 @@
+import { graphemeBoundaries } from './grapheme'
+
 export interface TextSelectionRange {
   start: number
   end: number
@@ -61,11 +63,7 @@ export function hasUnpairedUtf16Surrogate(text: string): boolean {
   return false
 }
 
-const WORD_CHARACTER = /^[\p{L}\p{N}_]$/u
-
-function isWordCharacter(value: string): boolean {
-  return WORD_CHARACTER.test(value)
-}
+const WORD_CHARACTER = /^[\p{L}\p{N}_]/u
 
 export function resolveWordSelectionRange(
   text: string,
@@ -74,11 +72,12 @@ export function resolveWordSelectionRange(
   if (!Number.isInteger(characterIndex) || characterIndex < 0 || characterIndex >= text.length) {
     return null
   }
-  if (!isWordCharacter(text[characterIndex] ?? '')) return null
-
-  let start = characterIndex
-  let end = characterIndex + 1
-  while (start > 0 && isWordCharacter(text[start - 1] ?? '')) start--
-  while (end < text.length && isWordCharacter(text[end] ?? '')) end++
-  return { start, end }
+  const boundaries = graphemeBoundaries(text)
+  const isWord = (i: number) => WORD_CHARACTER.test(text.slice(boundaries[i], boundaries[i + 1]))
+  let end = boundaries.findIndex(offset => offset > characterIndex)
+  let start = end - 1
+  if (!isWord(start)) return null
+  while (start > 0 && isWord(start - 1)) start--
+  while (end < boundaries.length - 1 && isWord(end)) end++
+  return { start: boundaries[start]!, end: boundaries[end]! }
 }

@@ -1,5 +1,7 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
+import { pointInRect } from '../core/geometry'
 import { gridBodyBorderSegments, gridColumnBorderEdges } from './grid/grid_border_geometry'
-import { pushSurfaceInnerClip } from './surface_appearance'
+import { pushSurfaceInnerClip, type SurfaceAppearance } from './surface_appearance'
 import { FocusManager, type Focusable } from '../core/focus_manager'
 import type { CopyableSelection } from '../core/clipboard'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
@@ -10,7 +12,7 @@ import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import type { InteractiveRenderObject, PointerEvent, WheelPointerEvent } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
 import { pointerKey, type PointerKey } from '../gestures/pointer_identity'
-import { DrawList } from '../rendering/draw_list'
+import { DrawList, paintTreeExpander } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { paintHBar, paintVBar } from '../rendering/scrollbar'
 import { paintSingleLineEditableText } from '../rendering/single_line_text_renderer'
@@ -21,11 +23,11 @@ import {
   deriveScrollbarStyle,
   deriveTreeStyle,
   resolveBgColor,
+  resolveMutedSortArrowColor,
   resolveTextColor,
   type CheckboxStyleTokens,
   type GridCellStyleTokens,
   type ScrollbarStyleTokens,
-  type TreeStyleTokens,
 } from '../theme/component_styles'
 import type { Color, ResolvedTheme } from '../theme/theme'
 import { GridViewport } from './grid/grid_viewport'
@@ -152,6 +154,7 @@ export interface TreeGridOptions<T extends Record<string, any>> extends RenderBo
   rowHeight?: number
   headerHeight?: number
   reserveScrollbars?: boolean
+  appearance?: SurfaceAppearance
   sortable?: boolean
   resizableColumns?: boolean
   editable?: boolean
@@ -197,13 +200,6 @@ interface TreeCellLayout {
   textX: number
 }
 
-function pointInRect(point: Offset, rect: { x: number; y: number; w: number; h: number }): boolean {
-  return point.x >= rect.x &&
-    point.x <= rect.x + rect.w &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.h
-}
-
 type TreeGridPointerOwnerMode = 'drag' | 'number-stepper'
 
 export class RenderTreeGrid<T extends Record<string, any> = any>
@@ -224,6 +220,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   private _viewport: GridViewport<T>
   private _sortable: boolean
   private _resizableColumns: boolean
+  private _appearance: SurfaceAppearance
   private _sortState: GridSortState = { key: '', order: null }
   private readonly _filterValues = new Map<string, string>()
   private _selectedKey = ''
@@ -272,6 +269,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     })
     this._sortable = options.sortable ?? true
     this._resizableColumns = options.resizableColumns ?? true
+    this._appearance = options.appearance ?? 'framed'
     this.editable = this._focusMode === 'owner' ? false : options.editable ?? false
     this._cellTextOverflow = options.cellTextOverflow ?? 'ellipsis'
     this._getCellDisplayText = options.getCellDisplayText
@@ -311,6 +309,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         resizableColumns: false,
         sortable: false,
         reserveScrollbars: false,
+        appearance: 'flush',
       }) as GridEmbeddedPopupGrid,
     })
     this.editing = new GridEditingController<T>({
@@ -764,10 +763,16 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     const bodyY = offset.y + this._viewport.headerHeight
     const bodyHeight = this._viewport.viewHeight
 
-    dl.fillRect(offset.x, offset.y, width, height, tokens.windowBg, tokens.frameRounding)
-    pushSurfaceInnerClip(dl, { ...offset, width, height }, tokens.frameRounding)
+    const flush = this._appearance === 'flush'
+    const frameRadius = flush ? 0 : tokens.frameRounding
+    dl.fillRect(offset.x, offset.y, width, height, tokens.windowBg, frameRadius)
+    if (flush) {
+      dl.pushClip(offset.x, offset.y, Math.max(0, width), Math.max(0, height))
+    } else {
+      pushSurfaceInnerClip(dl, { ...offset, width, height }, frameRadius)
+    }
 
-    this._paintHeader(dl, offset.x, offset.y, viewWidth, tokens)
+    this._paintHeader(dl, offset.x, offset.y, viewWidth, context.theme, tokens)
     dl.pushClip(offset.x, bodyY, viewWidth, bodyHeight)
     this._paintRows(context, dl, offset.x, bodyY, viewWidth, context.theme, tokens)
     dl.popClip()
@@ -780,7 +785,9 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
     this._paintScrollbars(dl, offset.x, offset.y, bodyY, bodyHeight, scrollbarWidth, scrollbarTokens)
     dl.popClip()
-    dl.strokeRect(offset.x, offset.y, width, height, tokens.windowBorder, 1, tokens.frameRounding)
+    if (!flush) {
+      dl.strokeRect(offset.x, offset.y, width, height, tokens.windowBorder, 1, frameRadius)
+    }
   }
 
   private _captureDrag(event: PointerEvent): boolean {
@@ -1324,7 +1331,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
   handleOwnedKeyDown(event: KeyboardEvent): boolean {
     if (this._focusMode !== 'owner' || !this._ownerNavigationVisible() || this._disposed || event.defaultPrevented ||
-      event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
+      isImeCompositionKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key)) return false
     if (!this._ownerNavigationActive) {
       if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return false
@@ -1587,6 +1594,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     x: number,
     y: number,
     viewWidth: number,
+    theme: ResolvedTheme,
     tokens: GridCellStyleTokens,
   ): void {
     dl.fillRect(x, y, viewWidth, this._viewport.headerHeight, resolveBgColor(tokens.headerBgState, 'normal'), 0)
@@ -1616,6 +1624,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
           color: resolveTextColor(tokens.headerTextState, showActive ? 'selected' : 'normal'),
           fontSize: tokens.fontSize,
           fontFamily: tokens.fontFamily,
+          fontWeight: 600,
         })
         dl.popClip()
       }
@@ -1625,11 +1634,13 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         const arrowY = y + this._viewport.headerHeight / 2
         const color = resolveTextColor(tokens.headerArrowText, showActive ? 'selected' : 'normal')
         if (this._sortState.key === column.key) {
-          if (this._sortState.order === 'asc') this._drawSortArrow(dl, arrowX, arrowY, 'up', color)
-          else if (this._sortState.order === 'desc') this._drawSortArrow(dl, arrowX, arrowY, 'down', color)
+          if (this._sortState.order === 'asc') dl.chevron(arrowX, arrowY, 'up', color)
+          else if (this._sortState.order === 'desc') dl.chevron(arrowX, arrowY, 'down', color)
         } else {
-          this._drawSortArrow(dl, arrowX, arrowY - 3, 'up', color)
-          this._drawSortArrow(dl, arrowX, arrowY + 3, 'down', color)
+          const headerBg = resolveBgColor(tokens.headerBgState, showActive ? 'selected' : 'normal')
+          const mutedColor = resolveMutedSortArrowColor(theme, color, headerBg)
+          dl.chevron(arrowX, arrowY - 2.6, 'up', mutedColor)
+          dl.chevron(arrowX, arrowY + 2.6, 'down', mutedColor)
         }
       }
       dl.popClip()
@@ -1700,29 +1711,26 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         } else if (column.key === this._treeColumnKey) {
           const layout = this._treeCellLayout(item, columnX, rowY, theme, tokens)
           if (item.hasChildren) {
-            this._drawExpandArrow(dl, layout.arrowCenterX, rowY + this._viewport.rowHeight / 2, item.expanded, treeTokens)
+            paintTreeExpander(dl, layout.arrowCenterX, rowY + this._viewport.rowHeight / 2, item.expanded, treeTokens.fontSize, resolveTextColor(treeTokens.arrowText, 'normal'))
           }
           if (layout.checkboxRect && this._selectionMode === 'check') {
             const fullyChecked = this._fullyCheckedKeys.has(item.node.key)
             const halfChecked = !fullyChecked && this._halfCheckedKeys.has(item.node.key)
+            const isChecked = fullyChecked || halfChecked
             const checkboxState = isHovered ? 'hovered' : 'normal'
-            const bg = fullyChecked || halfChecked
+            const bg = isChecked
               ? resolveBgColor(checkboxTokens.checkedBoxBg, checkboxState)
               : resolveBgColor(checkboxTokens.boxBg, checkboxState)
-            dl.fillRect(
+            const border = !isChecked || theme.contrastMode === 'high'
+              ? resolveBgColor(checkboxTokens.boxBorder, checkboxState)
+              : undefined
+            dl.fillAndStrokeRect(
               layout.checkboxRect.x,
               layout.checkboxRect.y,
               layout.checkboxRect.w,
               layout.checkboxRect.h,
               bg,
-              checkboxTokens.borderRadius,
-            )
-            dl.strokeRect(
-              layout.checkboxRect.x,
-              layout.checkboxRect.y,
-              layout.checkboxRect.w,
-              layout.checkboxRect.h,
-              resolveBgColor(checkboxTokens.boxBorder, checkboxState),
+              border,
               1,
               checkboxTokens.borderRadius,
             )
@@ -2206,58 +2214,6 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       return
     }
     dl.fillText(icon, x, centerY, color, size, fontFamily, 'left', 'middle')
-  }
-
-  private _drawSortArrow(
-    dl: DrawList,
-    x: number,
-    y: number,
-    direction: 'up' | 'down',
-    color: { r: number; g: number; b: number; a: number },
-  ): void {
-    const ctx = (dl as any).ctx as CanvasRenderingContext2D
-    ctx.save()
-    ctx.fillStyle = `rgba(${color.r},${color.g},${color.b},${color.a})`
-    ctx.beginPath()
-    if (direction === 'up') {
-      ctx.moveTo(x, y - 3)
-      ctx.lineTo(x - 4, y + 2)
-      ctx.lineTo(x + 4, y + 2)
-    } else {
-      ctx.moveTo(x, y + 3)
-      ctx.lineTo(x - 4, y - 2)
-      ctx.lineTo(x + 4, y - 2)
-    }
-    ctx.closePath()
-    ctx.fill()
-    ctx.restore()
-  }
-
-  private _drawExpandArrow(
-    dl: DrawList,
-    x: number,
-    y: number,
-    expanded: boolean,
-    style: TreeStyleTokens,
-  ): void {
-    const size = style.fontSize * 0.5
-    const color = resolveTextColor(style.arrowText, 'normal')
-    const ctx = (dl as any).ctx as CanvasRenderingContext2D
-    ctx.save()
-    ctx.fillStyle = `rgba(${color.r},${color.g},${color.b},${color.a})`
-    ctx.beginPath()
-    if (expanded) {
-      ctx.moveTo(x - size, y - size * 0.5)
-      ctx.lineTo(x + size, y - size * 0.5)
-      ctx.lineTo(x, y + size * 0.5)
-    } else {
-      ctx.moveTo(x - size * 0.5, y - size)
-      ctx.lineTo(x + size * 0.5, y)
-      ctx.lineTo(x - size * 0.5, y + size)
-    }
-    ctx.closePath()
-    ctx.fill()
-    ctx.restore()
   }
 
   private _toggleSortAt(globalX: number): void {

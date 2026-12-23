@@ -1,3 +1,4 @@
+import { downloadBlob } from '../runtime/application_files'
 import {
   APP_CONTEXT_PROVIDER,
   AppContextRegistry,
@@ -209,42 +210,9 @@ type DevToolsPanelCompat<TDebugState> = Omit<RenderDevToolsWindow, 'debugState'>
 }
 
 function downloadDiagnosticsSnapshot(snapshot: RuntimeDiagnosticsSnapshot): void {
-  if (typeof document === 'undefined' ||
-    typeof URL === 'undefined' ||
-    typeof URL.createObjectURL !== 'function' ||
-    typeof URL.revokeObjectURL !== 'function' ||
-    typeof Blob === 'undefined') {
-    return
-  }
-  const content = JSON.stringify(snapshot, null, 2)
-  const blob = new Blob([content], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = `ds-ui-diagnostics-${snapshot.createdAt.replace(/[:.]/g, '-')}.json`
-  anchor.style.display = 'none'
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  globalThis.setTimeout(() => URL.revokeObjectURL(url), 0)
-}
-
-function downloadBlob(blob: Blob, filename: string): void {
-  if (typeof document === 'undefined' ||
-    typeof URL === 'undefined' ||
-    typeof URL.createObjectURL !== 'function' ||
-    typeof URL.revokeObjectURL !== 'function') {
-    return
-  }
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.style.display = 'none'
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  globalThis.setTimeout(() => URL.revokeObjectURL(url), 0)
+  if (typeof Blob === 'undefined') return
+  const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
+  downloadBlob(blob, `ds-ui-diagnostics-${snapshot.createdAt.replace(/[:.]/g, '-')}.json`)
 }
 
 function createDevToolsPanelCompat<TDebugState>(
@@ -278,6 +246,7 @@ export class AppOverlayService {
   private readonly _dockWindowOptions = new Map<RenderWindow, RuntimeDockWindowOptions>()
   private readonly _preDockWindowBounds = new Map<RenderWindow, WindowBoundsSnapshot>()
   private readonly _modalWindowRecords: ModalWindowRecord[] = []
+  private _modalSyncVersion = 0
   private _modalFocusScope: FocusScope | null = null
   private _modalFocusRestore: Focusable | null = null
   private readonly _loadingEntries: AppLoadingEntry[] = []
@@ -814,9 +783,14 @@ export class AppOverlayService {
       closed: false,
     }
     this._loadingEntries.push(entry)
-    this._ensureLoadingModal()
-    this._syncLoadingModalText()
-    this._loadingModal?.show()
+    try {
+      this._ensureLoadingModal()
+      this._syncLoadingModalText()
+      this._loadingModal?.show()
+    } catch (error) {
+      // No handle escaped. Remove only this attempt, even on reentrant show().
+      try { this._closeLoadingEntry(entry) } finally { throw error }
+    }
 
     return {
       get closed() {
@@ -1002,8 +976,7 @@ export class AppOverlayService {
     const previousOnClose = window.onCloseHandler
     let pendingResult: boolean | undefined
     let record!: ModalWindowRecord
-    const settle = (result: boolean): void => {
-      if (record.settled) return
+    const unregister = (): void => {
       record.settled = true
       record.cleanup?.()
       const index = this._modalWindowRecords.indexOf(record)
@@ -1016,6 +989,10 @@ export class AppOverlayService {
         window.setShowMaximizeButton(record.previousShowMaximizeButton)
       }
       window.setDialogResultHandler(undefined)
+    }
+    const settle = (result: boolean): void => {
+      if (record.settled) return
+      unregister()
       this._syncModalWindowState(record.sourceWindow)
       record.resolve(result)
     }
@@ -1048,20 +1025,35 @@ export class AppOverlayService {
         pendingResult = result
         window.close()
       })
+      const previousDock = this._dockWindowOptions.get(window)
+      const previousBounds = this._preDockWindowBounds.get(window) ?? (this._floatingWindows.has(window)
+        ? { x: window.windowX, y: window.windowY, width: window.windowWidth, height: window.windowHeight }
+        : undefined)
+      let mounted = false
       try {
         window.setShowCloseButton(true)
         window.setShowMaximizeButton(false)
         this._showWindow(window, options, true)
         this._modalWindowHost?.centerWindowInViewport(window)
+        if (window.disposed || record.settled) { settle(false); return }
         record.cleanup = window.manage(() => settle(false))
         this._modalWindowRecords.push(record)
         this._syncModalWindowState()
       } catch (error) {
-        window.setDialogResultHandler(undefined)
-        if (window.onCloseHandler === modalOnClose) window.setOnClose(previousOnClose)
-        if (!window.disposed) {
-          window.setShowCloseButton(record.previousShowCloseButton)
-          window.setShowMaximizeButton(record.previousShowMaximizeButton)
+        if (!record.settled) {
+          const registered = this._modalWindowRecords.includes(record)
+          unregister()
+          try {
+            if (registered) this._syncModalWindowState(record.sourceWindow)
+          } finally {
+            // Only discard a newly mounted dialog. A caller may have promoted
+            // an existing tool window, which must remain usable after failure.
+            if (mounted && !window.disposed) {
+              if (previousBounds) window.setHostManagedBounds(previousBounds)
+              if (previousDock && !this._disposed) this.showDockWindow(window, previousDock)
+              else if (!previousBounds) window.dispose()
+            }
+          }
         }
         throw error
       }
@@ -1240,15 +1232,17 @@ export class AppOverlayService {
       this._loadingModal?.show()
       return
     }
-    this._loadingModal?.dispose()
+    const modal = this._loadingModal
     this._loadingModal = null
+    modal?.dispose()
   }
 
   private _closeAllLoading(): void {
     for (const entry of this._loadingEntries) entry.closed = true
     this._loadingEntries.length = 0
-    this._loadingModal?.dispose()
+    const modal = this._loadingModal
     this._loadingModal = null
+    modal?.dispose()
   }
 
   private _syncLoadingModalText(): void {
@@ -1274,16 +1268,23 @@ export class AppOverlayService {
   }
 
   private _syncModalWindowState(preferred?: RenderWindow): void {
+    const version = ++this._modalSyncVersion
+    const popups = PopupManager.instance
     const topModal = this.activeModalWindow
     const focusWindow = preferred && !preferred.disposed && topModal &&
       (preferred === topModal || preferred.isOwnedBy(topModal)) ? preferred : undefined
     this._syncModalWindowHost(focusWindow)
+    // Host cancellation can synchronously open or dismiss a dialog.
+    if (version !== this._modalSyncVersion) return
     if (!topModal) {
       const restore = this._modalFocusRestore
       this._modalFocusRestore = null
       if (this._modalFocusScope) {
+        const scope = this._modalFocusScope
         this._modalFocusScope = null
-        FocusManager.instance.popScope(restore)
+        // A persistent loading popup may still sit above this dialog.
+        FocusManager.instance.popScope(restore, scope)
+        if (version === this._modalSyncVersion && popups.blocksWindowInput) popups.blockedFocus = restore
       } else if (restore) {
         FocusManager.instance.setFocus(restore)
       }
@@ -1291,12 +1292,22 @@ export class AppOverlayService {
     }
 
     if (!this._modalFocusScope) {
-      this._modalFocusScope = new FocusScope(FocusScopeType.Modal)
-      this._modalFocusRestore = FocusManager.instance.pushScope(this._modalFocusScope)
+      const scope = new FocusScope(FocusScopeType.Modal)
+      // Loading already cleared the live focus. Keep its parent target for either close order.
+      const restore = FocusManager.instance.pushScope(scope) ?? popups.blockedFocus
+      if (version !== this._modalSyncVersion) {
+        FocusManager.instance.popScope(restore, scope)
+        return
+      }
+      this._modalFocusScope = scope
+      this._modalFocusRestore = restore
     }
     const roots = [topModal, ...[...this._floatingWindows].filter(w => !w.disposed && w.isOwnedBy(topModal))]
     FocusManager.instance.refreshScopeFocusRoots(this._modalFocusScope, roots)
-    FocusManager.instance.setFocus(focusWindow ?? topModal)
+    if (version !== this._modalSyncVersion) return
+    const target = focusWindow ?? topModal
+    if (popups.blocksWindowInput) popups.blockedFocus = target
+    else FocusManager.instance.setFocus(target)
   }
 
   private _resolveOverlayContext(options: AppOverlayContextOptions): ResolvedOverlayContext {

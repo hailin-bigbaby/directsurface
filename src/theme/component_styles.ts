@@ -5,11 +5,16 @@ import {
   resolvedThemeColorTokenEntries,
   resolveThemeChart,
   resolveThemeElevation,
+  resolveThemeRadius,
   resolveThemeSyntax,
   resolveThemeTypography,
   rgba,
 } from './theme'
+import { toolbarPadding } from './theme_foundations'
 import { isCompiledTheme } from './theme_registry'
+import { compositeColor, contrastRatio } from './color_contrast'
+
+export { compositeColor, contrastRatio } from './color_contrast'
 
 type ThemeRecipe<T> = (theme: ResolvedTheme) => T
 type ThemeVariantRecipe<TVariant extends PropertyKey, T> =
@@ -103,40 +108,6 @@ function perceivedLuminance(color: Color): number {
   return color.r * 0.299 + color.g * 0.587 + color.b * 0.114
 }
 
-function linearColorChannel(channel: number): number {
-  const normalized = channel / 255
-  return normalized <= 0.03928
-    ? normalized / 12.92
-    : ((normalized + 0.055) / 1.055) ** 2.4
-}
-
-function relativeLuminance(color: Color): number {
-  return 0.2126 * linearColorChannel(color.r) +
-    0.7152 * linearColorChannel(color.g) +
-    0.0722 * linearColorChannel(color.b)
-}
-
-function compositeColor(foreground: Color, background: Color): Color {
-  const alpha = foreground.a + background.a * (1 - foreground.a)
-  if (alpha <= 0) return rgba(0, 0, 0, 0)
-  return {
-    r: (foreground.r * foreground.a + background.r * background.a * (1 - foreground.a)) / alpha,
-    g: (foreground.g * foreground.a + background.g * background.a * (1 - foreground.a)) / alpha,
-    b: (foreground.b * foreground.a + background.b * background.a * (1 - foreground.a)) / alpha,
-    a: alpha,
-  }
-}
-
-export function contrastRatio(foreground: Color, background: Color, backdrop: Color = rgba(255, 255, 255)): number {
-  const opaqueBackground = background.a < 1 ? compositeColor(background, backdrop) : background
-  const opaqueForeground = foreground.a < 1 ? compositeColor(foreground, opaqueBackground) : foreground
-  const foregroundLuminance = relativeLuminance(opaqueForeground)
-  const backgroundLuminance = relativeLuminance(opaqueBackground)
-  const lighter = Math.max(foregroundLuminance, backgroundLuminance)
-  const darker = Math.min(foregroundLuminance, backgroundLuminance)
-  return (lighter + 0.05) / (darker + 0.05)
-}
-
 export function resolveContrastText(
   theme: ResolvedTheme,
   background: Color,
@@ -215,12 +186,13 @@ export function validateTheme(theme: ResolvedTheme): ThemeValidationIssue[] {
     background: Color,
     backdrop = theme.surfacePanel,
     minimum = 4.5,
+    severity: ThemeValidationIssue['severity'] = 'error',
   ) => {
     const ratio = contrastRatio(foreground, background, backdrop)
     if (ratio >= minimum) return
     issues.push({
       path,
-      severity: 'error',
+      severity,
       message: `Expected a contrast ratio of at least ${minimum}:1, received ${ratio.toFixed(2)}:1.`,
     })
   }
@@ -243,6 +215,7 @@ export function validateTheme(theme: ResolvedTheme): ThemeValidationIssue[] {
   }
   if (hasMalformedColor) return issues
 
+  requireContrast('input.errorText/surfacePanel', deriveTextInputStyle(theme).errorText, theme.surfacePanel)
   requireContrast('textPrimary/surfacePanel', theme.textPrimary, theme.surfacePanel)
   requireContrast('textSecondary/surfacePanel', theme.textSecondary, theme.surfacePanel)
   requireContrast('textPrimary/surfaceContent', theme.textPrimary, theme.surfaceContent)
@@ -264,7 +237,49 @@ export function validateTheme(theme: ResolvedTheme): ThemeValidationIssue[] {
   requireContrast('textOnSelection/selectionBg', textOnSelection, theme.selectionBg)
   requireContrast('textOnSelection/selectionStrong', textOnSelection, theme.selectionStrong)
   requireContrast('focusBorder/surfaceControl', theme.focusBorder, theme.surfaceControl, theme.surfacePanel, 3)
-  requireContrast('borderControl/surfaceControl', theme.borderControl, theme.surfaceControl, theme.surfacePanel, 3)
+  requireContrast(
+    'borderControl/surfaceControl',
+    theme.borderControl,
+    theme.surfaceControl,
+    theme.surfacePanel,
+    theme.contrastMode === 'high' ? 3 : 1.25,
+  )
+
+  requireContrast('fieldFocusBorder/fieldBg', theme.fieldFocusBorder, theme.fieldBg, theme.surfacePanel, 3)
+  for (const [name, color] of Object.entries(theme.syntax)) {
+    requireContrast(`syntax.${name}/surfacePanel`, color, theme.surfacePanel)
+  }
+
+  // Check the actual badge foreground after the recipe's contrast correction.
+  const badges = deriveBadgeStyle(theme).statuses
+  for (const [name, badge] of Object.entries(badges)) {
+    requireContrast(`badge.${name}.subtleText/subtleBg`, badge.subtleText, badge.subtleBg)
+    requireContrast(`badge.${name}.filledText/filledBg`, badge.filledText, badge.filledBg)
+  }
+
+  const editor = theme.editor
+  requireContrast('editor.selectionText/selectionBg', editor.selectionText, editor.selectionBg)
+  // A search foreground can adapt, but cannot replace a missing marker.
+  const selection = compositeColor(editor.selectionBg, theme.surfacePanel)
+  const match = compositeColor(editor.searchMatchBg, theme.surfacePanel)
+  const active = compositeColor(editor.searchActiveMatchBg, selection)
+  if (colorsEqual(selection, theme.surfacePanel)) {
+    issues.push({ path: 'editor.selectionBg/surfacePanel', severity: 'error',
+      message: 'Selection has no visible background on the editor panel.' })
+  }
+  if (colorsEqual(match, theme.surfacePanel)) {
+    issues.push({ path: 'editor.searchMatchBg/surfacePanel', severity: 'error',
+      message: 'Search matches have no visible background on the editor panel.' })
+  }
+  if (colorsEqual(compositeColor(editor.searchActiveMatchBorder, active), active)) {
+    if (colorsEqual(active, selection)) {
+      issues.push({ path: 'editor.searchActiveMatchBg/selectionBg', severity: 'error',
+        message: 'The active match has neither a distinct fill nor a visible border over selection.' })
+    } else if (colorsEqual(active, match)) {
+      issues.push({ path: 'editor.searchActiveMatchBg/searchMatchBg', severity: 'warning',
+        message: 'Active and ordinary matches share a fill without a distinct active border.' })
+    }
+  }
 
   if (colorsEqual(theme.stateHoverOverlay, theme.statePressedOverlay)) {
     issues.push({
@@ -296,34 +311,38 @@ export function validateTheme(theme: ResolvedTheme): ThemeValidationIssue[] {
       message: 'statePressedOverlay should be stronger than stateHoverOverlay when they share a hue.',
     })
   }
-  if (theme.chart.series.length === 0) {
-    issues.push({ path: 'chart.series', severity: 'error', message: 'Chart series palette must not be empty.' })
-  }
-  for (let index = 0; index < theme.chart.series.length; index += 1) {
-    const color = theme.chart.series[index] as unknown
-    const isColor = index in theme.chart.series &&
-      color !== null &&
-      typeof color === 'object' &&
-      ['r', 'g', 'b', 'a'].every(channel => typeof (color as Record<string, unknown>)[channel] === 'number')
-    if (isColor) continue
-    issues.push({
-      path: `chart.series[${index}]`,
-      severity: 'error',
-      message: 'Chart series palette entries must be defined colors.',
+  if (!Array.isArray(theme.chart.series) || theme.chart.series.length === 0) {
+    issues.push({ path: 'chart.series', severity: 'error', message: 'Chart series must be a non-empty color array.' })
+  } else {
+    // Series entries were structurally checked above. The actual plot can use
+    // a custom background, so a weak default contrast is advisory.
+    theme.chart.series.forEach((color, index) => {
+      requireContrast(`chart.series[${index}]/surfacePanel`, color, theme.surfacePanel, theme.surfaceContent, 3, 'warning')
     })
   }
   const typography = resolveThemeTypography(theme)
+  const radius = resolveThemeRadius(theme)
+  for (const key of ['bodyFontWeight', 'labelFontWeight', 'titleFontWeight', 'secondaryFontWeight'] as const) {
+    if (!Number.isFinite(typography[key]) || typography[key] < 1 || typography[key] > 1000) {
+      issues.push({ path: `typography.${key}`, severity: 'error', message: 'Font weights must be in the range 1–1000.' })
+    }
+  }
+  for (const key of ['controlHeight', 'dataRowHeight', 'dataHeaderHeight'] as const) {
+    if (theme.fontSize > theme[key]) {
+      issues.push({ path: `fontSize/${key}`, severity: 'warning',
+        message: `The default font is taller than ${key}. Check custom layout and clipping.` })
+    }
+  }
   for (const [path, value] of Object.entries({
     fontSize: theme.fontSize,
     bodyFontSize: typography.bodyFontSize,
     bodyLineHeight: typography.bodyLineHeight,
-    bodyFontWeight: typography.bodyFontWeight,
     titleFontSize: typography.titleFontSize,
     titleLineHeight: typography.titleLineHeight,
-    titleFontWeight: typography.titleFontWeight,
     secondaryFontSize: typography.secondaryFontSize,
     secondaryLineHeight: typography.secondaryLineHeight,
-    secondaryFontWeight: typography.secondaryFontWeight,
+    captionFontSize: typography.captionFontSize,
+    captionLineHeight: typography.captionLineHeight,
     controlHeight: theme.controlHeight,
     dataRowHeight: theme.dataRowHeight,
     dataHeaderHeight: theme.dataHeaderHeight,
@@ -345,6 +364,7 @@ export function validateTheme(theme: ResolvedTheme): ThemeValidationIssue[] {
     ['typography.bodyLineHeight', typography.bodyLineHeight, typography.bodyFontSize],
     ['typography.titleLineHeight', typography.titleLineHeight, typography.titleFontSize],
     ['typography.secondaryLineHeight', typography.secondaryLineHeight, typography.secondaryFontSize],
+    ['typography.captionLineHeight', typography.captionLineHeight, typography.captionFontSize],
   ] as const) {
     if (lineHeight >= fontSize) continue
     issues.push({
@@ -364,6 +384,12 @@ export function validateTheme(theme: ResolvedTheme): ThemeValidationIssue[] {
     frameBorderSize: theme.frameBorderSize,
     scrollbarRounding: theme.scrollbarRounding,
     loadingTextGap: theme.loadingTextGap,
+    'radius.xs': radius.xs,
+    'radius.sm': radius.sm,
+    'radius.md': radius.md,
+    'radius.lg': radius.lg,
+    'radius.xl': radius.xl,
+    'radius.pill': radius.pill,
     'motion.fastDuration': theme.motion.fastDuration,
     'motion.normalDuration': theme.motion.normalDuration,
     'motion.slowDuration': theme.motion.slowDuration,
@@ -411,6 +437,13 @@ export function validateTheme(theme: ResolvedTheme): ThemeValidationIssue[] {
       path: 'typography.monoFontFamily',
       severity: 'error',
       message: 'Theme monoFontFamily must not be empty.',
+    })
+  }
+  if (!typography.numericFontFamily.trim()) {
+    issues.push({
+      path: 'typography.numericFontFamily',
+      severity: 'error',
+      message: 'Theme numericFontFamily must not be empty.',
     })
   }
   return issues
@@ -496,21 +529,23 @@ function computeScrollbarStyle(theme: ResolvedTheme): ScrollbarStyleTokens {
   const thumbThickness = Math.min(maxVisualThickness, 6, Math.max(4, Math.round(gutterSize * 0.5)))
   const thumbHoveredThickness = Math.min(maxVisualThickness, thumbThickness + 2)
   const trackColor = theme.scrollbarBg
+  const highContrast = theme.contrastMode === 'high'
+  const thumbRadius = Math.max(theme.scrollbarRounding, thumbHoveredThickness / 2)
   return {
-    trackBg: rgba(trackColor.r, trackColor.g, trackColor.b, trackColor.a * 0.35),
-    trackHoveredBg: rgba(trackColor.r, trackColor.g, trackColor.b, trackColor.a * 0.7),
-    trackPressedBg: trackColor,
+    trackBg: rgba(trackColor.r, trackColor.g, trackColor.b, trackColor.a * (highContrast ? 0.45 : 0.14)),
+    trackHoveredBg: rgba(trackColor.r, trackColor.g, trackColor.b, trackColor.a * (highContrast ? 0.78 : 0.52)),
+    trackPressedBg: rgba(trackColor.r, trackColor.g, trackColor.b, trackColor.a * (highContrast ? 1 : 0.75)),
     thumbBg: theme.scrollbarGrab,
     thumbHoveredBg: theme.scrollbarGrabHovered,
     thumbPressedBg: theme.scrollbarGrabActive,
-    thumbRadius: theme.scrollbarRounding,
+    thumbRadius,
     gutterSize,
     thumbThickness,
     thumbHoveredThickness,
     thumbPressedThickness: thumbHoveredThickness,
     minThumbLength: 28,
     endInset: 2,
-    trackRadius: theme.scrollbarRounding,
+    trackRadius: thumbRadius,
   }
 }
 
@@ -590,6 +625,7 @@ export interface ButtonStyleTokens {
   disabledText: Color
   fontSize: number
   fontFamily: string
+  fontWeight: number
   borderRadius: number
   borderWidth: number
   borderColor: Color
@@ -598,6 +634,8 @@ export interface ButtonStyleTokens {
 }
 
 function computeButtonStyle(theme: ResolvedTheme, variant: ButtonVariant = 'default'): ButtonStyleTokens {
+  const typography = resolveThemeTypography(theme)
+  const radius = resolveThemeRadius(theme)
   const base: ButtonStyleTokens = {
     normalBg: theme.surfaceControl,
     hoveredBg: theme.surfaceControlHover,
@@ -609,10 +647,11 @@ function computeButtonStyle(theme: ResolvedTheme, variant: ButtonVariant = 'defa
     disabledText: theme.textDisabled,
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
-    borderRadius: theme.frameRounding,
+    fontWeight: typography.labelFontWeight,
+    borderRadius: radius.md,
     borderWidth: theme.frameBorderSize,
     borderColor: theme.borderControl,
-    paddingH: theme.framePadding,
+    paddingH: Math.max(11, theme.framePadding + 5, Math.round(theme.controlHeight * 0.4)),
     paddingV: controlPaddingV(theme),
   }
   switch (variant) {
@@ -625,6 +664,7 @@ function computeButtonStyle(theme: ResolvedTheme, variant: ButtonVariant = 'defa
         disabledBg: disabledSurface(theme, theme.accentPrimary),
         frameBg: theme.accentPrimary,
         text: theme.textOnAccent,
+        borderWidth: theme.contrastMode === 'high' ? Math.max(1, theme.frameBorderSize) : 0,
         borderColor: theme.accentPrimary,
       }
     case 'danger':
@@ -636,6 +676,7 @@ function computeButtonStyle(theme: ResolvedTheme, variant: ButtonVariant = 'defa
         disabledBg: disabledSurface(theme, theme.accentDanger),
         frameBg: theme.accentDanger,
         text: theme.textOnDanger,
+        borderWidth: theme.contrastMode === 'high' ? Math.max(1, theme.frameBorderSize) : 0,
         borderColor: theme.accentDanger,
       }
     case 'text':
@@ -769,7 +810,7 @@ function computeCheckboxStyle(theme: ResolvedTheme): CheckboxStyleTokens {
     fontFamily: theme.fontFamily,
     itemSpacing: theme.itemSpacing,
     boxSize: theme.fontSize + 4,
-    borderRadius: theme.frameRounding,
+    borderRadius: resolveThemeRadius(theme).sm > 0 ? Math.min(4, resolveThemeRadius(theme).sm) : 0,
   }
 }
 
@@ -780,6 +821,8 @@ export interface SwitchStyleTokens {
   onTrackBg: InteractionBgTokens
   trackBorder: InteractionBgTokens
   thumbBg: InteractionBgTokens
+  onThumbBg: InteractionBgTokens
+  thumbBorder: Color
   thumbShadowColor: Color
   labelText: InteractionTextTokens
   fontSize: number
@@ -793,12 +836,33 @@ export interface SwitchStyleTokens {
 
 function computeSwitchStyle(theme: ResolvedTheme): SwitchStyleTokens {
   const elevation = resolveThemeElevation(theme)
-  const trackHeight = theme.fontSize * 1.1
-  const offTrack = lerpColor(theme.surfaceControl, theme.surfaceNav, 0.22)
-  const offTrackHovered = lerpColor(theme.surfaceControlHover, theme.surfaceNav, 0.28)
-  const onTrack = lerpColor(theme.accentPrimary, theme.selectionBg, 0.2)
-  const onTrackHovered = lerpColor(theme.accentPrimaryHover, theme.selectionBg, 0.12)
-  const disabledTrackBg = disabledSurface(theme, theme.surfaceControl)
+  const isLight = perceivedLuminance(theme.surfaceControl) >= 140
+  const trackHeight = Math.max(18, Math.round(theme.fontSize * 1.32))
+  const trackWidth = Math.round(trackHeight * 1.85)
+  const offBase = isLight
+    ? compositeColor(rgba(15, 23, 42, 0.16), theme.surfaceControl)
+    : compositeColor(rgba(255, 255, 255, 0.16), theme.surfaceControl)
+  const offTrack = theme.contrastMode === 'high'
+    ? lerpColor(theme.surfaceControl, theme.surfaceNav, 0.22)
+    : offBase
+  const offTrackHovered = theme.contrastMode === 'high'
+    ? lerpColor(theme.surfaceControlHover, theme.surfaceNav, 0.28)
+    : isLight
+      ? compositeColor(rgba(15, 23, 42, 0.24), theme.surfaceControl)
+      : compositeColor(rgba(255, 255, 255, 0.24), theme.surfaceControl)
+  const onTrack = theme.accentPrimary
+  const onTrackHovered = theme.accentPrimaryHover
+  const disabledTrackBg = disabledSurface(theme, offTrack)
+  const white = rgba(255, 255, 255)
+  const offThumbNormal = theme.contrastMode === 'high' && contrastRatio(white, offTrack, theme.surfacePanel) < 3
+    ? resolveContrastText(theme, offTrack, theme.textPrimary, theme.surfacePanel)
+    : white
+  const onThumbNormal = contrastRatio(white, onTrack, theme.surfacePanel) >= (theme.contrastMode === 'high' ? 3 : 2)
+    ? white
+    : resolveContrastText(theme, onTrack, theme.textOnAccent, theme.surfacePanel)
+  const thumbBorder = theme.contrastMode === 'high'
+    ? resolveContrastText(theme, offThumbNormal, theme.borderControl, theme.surfacePanel)
+    : rgba(0, 0, 0, 0)
   return {
     offTrackBg: {
       normalBg: offTrack,
@@ -816,10 +880,16 @@ function computeSwitchStyle(theme: ResolvedTheme): SwitchStyleTokens {
       disabledBg: { ...theme.borderControl, a: 0.2 },
     },
     thumbBg: {
-      normalBg: theme.surfacePopup,
-      pressedBg: lerpColor(theme.surfacePopup, theme.surfaceNav, 0.24),
-      disabledBg: disabledSurface(theme, theme.surfacePopup),
+      normalBg: offThumbNormal,
+      pressedBg: lerpColor(offThumbNormal, theme.surfaceNav, 0.12),
+      disabledBg: disabledSurface(theme, offThumbNormal),
     },
+    onThumbBg: {
+      normalBg: onThumbNormal,
+      pressedBg: lerpColor(onThumbNormal, theme.surfaceNav, 0.12),
+      disabledBg: disabledSurface(theme, onThumbNormal),
+    },
+    thumbBorder,
     thumbShadowColor: elevation.cardShadowColor,
     labelText: {
       text: theme.textPrimary,
@@ -829,9 +899,9 @@ function computeSwitchStyle(theme: ResolvedTheme): SwitchStyleTokens {
     fontFamily: theme.fontFamily,
     itemSpacing: theme.itemSpacing,
     height: theme.controlHeight,
-    trackWidth: theme.fontSize * 2.2,
+    trackWidth,
     trackHeight,
-    thumbRadius: trackHeight * 0.42,
+    thumbRadius: Math.max(6, (trackHeight - 4) / 2),
   }
 }
 
@@ -871,16 +941,23 @@ export interface SliderStyleTokens {
   itemSpacing: number
   height: number
   trackHeight: number
+  grabRadius: number
 }
 
 function computeSliderStyle(theme: ResolvedTheme): SliderStyleTokens {
   const grab = computePrimaryDragHandleStyle(theme)
+  const isLight = perceivedLuminance(theme.surfaceControl) >= 140
+  const trackWell = theme.contrastMode === 'high'
+    ? theme.borderControl
+    : isLight
+      ? compositeColor(rgba(15, 23, 42, 0.13), theme.surfaceControl)
+      : compositeColor(rgba(255, 255, 255, 0.14), theme.surfaceControl)
   return {
     trackBg: {
-      normalBg: theme.surfaceControl,
-      hoveredBg: theme.surfaceControl,
-      pressedBg: theme.surfaceControl,
-      disabledBg: disabledSurface(theme),
+      normalBg: trackWell,
+      hoveredBg: trackWell,
+      pressedBg: trackWell,
+      disabledBg: disabledSurface(theme, trackWell),
     },
     fillBg: {
       normalBg: theme.accentPrimary,
@@ -907,6 +984,7 @@ function computeSliderStyle(theme: ResolvedTheme): SliderStyleTokens {
     itemSpacing: theme.itemSpacing,
     height: theme.controlHeight,
     trackHeight: 4,
+    grabRadius: Math.max(6, Math.min(8, Math.round(theme.controlHeight * 0.27))),
   }
 }
 
@@ -917,22 +995,38 @@ export interface ProgressBarStyleTokens {
   trackBorder: Color
   fillBg: Color
   text: Color
+  textOnFill: Color
   fontSize: number
   fontFamily: string
+  numericFontFamily: string
   labelFontSize: number
+  labelFontWeight: number
   height: number
 }
 
 function computeProgressBarStyle(theme: ResolvedTheme): ProgressBarStyleTokens {
+  const typography = resolveThemeTypography(theme)
+  const isLight = perceivedLuminance(theme.surfaceControl) >= 140
+  const trackBg = theme.contrastMode === 'high'
+    ? theme.surfaceControl
+    : isLight
+      ? compositeColor(rgba(15, 23, 42, 0.1), theme.surfaceControl)
+      : compositeColor(rgba(255, 255, 255, 0.12), theme.surfaceControl)
+  const effectiveTrackBg = compositeColor(trackBg, theme.surfacePanel)
   return {
-    trackBg: theme.surfaceControl,
-    trackBorder: theme.borderControl,
+    trackBg,
+    trackBorder: theme.contrastMode === 'high'
+      ? theme.borderControl
+      : rgba(theme.borderControl.r, theme.borderControl.g, theme.borderControl.b, Math.min(theme.borderControl.a, 0.28)),
     fillBg: theme.accentPrimary,
-    text: theme.textPrimary,
+    text: resolveContrastText(theme, effectiveTrackBg, theme.textPrimary, theme.surfacePanel),
+    textOnFill: resolveContrastText(theme, theme.accentPrimary, theme.textOnAccent, effectiveTrackBg),
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
-    labelFontSize: theme.fontSize * 0.85,
-    height: theme.fontSize + theme.framePadding,
+    numericFontFamily: typography.numericFontFamily,
+    labelFontSize: Math.max(11, Math.round(theme.fontSize * 0.85)),
+    labelFontWeight: typography.labelFontWeight,
+    height: Math.max(16, theme.fontSize + theme.framePadding - 2),
   }
 }
 
@@ -964,6 +1058,7 @@ export interface TextInputStyleTokens {
   separator: Color
   fontSize: number
   fontFamily: string
+  numericFontFamily: string
   helperFontSize: number
   helperLineHeight: number
   helperGap: number
@@ -981,9 +1076,18 @@ function deriveInputPlaceholderText(theme: ResolvedTheme): Color {
 }
 
 function computeTextInputStyle(theme: ResolvedTheme): TextInputStyleTokens {
-  const normalBg = theme.surfaceControl
-  const hoveredBg = theme.surfaceControlHover
-  const focusedBg = theme.surfaceControl
+  const typography = resolveThemeTypography(theme)
+  const radius = resolveThemeRadius(theme)
+  const isLightPopup = perceivedLuminance(theme.surfacePopup) >= 140
+  const normalBg = theme.fieldBg
+  const hoveredBg = colorsEqual(theme.fieldBg, theme.surfaceControl)
+    ? theme.surfaceControlHover
+    : lerpColor(theme.fieldBg, isLightPopup ? theme.surfacePopup : theme.surfaceControlHover, 0.52)
+  const focusedBg = theme.contrastMode === 'high'
+    ? theme.fieldBg
+    : isLightPopup
+      ? theme.surfacePopup
+      : lerpColor(theme.fieldBg, theme.surfaceControl, 0.45)
   const successBorder = theme.accentSuccess
   const warningBorder = theme.accentWarning
   const errorBorder = theme.accentDanger
@@ -991,7 +1095,7 @@ function computeTextInputStyle(theme: ResolvedTheme): TextInputStyleTokens {
     normalBg,
     hoveredBg,
     focusedBg,
-    disabledBg: disabledSurface(theme),
+    disabledBg: disabledSurface(theme, theme.fieldBg),
   }
   const inputBorder: InteractionBgTokens = {
     normalBg: theme.borderControl,
@@ -1018,19 +1122,20 @@ function computeTextInputStyle(theme: ResolvedTheme): TextInputStyleTokens {
     warningBorder,
     warningText: warningBorder,
     errorBorder,
-    errorText: errorBorder,
+    errorText: ensureContrastColor(errorBorder, theme.surfacePanel, 4.5, theme.surfaceContent),
     selectionBg: theme.fieldSelectionBg,
     compositionText: { ...theme.textPrimary, a: 0.6 },
     caretColor: theme.textPrimary,
     separator: theme.borderSubtle,
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
+    numericFontFamily: typography.numericFontFamily,
     helperFontSize: theme.fontSize * 0.86,
     helperLineHeight: theme.fontSize * 1.2,
     helperGap: Math.max(4, Math.round(theme.framePadding * 0.75)),
     padding: theme.framePadding,
     itemSpacing: theme.itemSpacing,
-    borderRadius: theme.frameRounding,
+    borderRadius: radius.md,
     borderWidth: theme.frameBorderSize,
     height: theme.controlHeight,
     lineHeight: theme.fontSize * 1.4,
@@ -1045,21 +1150,30 @@ export interface DropdownStyleTokens {
   itemBg: InteractionBgTokens
   itemText: InteractionTextTokens
   arrowText: InteractionTextTokens
+  checkColor: Color
   separator: Color
   fontSize: number
   fontFamily: string
   padding: number
+  itemInsetX: number
+  itemRadius: number
 }
 
 function computeDropdownStyle(theme: ResolvedTheme): DropdownStyleTokens {
+  const popupBg = popupSurface(theme)
   const selectedBg = selectionSurface(theme)
   const selectedHoveredBg = compositeColor(theme.stateHoverOverlay, selectedBg)
   const selectedText = resolveSelectionText(theme, selectedBg)
+  const isDarkPopup = perceivedLuminance(popupBg) < 140
+  const hoveredBg = theme.contrastMode === 'high'
+    ? popupHoverSurface(theme)
+    : lerpColor(popupBg, theme.textPrimary, isDarkPopup ? 0.07 : 0.055)
+  const checkColor = ensureContrastColor(theme.textAccent, selectedBg, 3, popupBg)
   return {
     itemHeight: theme.controlHeight,
     itemBg: {
       normalBg: rgba(0, 0, 0, 0),
-      hoveredBg: lerpColor(theme.surfacePopup, theme.accentPrimary, 0.22),
+      hoveredBg,
       selectedBg,
       selectedHoveredBg,
     },
@@ -1073,10 +1187,13 @@ function computeDropdownStyle(theme: ResolvedTheme): DropdownStyleTokens {
       text: theme.textSecondary,
       selectedText,
     },
+    checkColor,
     separator: theme.borderData,
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
     padding: theme.framePadding,
+    itemInsetX: 4,
+    itemRadius: resolveThemeRadius(theme).sm,
   }
 }
 
@@ -1105,7 +1222,11 @@ export interface DatePickerStyleTokens {
 function computeDatePickerStyle(theme: ResolvedTheme): DatePickerStyleTokens {
   const cellSize = theme.controlHeight
   const selectedBg = theme.accentPrimary
-  const hoveredBg = lerpColor(theme.surfacePopup, theme.accentPrimary, 0.22)
+  const popupBg = popupSurface(theme)
+  const isDarkPopup = perceivedLuminance(popupBg) < 140
+  const hoveredBg = theme.contrastMode === 'high'
+    ? popupHoverSurface(theme)
+    : lerpColor(popupBg, theme.textPrimary, isDarkPopup ? 0.07 : 0.055)
   return {
     text: theme.textPrimary,
     textDisabled: theme.textDisabled,
@@ -1240,7 +1361,11 @@ export interface ContextMenuStyleTokens {
 }
 
 function computeContextMenuStyle(theme: ResolvedTheme): ContextMenuStyleTokens {
-  const hoveredBg = popupHoverSurface(theme)
+  const popupBg = popupSurface(theme)
+  const isDarkPopup = perceivedLuminance(popupBg) < 140
+  const hoveredBg = theme.contrastMode === 'high'
+    ? popupHoverSurface(theme)
+    : lerpColor(popupBg, theme.textPrimary, isDarkPopup ? 0.07 : 0.055)
   return {
     text: theme.textPrimary,
     textDisabled: theme.textDisabled,
@@ -1274,7 +1399,7 @@ function computeContextMenuStyle(theme: ResolvedTheme): ContextMenuStyleTokens {
     separatorHeight: theme.itemSpacing * 2 + 1,
     menuWidth: 200,
     shortcutFontSize: theme.fontSize * 0.85,
-    rowRadius: Math.max(0, theme.frameRounding - 1),
+    rowRadius: resolveThemeRadius(theme).sm,
     iconGap: theme.fontSize + theme.framePadding,
   }
 }
@@ -1343,6 +1468,8 @@ export interface TabsStyleTokens {
   indicatorHeight: number
   fontSize: number
   fontFamily: string
+  fontWeight: number
+  activeFontWeight: number
   padding: number
   itemSpacing: number
   height: number
@@ -1354,9 +1481,11 @@ export interface TabsStyleTokens {
 }
 
 function computeTabsStyle(theme: ResolvedTheme): TabsStyleTokens {
+  const typography = resolveThemeTypography(theme)
+  const radius = resolveThemeRadius(theme)
   const stripBase = chromeStripSurface(theme)
   const stripBg = perceivedLuminance(stripBase) >= 140
-    ? lerpColor(stripBase, theme.surfaceWindowTitleActive, 0.18)
+    ? lerpColor(stripBase, theme.surfaceCanvas, 0.5)
     : lerpColor(stripBase, theme.surfaceWindowTitle, 0.48)
   const activeTabBg = theme.surfaceContent
   const hoveredTabBg = compositeColor(theme.stateHoverOverlay, stripBg)
@@ -1365,15 +1494,17 @@ function computeTabsStyle(theme: ResolvedTheme): TabsStyleTokens {
   const activePressedTabBg = compositeColor(theme.statePressedOverlay, activeTabBg)
   return {
     barBg: stripBg,
-    separator: lerpColor(stripBg, theme.borderSubtle, 0.42),
+    separator: theme.borderSubtle,
     indicatorBg: theme.accentPrimary,
     activeTabBg,
-    tabRadius: 0,
-    tabTopInset: 0,
+    tabRadius: Math.min(6, radius.md),
+    tabTopInset: 2,
     stripStartInset: 0,
     indicatorHeight: 2,
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
+    fontWeight: typography.bodyFontWeight,
+    activeFontWeight: typography.labelFontWeight,
     padding: Math.max(6, theme.framePadding),
     itemSpacing: Math.max(4, theme.itemSpacing - 1),
     height: theme.panelHeaderHeight,
@@ -1654,12 +1785,15 @@ function computeRadioGroupStyle(theme: ResolvedTheme): RadioGroupStyleTokens {
 export interface SegmentedControlStyleTokens {
   containerBg: Color
   containerBorder: Color
+  selectedBorder: Color
   segmentBg: InteractionBgTokens
   segmentText: InteractionTextTokens
   separator: Color
   focusedBorder: Color
   fontSize: number
   fontFamily: string
+  fontWeight: number
+  selectedFontWeight: number
   height: number
   paddingX: number
   borderRadius: number
@@ -1667,12 +1801,33 @@ export interface SegmentedControlStyleTokens {
 }
 
 function computeSegmentedControlStyle(theme: ResolvedTheme): SegmentedControlStyleTokens {
-  const selectedBg = theme.accentPrimary
-  const selectedHoveredBg = compositeColor(theme.stateHoverOverlay, selectedBg)
-  const selectedPressedBg = compositeColor(theme.statePressedOverlay, selectedBg)
+  const typography = resolveThemeTypography(theme)
+  const radius = resolveThemeRadius(theme)
+  const highContrast = theme.contrastMode === 'high'
+  const isDark = perceivedLuminance(theme.surfacePanel) < 140
+  const containerBg = highContrast
+    ? theme.surfaceControl
+    : isDark
+      ? compositeColor(rgba(0, 0, 0, 0.24), theme.surfacePanel)
+      : compositeColor(rgba(15, 23, 42, 0.055), theme.surfacePanel)
+  const containerBorder = highContrast ? theme.borderControl : theme.borderSubtle
+  const selectedBg = highContrast ? theme.accentPrimary : theme.surfaceControl
+  const selectedBorder = highContrast
+    ? theme.accentPrimary
+    : isDark
+      ? rgba(255, 255, 255, 0.1)
+      : rgba(15, 23, 42, 0.1)
+  const selectedHoveredBg = highContrast
+    ? compositeColor(theme.stateHoverOverlay, selectedBg)
+    : theme.surfaceControlHover
+  const selectedPressedBg = highContrast
+    ? compositeColor(theme.statePressedOverlay, selectedBg)
+    : theme.surfaceControlActive
+  const selectedText = highContrast ? theme.textOnAccent : theme.textPrimary
   return {
-    containerBg: theme.surfaceControl,
-    containerBorder: theme.borderControl,
+    containerBg,
+    containerBorder,
+    selectedBorder,
     segmentBg: {
       normalBg: rgba(0, 0, 0, 0),
       hoveredBg: theme.stateHoverOverlay,
@@ -1686,18 +1841,20 @@ function computeSegmentedControlStyle(theme: ResolvedTheme): SegmentedControlSty
       text: theme.textSecondary,
       hoveredText: theme.textPrimary,
       pressedText: theme.textPrimary,
-      selectedText: theme.textOnAccent,
-      selectedHoveredText: resolveContrastText(theme, selectedHoveredBg),
-      selectedPressedText: resolveContrastText(theme, selectedPressedBg),
+      selectedText,
+      selectedHoveredText: highContrast ? resolveContrastText(theme, selectedHoveredBg) : theme.textPrimary,
+      selectedPressedText: highContrast ? resolveContrastText(theme, selectedPressedBg) : theme.textPrimary,
       disabledText: theme.textDisabled,
     },
     separator: theme.borderSubtle,
     focusedBorder: theme.focusBorder,
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
+    fontWeight: typography.bodyFontWeight,
+    selectedFontWeight: typography.labelFontWeight,
     height: theme.controlHeight,
     paddingX: Math.max(10, theme.framePadding + 5),
-    borderRadius: theme.frameRounding,
+    borderRadius: radius.md,
     borderWidth: theme.frameBorderSize,
   }
 }
@@ -1752,9 +1909,11 @@ function computeModalStyle(theme: ResolvedTheme): ModalStyleTokens {
   const secondaryBase = theme.surfaceControl
   const primaryBase = theme.accentPrimary
   const dangerBase = theme.accentDanger
-  const secondaryHover = lerpColor(theme.surfaceControlHover, theme.selectionMuted, 0.45)
-  const secondaryPressed = lerpColor(theme.surfaceControlActive, theme.selectionBg, 0.3)
-  const titleBg = lerpColor(theme.surfacePopup, theme.accentPrimary, 0.18)
+  const secondaryHover = theme.surfaceControlHover
+  const secondaryPressed = theme.surfaceControlActive
+  const titleBg = theme.contrastMode === 'high'
+    ? lerpColor(theme.surfacePopup, theme.accentPrimary, 0.16)
+    : theme.surfacePopup
   return {
     overlayBg: elevation.modalScrim,
     panelBg: theme.surfacePopup,
@@ -1775,7 +1934,7 @@ function computeModalStyle(theme: ResolvedTheme): ModalStyleTokens {
     titleFontWeight: typography.titleFontWeight,
     bodyLineHeight: typography.bodyLineHeight,
     fontFamily: theme.fontFamily,
-    borderRadius: theme.windowRounding,
+    borderRadius: resolveThemeRadius(theme).xl,
     padding,
     contentSpacing: dialogSpacing.related,
     sectionSpacing: dialogSpacing.section,
@@ -1783,7 +1942,7 @@ function computeModalStyle(theme: ResolvedTheme): ModalStyleTokens {
     buttonHeight: theme.controlHeight,
     buttonSpacing: dialogSpacing.related,
     buttonMinWidth: Math.max(theme.controlHeight * 2.6, theme.fontSize * 5),
-    buttonRadius: theme.frameRounding,
+    buttonRadius: resolveThemeRadius(theme).md,
     secondaryButtonBg: {
       normalBg: secondaryBase,
       hoveredBg: secondaryHover,
@@ -1861,7 +2020,7 @@ function computeDrawerStyle(theme: ResolvedTheme): DrawerStyleTokens {
     closeText: theme.textSecondary,
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
-    borderRadius: theme.windowRounding,
+    borderRadius: resolveThemeRadius(theme).xl,
     padding: theme.windowPadding + 2,
     titleHeight: theme.panelHeaderHeight,
     closeButtonSize: Math.max(16, theme.fontSize + 2),
@@ -1971,7 +2130,7 @@ function computeTableRowStyle(theme: ResolvedTheme): TableRowStyleTokens {
   }
 }
 
-// ---- Grid Cell ----
+// ---- Grid header actions ----
 
 export interface GridHeaderActionStyleTokens {
   slotSize: number
@@ -2324,7 +2483,7 @@ function computeWindowChromeStyle(theme: ResolvedTheme): WindowChromeStyleTokens
     windowBg: theme.surfaceContent,
     borderColor: theme.borderWindow,
     borderWidth: theme.windowBorderSize,
-    borderRadius: theme.windowRounding,
+    borderRadius: resolveThemeRadius(theme).xl,
     separator: theme.borderSubtle,
     titleText: {
       text: theme.textPrimary,
@@ -2332,7 +2491,7 @@ function computeWindowChromeStyle(theme: ResolvedTheme): WindowChromeStyleTokens
     },
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
-    titleHeight: theme.panelHeaderHeight,
+    titleHeight: Math.max(theme.fontSize + 6, Math.round(theme.panelHeaderHeight * 0.8), theme.controlHeight - 4),
     contentPadding: theme.contentPadding,
     itemSpacing: theme.itemSpacing,
     shadowColor: elevation.windowShadowColor,
@@ -2394,6 +2553,7 @@ function computeSplitterStyle(theme: ResolvedTheme): SplitterStyleTokens {
 // ---- Notification ----
 
 export interface NotificationStyleTokens {
+  controlSize: number
   accents: {
     info: Color
     success: Color
@@ -2428,6 +2588,9 @@ export interface NotificationStyleTokens {
 function computeNotificationStyle(theme: ResolvedTheme): NotificationStyleTokens {
   const popup = derivePopupStyle(theme)
   const typography = resolveThemeTypography(theme)
+  // Keep the standard 26px compact action, following the input density and
+  // allowing for custom font sizes. Both measurement and hit regions use it.
+  const controlSize = Math.max(theme.fontSize + 2, theme.controlHeight - 2)
   const minCardHeight = popup.padding * 2 + theme.controlHeight
   const titleMessageGap = Math.max(3, Math.round(theme.framePadding / 2))
   const maxCardHeight = Math.max(
@@ -2436,7 +2599,7 @@ function computeNotificationStyle(theme: ResolvedTheme): NotificationStyleTokens
       popup.padding * 2 +
       popup.fontSize +
       titleMessageGap +
-      typography.secondaryFontSize * 1.25 * 2,
+      Math.max(controlSize, typography.secondaryFontSize * 1.25 * 2),
     ),
   )
   return {
@@ -2446,6 +2609,7 @@ function computeNotificationStyle(theme: ResolvedTheme): NotificationStyleTokens
       warning: theme.accentWarning,
       error: theme.accentDanger,
     },
+    controlSize,
     cardWidth: Math.max(theme.controlHeight * 10, typography.bodyFontSize * 20),
     minCardHeight,
     maxCardHeight,
@@ -2493,13 +2657,14 @@ export interface PopupStyleTokens {
 function computePopupStyle(theme: ResolvedTheme): PopupStyleTokens {
   const bgColor = popupSurface(theme)
   const elevation = resolveThemeElevation(theme)
+  const radius = resolveThemeRadius(theme)
   return {
     shadowColor: elevation.popupShadowColor,
     shadowBlur: elevation.popupShadowBlur,
     shadowOffsetX: elevation.popupShadowOffsetX,
     shadowOffsetY: elevation.popupShadowOffsetY,
     borderColor: theme.borderPanel,
-    borderRadius: theme.frameRounding,
+    borderRadius: radius.lg,
     bgColor,
     padding: theme.framePadding + 1,
     fontSize: theme.fontSize,
@@ -2608,7 +2773,7 @@ function computeGridFilterPopupStyle(theme: ResolvedTheme): GridFilterPopupStyle
     fontFamily: theme.fontFamily,
     secondaryFontSize: theme.fontSize * 0.9,
     controlTextPadding: padding,
-    rowRadius: Math.max(0, theme.frameRounding - 1),
+    rowRadius: resolveThemeRadius(theme).sm,
     borderWidth: 1,
     checkmarkStrokeWidth: Math.max(1, checkboxSize * 0.12),
     tabBg: {
@@ -2809,14 +2974,14 @@ function computeToolbarStyle(theme: ResolvedTheme): ToolbarStyleTokens {
     borderColor: theme.borderSubtle,
     borderRadius: theme.frameRounding,
     borderWidth: 1,
-    padding: Math.max(2, Math.round(theme.framePadding * 0.5)),
+    padding: toolbarPadding(theme.framePadding),
     itemSpacing: Math.max(1, Math.round(theme.itemSpacing * 0.3)),
     sectionGap: Math.max(8, theme.itemSpacing),
     minHeight: theme.toolbarHeight,
     fontSize: theme.fontSize,
     fontFamily: theme.fontFamily,
     itemHeight: theme.controlHeight,
-    itemMinWidth: 28,
+    itemMinWidth: Math.max(28, theme.controlHeight),
     itemIconOnlyWidth: theme.controlHeight,
     itemPaddingX: Math.max(3, Math.round(theme.framePadding * 0.5)),
     itemRadius: Math.max(2, theme.frameRounding - 1),
@@ -2879,14 +3044,13 @@ function computeStatusBarStyle(theme: ResolvedTheme): StatusBarStyleTokens {
     ? lerpColor(stripBase, theme.surfacePanel, 0.14)
     : lerpColor(theme.surfaceNav, theme.surfacePanel, 0.18)
   const backgroundLuma = (backgroundBottom.r * 299 + backgroundBottom.g * 587 + backgroundBottom.b * 114) / 1000
-  const highlightAlpha = backgroundLuma < 140 ? 0.04 : 0.12
-  const backgroundTop = compositeColor(rgba(255, 255, 255, highlightAlpha), backgroundBottom)
+  const backgroundTop = backgroundBottom
   const fontSize = Math.max(11, theme.fontSize - 1)
   return {
     backgroundTop,
     backgroundBottom,
-    topBorder: lerpColor(theme.borderSubtle, theme.borderPanel, 0.35),
-    bottomBorder: rgba(255, 255, 255, backgroundLuma < 140 ? 0.02 : 0.1),
+    topBorder: theme.borderSubtle,
+    bottomBorder: rgba(0, 0, 0, 0),
     borderWidth: 1,
     height: theme.statusBarHeight,
     paddingX: Math.max(8, theme.framePadding + 2),
@@ -2994,6 +3158,8 @@ export interface BadgeStatusStyleTokens {
 export interface BadgeStyleTokens {
   fontSize: number
   fontFamily: string
+  numericFontFamily: string
+  fontWeight: number
   minHeight: number
   minWidth: number
   dotSize: number
@@ -3004,11 +3170,13 @@ export interface BadgeStyleTokens {
 }
 
 function computeBadgeStyle(theme: ResolvedTheme): BadgeStyleTokens {
+  const typography = resolveThemeTypography(theme)
   const normalBg = lerpColor(theme.surfaceControlActive, theme.surfacePanel, 0.16)
+  const primaryBg = lerpColor(theme.accentPrimary, theme.surfacePanel, 0.84)
   const makeStatus = (
     base: Color,
-    subtleText = base,
-    subtleBg = lerpColor(base, theme.surfacePanel, 0.84),
+    subtleText: Color,
+    subtleBg: Color,
     subtleBorder = lerpColor(base, theme.borderSubtle, 0.22),
     preferredFilledText = theme.textOnAccent,
   ): BadgeStatusStyleTokens => ({
@@ -3023,6 +3191,8 @@ function computeBadgeStyle(theme: ResolvedTheme): BadgeStyleTokens {
   return {
     fontSize: Math.max(10, theme.fontSize - 2),
     fontFamily: theme.fontFamily,
+    numericFontFamily: typography.numericFontFamily,
+    fontWeight: typography.labelFontWeight,
     minHeight: Math.max(18, theme.fontSize + theme.framePadding * 2 - 4),
     minWidth: Math.max(18, theme.fontSize + theme.framePadding * 2 - 4),
     dotSize: Math.max(8, theme.framePadding + 4),
@@ -3038,10 +3208,20 @@ function computeBadgeStyle(theme: ResolvedTheme): BadgeStyleTokens {
         filledBorder: theme.borderControl,
         filledText: theme.textPrimary,
       },
-      primary: makeStatus(theme.accentPrimary, theme.textAccent),
+      primary: makeStatus(
+        theme.accentPrimary,
+        ensureContrastColor(theme.textAccent, primaryBg, 4.5, theme.surfacePanel),
+        primaryBg,
+      ),
       success: makeStatus(theme.accentSuccess, theme.accentSuccess, theme.statusSuccessBg, theme.statusSuccessBorder),
       warning: makeStatus(theme.accentWarning, theme.accentWarning, theme.statusWarningBg, theme.statusWarningBorder),
-      danger: makeStatus(theme.accentDanger, theme.accentDanger, theme.statusDangerBg, theme.statusDangerBorder, theme.textOnDanger),
+      danger: makeStatus(
+        theme.accentDanger,
+        ensureContrastColor(theme.accentDanger, theme.statusDangerBg, 4.5, theme.surfacePanel),
+        theme.statusDangerBg,
+        theme.statusDangerBorder,
+        theme.textOnDanger,
+      ),
     },
   }
 }
@@ -3203,10 +3383,10 @@ function computeItemContainerStyle(theme: ResolvedTheme, appearance: ItemContain
       },
       border: {
         normalBg,
-        hoveredBg: rgba(theme.borderSubtle.r, theme.borderSubtle.g, theme.borderSubtle.b, 0.32),
+        hoveredBg: normalBg,
         focusedBg: theme.focusBorder,
-        selectedBg: rgba(theme.accentPrimary.r, theme.accentPrimary.g, theme.accentPrimary.b, 0.52),
-        selectedHoveredBg: rgba(theme.accentPrimary.r, theme.accentPrimary.g, theme.accentPrimary.b, 0.68),
+        selectedBg: theme.contrastMode === 'high' ? theme.accentPrimary : normalBg,
+        selectedHoveredBg: theme.contrastMode === 'high' ? theme.accentPrimary : normalBg,
         selectedFocusedBg: theme.focusBorder,
         disabledBg: normalBg,
       },
@@ -3322,13 +3502,14 @@ export interface CardStyleTokens extends SectionStyleTokens {
 function computeCardStyle(theme: ResolvedTheme, variant: CardVariant = 'default'): CardStyleTokens {
   const section = deriveSectionStyle(theme)
   const elevation = resolveThemeElevation(theme)
+  const radius = resolveThemeRadius(theme)
   const base: CardStyleTokens = {
     ...section,
     backgroundColor: theme.surfacePanel,
     borderColor: theme.borderPanel,
     borderWidth: 1,
-    borderRadius: theme.frameRounding,
-    padding: theme.framePadding + 2,
+    borderRadius: radius.lg,
+    padding: Math.max(12, theme.framePadding + 6, theme.contentPadding + 2),
     shadowColor: rgba(0, 0, 0, 0),
     shadowBlur: 0,
     shadowOffsetX: 0,
@@ -3345,7 +3526,7 @@ function computeCardStyle(theme: ResolvedTheme, variant: CardVariant = 'default'
     ...base,
     backgroundColor: { ...surface, a: isLightSurface ? 0.72 : 0.68 },
     borderColor: { ...lerpColor(theme.borderPanel, theme.accentPrimary, 0.35), a: isLightSurface ? 0.42 : 0.5 },
-    borderRadius: theme.frameRounding + 4,
+    borderRadius: Math.max(radius.lg + 2, radius.xl),
     shadowColor: elevation.cardShadowColor,
     shadowBlur: elevation.cardShadowBlur,
     shadowOffsetX: elevation.cardShadowOffsetX,
@@ -3376,14 +3557,15 @@ export interface GroupPanelStyleTokens {
 
 function computeGroupPanelStyle(theme: ResolvedTheme): GroupPanelStyleTokens {
   const typography = resolveThemeTypography(theme)
+  const headerBg = lerpColor(theme.surfaceDataHeader, theme.surfacePanel, 0.36)
   return {
     backgroundColor: theme.surfacePanel,
     borderColor: theme.borderPanel,
     borderWidth: 1,
     borderRadius: theme.frameRounding,
-    headerBgTop: theme.surfaceControlHover,
-    headerBgBottom: lerpColor(theme.surfaceDataHeader, theme.surfacePanel, 0.36),
-    headerBorderColor: theme.borderData,
+    headerBgTop: headerBg,
+    headerBgBottom: headerBg,
+    headerBorderColor: theme.borderSubtle,
     titleColor: theme.textAccent,
     infoColor: theme.textSecondary,
     titleFontSize: typography.titleFontSize,
@@ -3552,6 +3734,8 @@ function computeEmptyStyle(theme: ResolvedTheme): EmptyStyleTokens {
     itemGap: Math.max(theme.itemSpacing, theme.framePadding),
   }
 }
+
+// ---- List view ----
 
 export interface ListViewStyleTokens {
   panelBg: Color
@@ -3731,8 +3915,6 @@ function computePageHeaderStyle(theme: ResolvedTheme): PageHeaderStyleTokens {
   }
 }
 
-// Component recipes are pure for a resolved theme. Keep their caches private so
-// callers receive stable token objects without exposing caching as a public API.
 export const deriveScrollbarStyle = memoizeThemeRecipe(computeScrollbarStyle)
 export const deriveTextStyle = memoizeThemeRecipe(computeTextStyle)
 export const deriveLoadingStyle = memoizeThemeRecipe(computeLoadingStyle)
@@ -3768,10 +3950,27 @@ export const deriveWindowChromeStyle = memoizeThemeRecipe(computeWindowChromeSty
 export const deriveSplitterStyle = memoizeThemeRecipe(computeSplitterStyle)
 export const deriveNotificationStyle = memoizeThemeRecipe(computeNotificationStyle)
 export const derivePopupStyle = memoizeThemeRecipe(computePopupStyle)
+export function resolveMutedSortArrowColor(
+  theme: ResolvedTheme,
+  arrowColor: Color,
+  headerBg: Color,
+): Color {
+  if (theme.contrastMode === 'high') return arrowColor
+  const backdrop = compositeColor(headerBg, theme.surfacePanel)
+  for (const factor of [0.62, 0.78]) {
+    const candidate = { ...arrowColor, a: arrowColor.a * factor }
+    if (contrastRatio(candidate, backdrop, theme.surfacePanel) >= 3) {
+      return candidate
+    }
+  }
+  return arrowColor
+}
+
 export const deriveGridFilterPopupStyle = memoizeThemeRecipe(computeGridFilterPopupStyle)
 export const deriveLayoutStyle = memoizeThemeRecipe(computeLayoutStyle)
 export const deriveDividerStyle = memoizeThemeRecipe(computeDividerStyle)
 export const deriveToolbarStyle = memoizeThemeRecipe(computeToolbarStyle)
+
 export const deriveStatusBarStyle = memoizeThemeRecipe(computeStatusBarStyle)
 export const deriveChipStyle = memoizeThemeRecipe(computeChipStyle)
 export const deriveBadgeStyle = memoizeThemeRecipe(computeBadgeStyle)
@@ -3799,3 +3998,18 @@ export const deriveListViewStyle = memoizeThemeRecipe(computeListViewStyle)
 export const derivePaginationStyle = memoizeThemeRecipe(computePaginationStyle)
 export const deriveBreadcrumbStyle = memoizeThemeRecipe(computeBreadcrumbStyle)
 export const derivePageHeaderStyle = memoizeThemeRecipe(computePageHeaderStyle)
+
+/** Editor completion roles derived from the active window theme. */
+export const deriveCompletionStyle = memoizeThemeRecipe(theme => {
+  const popup = derivePopupStyle(theme)
+  const bg = lerpColor(popup.bgColor, theme.surfaceDataHeader, 0.25)
+  const hover = lerpColor(bg, theme.textPrimary, 0.10)
+  const preselect = lerpColor(bg, theme.accentPrimary, 0.22)
+  const selected = lerpColor(bg, theme.accentPrimary, 0.55)
+  const text = (on: Color) => ensureContrastColor(theme.textPrimary, on, 4.5)
+  const secondary = (on: Color) => ensureContrastColor(theme.textSecondary, on, 4.5)
+  return { panel: { ...popup, bgColor: bg, borderColor: ensureContrastColor(theme.borderPanel, bg, 3), borderRadius: 4 },
+    bg, hover, preselect, selected, text, secondary,
+    symbol: (on: Color, callable: boolean) => ensureContrastColor(callable ? resolveThemeSyntax(theme).function : theme.textAccent, on, 4.5),
+    marker: ensureContrastColor(theme.focusBorder, preselect, 3) }
+})

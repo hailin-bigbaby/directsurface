@@ -53,7 +53,10 @@ export class RenderCommandScope extends RenderBox {
     if (this.child === child) return
     const previous = this.child
     this.child = child
-    if (previous) previous.parent = undefined
+    if (previous) {
+      previous.parent = undefined
+      if (previous.owner) previous.detach()
+    }
     if (child) {
       child.parent = this
       if (this.owner && child.owner !== this.owner) child.attach(this.owner)

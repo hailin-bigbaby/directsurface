@@ -7,6 +7,8 @@ import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import type { Color } from '../theme/theme'
 import { RenderObject } from '../core/render_object'
+import { ellipsizeText } from '../core/text_overflow'
+import { wrapMeasuredParagraph } from '../core/text_wrap'
 import { TextMeasurer } from '../core/text_measurer'
 import { deriveTextStyle } from '../theme/component_styles'
 
@@ -18,27 +20,8 @@ function wrapTextLines(
   fontWeight?: string | number,
 ): string[] {
   if (!Number.isFinite(maxWidth) || maxWidth <= 0) return text.split('\n')
-  const lines: string[] = []
-  const paragraphs = text.split('\n')
-  for (const paragraph of paragraphs) {
-    if (!paragraph) {
-      lines.push('')
-      continue
-    }
-    let current = ''
-    for (const char of paragraph) {
-      const next = current + char
-      const nextWidth = TextMeasurer.measureWidth(next, fontSize, fontFamily, fontWeight)
-      if (current && nextWidth > maxWidth) {
-        lines.push(current)
-        current = char === ' ' ? '' : char
-      } else {
-        current = next
-      }
-    }
-    lines.push(current)
-  }
-  return lines
+  const measure = (value: string) => TextMeasurer.measureWidth(value, fontSize, fontFamily, fontWeight)
+  return text.split('\n').flatMap(paragraph => wrapMeasuredParagraph(paragraph, maxWidth, measure, 'skip-overflow-space'))
 }
 
 // ---- RenderText ----
@@ -171,8 +154,8 @@ function resolveFittedText(
     }
   }
 
-  if (overflow === 'ellipsis' && TextMeasurer.measureWidth(paintText, paintSize, fontFamily, fontWeight) > width) {
-    paintText = ellipsizeText(paintText, width, paintSize, fontFamily, fontWeight)
+  if (overflow === 'ellipsis') {
+    paintText = ellipsizeText(text, width, value => TextMeasurer.measureWidth(value, paintSize, fontFamily, fontWeight))
   }
 
   return {
@@ -180,25 +163,6 @@ function resolveFittedText(
     fontSize: paintSize,
     width: Math.min(width, TextMeasurer.measureWidth(paintText, paintSize, fontFamily, fontWeight)),
   }
-}
-
-function ellipsizeText(
-  text: string,
-  maxWidth: number,
-  fontSize: number,
-  fontFamily: string,
-  fontWeight?: string | number,
-): string {
-  const ellipsis = '...'
-  if (TextMeasurer.measureWidth(ellipsis, fontSize, fontFamily, fontWeight) > maxWidth) return ''
-  const chars = Array.from(text)
-  while (
-    chars.length > 0 &&
-    TextMeasurer.measureWidth(`${chars.join('')}${ellipsis}`, fontSize, fontFamily, fontWeight) > maxWidth
-  ) {
-    chars.pop()
-  }
-  return `${chars.join('')}${ellipsis}`
 }
 
 export class RenderText extends RenderBox {

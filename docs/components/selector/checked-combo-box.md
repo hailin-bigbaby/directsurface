@@ -1,5 +1,7 @@
 # CheckedComboBox 勾选组合框
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderCheckedComboBox` 支持 `width`、`height`、min/max、`margin` 和槽位对齐，详见[组件通用布局属性](../common-layout-properties.md)。
 
 `RenderCheckedComboBox` 是 [MultiSelectDropdown](./multi-select-dropdown.md) 的高密度摘要模式。它继续使用同一个 `MultiSelectDropdownPopup` 完成搜索、分组、勾选、键盘导航和滚动，只把触发字段中的多个 chip 改为一行摘要文本。
@@ -95,7 +97,6 @@ CheckedComboBox 直接复用 `DropdownOption`：
 | `disabled` | `boolean` | `false` | 禁用整个字段。 |
 | `readonly` | `boolean` | `false` | 只读显示，不允许打开或修改。 |
 | `status` | `FormFieldStatus` | `'default'` | `'default'`、`'success'`、`'warning'` 或 `'error'`。 |
-| `helperText` | `string` | `''` | 字段下方的帮助或错误文案。 |
 | `prefixText` | `string` | `''` | 值区域左侧固定文本。 |
 | `suffixText` | `string` | `''` | 值区域右侧固定文本。 |
 | `clearable` | `boolean` | `false` | 有选中值时是否显示整组清除按钮。 |
@@ -152,7 +153,6 @@ const departmentEdit = new RenderCheckedComboBox(departmentEditOptions)
 | `disabled` | `boolean` | 是 | 设为 `true` 会关闭 popup、失焦并清理交互状态。 |
 | `readonly` | `boolean` | 是 | 设为 `true` 会关闭 popup、失焦并清理交互状态。 |
 | `status` | `FormFieldStatus` | 是 | 表单状态色。 |
-| `helperText` | `string` | 是 | 帮助或错误文案。 |
 | `prefixText` | `string` | 是 | 前缀文本。 |
 | `suffixText` | `string` | 是 | 后缀文本。 |
 | `clearable` | `boolean` | 是 | 是否允许整组清除。 |
@@ -231,7 +231,7 @@ const departmentEdit = new RenderCheckedComboBox(departmentEditOptions)
 - 触发字段只显示摘要，不提供单项 chip 删除。
 - 组件保持单行固定高度，不自动换行。
 - `group` 只影响 popup 视觉分组，不改变值结构。
-- 组件不负责业务校验和保存；通过 `status`、`helperText` 和 `onChange` 与表单状态组合。
+- 组件不负责业务校验和保存；通过 `status` 和 `onChange` 与表单状态组合。
 
 ## 与 MultiSelectDropdown 的选择
 

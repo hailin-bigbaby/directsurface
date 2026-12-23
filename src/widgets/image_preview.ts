@@ -1,3 +1,6 @@
+import { withCanvasState } from '../rendering/canvas_state'
+import { intrinsicImageSize } from '../core/image_source'
+import { fitImageRect } from '../rendering/image_geometry'
 import { constrainSize, type BoxConstraints, type LayoutContext, type Offset, type Size } from '../core/render_object'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
@@ -46,7 +49,7 @@ const defaultExtent = 40
 
 export class RenderImagePreview extends RenderBox {
   static override debugTypeName = 'RenderImagePreview'
-  fit: ImagePreviewFit
+  private _fit: ImagePreviewFit
   shape: ImagePreviewShape
   cornerRadius?: number
   backgroundColor?: Color
@@ -59,6 +62,7 @@ export class RenderImagePreview extends RenderBox {
   private _source: ImagePreviewSource
   private _image: CanvasImageSource | null = null
   private _imageRequest: ImageRequest | null = null
+  private _resizeTimer?: ReturnType<typeof setTimeout>
   private _imageUse: DrawableImage | null = null
   private _loadState: ImagePreviewLoadState = 'empty'
   private _loadToken = 0
@@ -72,7 +76,7 @@ export class RenderImagePreview extends RenderBox {
       height: options.height ?? options.size,
     })
     this._source = options.source ?? options.src ?? null
-    this.fit = options.fit ?? 'cover'
+    this._fit = options.fit ?? 'cover'
     this.shape = options.shape ?? 'rounded'
     this.cornerRadius = options.cornerRadius
     this.backgroundColor = options.backgroundColor
@@ -82,6 +86,18 @@ export class RenderImagePreview extends RenderBox {
     this.placeholderIcon = options.placeholderIcon
     this.crossOrigin = options.crossOrigin
     this._syncSource()
+  }
+
+  get fit(): ImagePreviewFit {
+    return this._fit
+  }
+
+  set fit(value: ImagePreviewFit) {
+    if (value === this._fit) return
+    this._fit = value
+    // A thumbnail cannot supply the pixels needed for a natural-size crop.
+    if (value === 'none' && (typeof this._source === 'string' || isEncodedImage(this._source))) this._syncSource()
+    this.markNeedsLayout()
   }
 
   get source(): ImagePreviewSource {
@@ -106,12 +122,13 @@ export class RenderImagePreview extends RenderBox {
   visitChildren(): void {}
 
   performLayout(constraints: BoxConstraints, _context: LayoutContext): void {
-    const natural = this._naturalSize()
+    const natural = intrinsicImageSize(this._image)
     const width = this.width ?? (this.height && natural ? this.height * natural.width / natural.height : defaultExtent)
     const height = this.height ?? (this.width && natural ? this.width * natural.height / natural.width : defaultExtent)
     this.size = constrainSize(constraints, { width, height })
     this._imageSize = natural ? { ...natural } : null
     this._displayRect = this._resolveDisplayRect(natural)
+    this._scheduleResample()
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
@@ -126,7 +143,7 @@ export class RenderImagePreview extends RenderBox {
     }
 
     const image = this._loadState === 'loaded' ? this._image : null
-    if (image) {
+    if (image && this._imageSize) {
       this._paintClipped(context, offset, radius, () => {
         context.ctx.drawImage(
           image,
@@ -169,20 +186,32 @@ export class RenderImagePreview extends RenderBox {
     super.dispose()
   }
 
-  private _syncSource(): void {
+  private _scheduleResample(): void {
+    if (!this._imageUse?.needsResample || this._imageRequest || this.fit === 'none' ||
+        (typeof this._source !== 'string' && !isEncodedImage(this._source))) return
+    clearTimeout(this._resizeTimer)
+    const { width, height } = this.size
+    if (width <= 0 || height <= 0 || !this._imageUse.needsResample(width, height)) return
+    // Coalesce interactive resizing and keep the old pixels until the replacement is ready.
+    this._resizeTimer = setTimeout(() => this._syncSource({ width, height }), 100)
+  }
+
+  private _syncSource(resize?: Size): void {
     this._loadToken += 1
     const token = this._loadToken
     this._clearLoadingImage()
-    this._imageUse?.release()
-    this._imageUse = null
-    this._image = null
-    this._imageSize = null
+    if (!resize) {
+      this._imageUse?.release()
+      this._imageUse = null
+      this._image = null
+      this._imageSize = null
+    }
     if (!this._source) {
       this._loadState = 'empty'
       this.markNeedsPaint()
       return
     }
-    const loader = resolveImageLoader()
+    const loader = resolveImageLoader(this)
     if (typeof this._source !== 'string' && !isEncodedImage(this._source)) {
       this._imageUse = loader.borrow(this._source)
       this._image = this._imageUse.source
@@ -190,18 +219,21 @@ export class RenderImagePreview extends RenderBox {
       this.markNeedsPaint()
       return
     }
-    this._loadState = 'loading'
+    if (!resize) this._loadState = 'loading'
     let completed = false
-    const request = loader.load(this._source, { crossOrigin: this.crossOrigin }, result => {
+    const options = this.fit === 'none' ? { crossOrigin: this.crossOrigin } :
+      { crossOrigin: this.crossOrigin, targetWidth: resize?.width ?? this.width, targetHeight: resize?.height ?? this.height }
+    const request = loader.load(this._source, options, result => {
       completed = true
       if (this._loadToken !== token) { result.image?.release(); return }
       this._imageRequest = null
       if (result.image) {
+        this._imageUse?.release()
         this._imageUse = result.image
         this._image = result.image.source
         this._loadState = 'loaded'
         this.markNeedsLayout()
-      } else {
+      } else if (!resize) {
         this._image = null
         this._loadState = 'error'
         this.markNeedsPaint()
@@ -211,67 +243,33 @@ export class RenderImagePreview extends RenderBox {
   }
 
   private _clearLoadingImage(): void {
+    clearTimeout(this._resizeTimer)
     this._imageRequest?.cancel()
     this._imageRequest = null
   }
 
-  private _naturalSize(): ImageMetrics | null {
-    if (!this._image) return null
-    const source = this._image as {
-      naturalWidth?: number
-      naturalHeight?: number
-      videoWidth?: number
-      videoHeight?: number
-      width?: number
-      height?: number
-    }
-    const width = source.naturalWidth ?? source.videoWidth ?? source.width ?? 0
-    const height = source.naturalHeight ?? source.videoHeight ?? source.height ?? 0
-    if (width <= 0 || height <= 0) return null
-    return { width, height }
-  }
-
-  private _resolveDisplayRect(natural: ImageMetrics | null): { x: number; y: number; width: number; height: number } {
-    const boxW = this.size.width
-    const boxH = this.size.height
-    if (!natural || boxW <= 0 || boxH <= 0) return { x: 0, y: 0, width: boxW, height: boxH }
-    if (this.fit === 'fill') return { x: 0, y: 0, width: boxW, height: boxH }
-    if (this.fit === 'none') {
-      return {
-        x: (boxW - natural.width) / 2,
-        y: (boxH - natural.height) / 2,
-        width: natural.width,
-        height: natural.height,
-      }
-    }
-    const scale = this.fit === 'cover'
-      ? Math.max(boxW / natural.width, boxH / natural.height)
-      : Math.min(boxW / natural.width, boxH / natural.height)
-    const width = natural.width * scale
-    const height = natural.height * scale
-    return {
-      x: (boxW - width) / 2,
-      y: (boxH - height) / 2,
-      width,
-      height,
-    }
+  private _resolveDisplayRect(natural: ImageMetrics | null) {
+    const { width, height } = this.size
+    const box = { x: 0, y: 0, width, height }
+    if (!natural || width <= 0 || height <= 0) return box
+    return fitImageRect(box, natural, this.fit === 'fill' ? 'stretch' : this.fit)
   }
 
   private _paintClipped(context: PaintContext, offset: Offset, radius: number, paint: () => void): void {
     const ctx = context.ctx
-    ctx.save()
-    ctx.beginPath()
-    if (this.shape === 'circle') {
-      const r = Math.min(this.size.width, this.size.height) / 2
-      ctx.arc(offset.x + this.size.width / 2, offset.y + this.size.height / 2, r, 0, Math.PI * 2)
-    } else if (radius > 0) {
-      ctx.roundRect(offset.x, offset.y, this.size.width, this.size.height, radius)
-    } else {
-      ctx.rect(offset.x, offset.y, this.size.width, this.size.height)
-    }
-    ctx.clip()
-    paint()
-    ctx.restore()
+    withCanvasState(ctx, () => {
+      ctx.beginPath()
+      if (this.shape === 'circle') {
+        const r = Math.min(this.size.width, this.size.height) / 2
+        ctx.arc(offset.x + this.size.width / 2, offset.y + this.size.height / 2, r, 0, Math.PI * 2)
+      } else if (radius > 0) {
+        ctx.roundRect(offset.x, offset.y, this.size.width, this.size.height, radius)
+      } else {
+        ctx.rect(offset.x, offset.y, this.size.width, this.size.height)
+      }
+      ctx.clip()
+      paint()
+    })
   }
 
   private _paintPlaceholder(context: PaintContext, offset: Offset): void {
@@ -306,16 +304,16 @@ export class RenderImagePreview extends RenderBox {
     }
     const ctx = context.ctx
     const size = Math.max(8, Math.min(this.size.width, this.size.height) * 0.34)
-    ctx.save()
-    ctx.strokeStyle = colorToCSS(context.theme.textSecondary)
-    ctx.lineWidth = Math.max(1, size * 0.08)
-    ctx.beginPath()
-    ctx.arc(centerX, centerY - size * 0.2, size * 0.22, 0, Math.PI * 2)
-    ctx.stroke()
-    ctx.beginPath()
-    ctx.arc(centerX, centerY + size * 0.38, size * 0.38, Math.PI, 0)
-    ctx.stroke()
-    ctx.restore()
+    withCanvasState(ctx, () => {
+      ctx.strokeStyle = colorToCSS(context.theme.textSecondary)
+      ctx.lineWidth = Math.max(1, size * 0.08)
+      ctx.beginPath()
+      ctx.arc(centerX, centerY - size * 0.2, size * 0.22, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(centerX, centerY + size * 0.38, size * 0.38, Math.PI, 0)
+      ctx.stroke()
+    })
   }
 
   private _resolvedRadius(): number {

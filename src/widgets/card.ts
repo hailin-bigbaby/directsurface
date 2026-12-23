@@ -4,6 +4,7 @@ import { RenderBox, resolveChildLayout, type RenderBoxOptions } from '../layout/
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { deriveCardStyle, type CardStyleTokens, type CardVariant } from '../theme/component_styles'
+import { resolveControlSurfaceOptions, surfacePaintBounds } from './surface_appearance'
 
 export type RenderCardStyleOverrides = Partial<Pick<
   CardStyleTokens,
@@ -31,6 +32,13 @@ export interface RenderCardOptions extends RenderBoxOptions {
 
 export class RenderCard extends RenderBox {
   static override debugTypeName = 'RenderCard'
+  override get paintBounds() {
+    const style = deriveCardStyle(this.currentTheme, this.variant)
+    const overrides = this.styleOverrides
+    return surfacePaintBounds(super.paintBounds, overrides.shadowBlur ?? style.shadowBlur,
+      overrides.shadowOffsetX ?? style.shadowOffsetX, overrides.shadowOffsetY ?? style.shadowOffsetY)
+  }
+
   title: string
   description: string
   child?: RenderBox

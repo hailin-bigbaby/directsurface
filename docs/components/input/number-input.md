@@ -1,5 +1,7 @@
 # NumberInput 数字输入
 
+提示文字请设置在外层 `RenderFormField.helperText`，校验信息使用 `message`。控件高度由主题和布局约束决定，详见[迁移指南](../../migration-0.6.md)。
+
 > **通用布局能力**：`RenderNumberInput` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；字段内部 padding 和增减按钮宽度仍由输入组件样式控制。详见[组件通用布局属性](../common-layout-properties.md)。
 
 
@@ -87,7 +89,6 @@ const age = new RenderNumberInput({
   min: 0,
   max: 150,
   status: 'warning',
-  helperText: '年龄超出常见范围时需要确认。',
 })
 ```
 
@@ -110,7 +111,6 @@ const input = new RenderNumberInput({
   prefixText: '',
   suffixText: '次',
   status: 'default',
-  helperText: '',
   disabled: false,
   readonly: false,
   onChange: value => {
@@ -132,7 +132,6 @@ const input = new RenderNumberInput({
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可编辑、不可步进。 |
 | `readonly` | `boolean` | `false` | 只读。不可聚焦、不可编辑、不可步进。 |
 | `status` | `FormFieldStatus` | `'default'` | 表单视觉状态。 |
-| `helperText` | `string` | `''` | 输入框下方辅助文本。为空时不占用辅助行高度。 |
 | `prefixText` | `string` | `''` | 数值区域左侧前缀。 |
 | `suffixText` | `string` | `''` | 数值区域右侧后缀。 |
 
@@ -166,7 +165,6 @@ type FormFieldStatus = 'default' | 'success' | 'warning' | 'error'
 | `disabled` | `boolean` | 禁用态。赋值为 true 时会提交当前编辑、清理 hover/pressed 并取消焦点注册。 |
 | `readonly` | `boolean` | 只读态。赋值为 true 时会取消当前编辑、清理 hover/pressed 并取消焦点注册。 |
 | `status` | `FormFieldStatus` | 表单状态。赋值后请求重绘。 |
-| `helperText` | `string` | 辅助文本。赋值后请求布局和重绘。 |
 | `prefixText` | `string` | 前缀文本。赋值后请求重绘。 |
 | `suffixText` | `string` | 后缀文本。赋值后请求重绘。 |
 | `btnWidth` | `number` | 右侧步进器宽度，来自当前主题 number stepper 样式。 |
@@ -325,8 +323,6 @@ quantity.wheelMode = 'none'
 
 - 总宽度：有限约束下填满 `constraints.maxWidth`；无限约束下为默认 `160` 输入框宽度加右侧 label 宽度。
 - 有 label 时，组件会在总宽度内为 label 测量并预留空间，输入框占用剩余宽度；空间不足时优先保证步进按钮和最小输入区域，label 在组件边界内裁剪。
-- 高度：`measureFormFieldHeight(inputStyle, inputStyle.height, helperText)`。
-- 有 helperText 时，高度会增加 helper gap 和 helper line height。
 
 绘制顺序：
 
@@ -351,9 +347,8 @@ quantity.wheelMode = 'none'
 
 `RenderNumberInput` 主要使用：
 
-- `deriveTextInputStyle(theme)`：输入框背景、边框、字号、padding、selection、caret、helperText、prefix/suffix。
+- `deriveTextInputStyle(theme)`：输入框背景、边框、字号、padding、selection、caret、prefix/suffix。
 - `deriveNumberStepperStyle(theme)`：右侧上下步进器的宽度、背景、边框和箭头状态色。
-- `paintFormFieldShell()`：字段背景、状态边框、helperText。
 - `layoutFormFieldInlineContent()`：prefix、valueRect、suffix 的横向布局。
 
 `status` 会影响表单字段边框颜色，`disabled` 会影响文本、按钮和 shell 状态。

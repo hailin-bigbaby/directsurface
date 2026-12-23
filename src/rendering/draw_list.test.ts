@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { textCacheKey, TextMeasurer } from '../core/text_measurer'
 import { rgba } from '../theme/theme'
 import { PaintContext } from './paint_context'
 import { DrawList } from './draw_list'
@@ -19,6 +20,7 @@ function createContext(scale = 1): {
   let textBaseline: CanvasTextBaseline = 'alphabetic'
   let lineWidth = 1
   const ctx = {
+    shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 0, shadowColor: "",
     save: vi.fn(),
     restore: vi.fn(),
     beginPath: vi.fn(),
@@ -145,7 +147,7 @@ describe('DrawList state and cache protection', () => {
     const dl = new DrawList(new PaintContext(ctx))
     const color = rgba(10, 20, 30, 0.75)
     const hotColor = '10,20,30,0.75'
-    const hotFont = '|600|13|Arial'
+    const hotFont = textCacheKey(13, 'Arial', 600)
     const drawHot = () => dl.fillText('hot', 0, 0, color, 13, 'Arial', 'left', 'middle', 600)
     drawHot()
     for (let i = 0; i < 5000; i++) {
@@ -160,11 +162,12 @@ describe('DrawList state and cache protection', () => {
     expect(caches._colorCache.entries.has(hotColor)).toBe(true)
     expect(caches._fontCache.entries.has(hotFont)).toBe(true)
     expect(caches._colorCache.entries.has('50,60,70,0')).toBe(false)
-    expect(caches._fontCache.entries.has('||12|CacheFont0')).toBe(false)
+    expect(caches._fontCache.entries.has(textCacheKey(12, 'CacheFont0'))).toBe(false)
     dl.fillRect(0, 0, 1, 1, rgba(50, 60, 70, 0))
     expect(ctx.fillStyle).toBe('rgba(50,60,70,0)')
     dl.fillText('restored', 0, 0, color, 12, 'CacheFont0')
     expect(ctx.font).toBe('12px CacheFont0')
+    expect(caches._fontCache.entries.has(textCacheKey(12, 'CacheFont0'))).toBe(true)
     expect(caches._colorCache.entries.size).toBe(2048)
     expect(caches._fontCache.entries.size).toBe(256)
     caches._colorCache.clear()
@@ -315,4 +318,27 @@ describe('batched segments', () => {
     expect(ctx.stroke).toHaveBeenCalledTimes(1)
   })
 
+})
+
+it.each([1, 1.25, 1.5, 2, 3])('preserves logical shadow extent at DPR %s', scale => {
+  const { ctx } = createContext(scale)
+  const dl = new DrawList(new PaintContext(ctx))
+  dl.dropShadow(10, 10, 80, 40, 20, rgba(0, 0, 0, 0.2), 6, 2, 8)
+  expect(ctx.shadowBlur).toBe(20 * scale)
+  expect(ctx.shadowOffsetX).toBe(2 * scale)
+  expect(ctx.shadowOffsetY).toBe(8 * scale)
+  dl.outerShadow(10, 10, 80, 40, 20, rgba(0, 0, 0, 0.2), 6, 0, 8)
+  expect(ctx.shadowBlur).toBe(4 * scale)
+  expect(ctx.shadowOffsetY).toBe(2 * scale)
+})
+
+it('restores the canvas after a failed chevron stroke', () => {
+  const { ctx } = createContext()
+  const draw = new DrawList(new PaintContext(ctx))
+  ctx.save = vi.fn()
+  ctx.restore = vi.fn()
+  ctx.stroke = vi.fn(() => { throw new Error('failed stroke') })
+  expect(() => draw.chevron(10, 12, 'right', rgba(0, 0, 0, 1))).toThrow('failed stroke')
+  expect(ctx.save).toHaveBeenCalledOnce()
+  expect(ctx.restore).toHaveBeenCalledOnce()
 })

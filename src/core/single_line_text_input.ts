@@ -1,3 +1,4 @@
+import { hitTestGrapheme } from './grapheme'
 import type { TextInputController } from './text_input_controller'
 import { resolveWordSelectionRange, type TextSelectionRange } from './text_selection'
 
@@ -49,6 +50,8 @@ export function resolveSingleLineEditableTextLayout(opts: {
 export interface SingleLineTextInputDelegate {
   controller: TextInputController
   getDisplayText: () => string
+  /** Original text for same-length masking, e.g. password fields. */
+  getSourceText?: () => string
   measureText: (text: string) => number
   getViewportWidth: () => number
   getViewportOffsetX?: () => number
@@ -78,24 +81,14 @@ export class SingleLineTextInput {
     return globalX - x + this._delegate.controller.scrollX
   }
 
-  hitCharIndex(localX: number): number {
-    const text = this._delegate.getDisplayText()
-    if (localX <= 0) return 0
-    const totalW = this._delegate.measureText(text)
-    if (localX >= totalW) return text.length
+  private _hit(localX: number) {
+    const display = this._delegate.getDisplayText()
+    const text = this._delegate.getSourceText?.() ?? display
+    return hitTestGrapheme(text, localX, end => this._delegate.measureText(display.slice(0, end)))
+  }
 
-    let lo = 0
-    let hi = text.length
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1
-      if (this._delegate.measureText(text.slice(0, mid)) <= localX) lo = mid
-      else hi = mid - 1
-    }
-    const wLeft = this._delegate.measureText(text.slice(0, lo))
-    const wRight = lo < text.length
-      ? this._delegate.measureText(text.slice(0, lo + 1))
-      : wLeft
-    return localX - wLeft < wRight - localX ? lo : Math.min(lo + 1, text.length)
+  hitCharIndex(localX: number): number {
+    return this._hit(localX).caret
   }
 
   hitCharIndexFromGlobal(globalX: number): number {
@@ -103,19 +96,7 @@ export class SingleLineTextInput {
   }
 
   hitCharacterIndexFromGlobal(globalX: number): number | null {
-    const localX = this.localXFromGlobal(globalX)
-    const text = this._delegate.getDisplayText()
-    const totalWidth = this._delegate.measureText(text)
-    if (text.length === 0 || localX < 0 || localX >= totalWidth) return null
-
-    let low = 0
-    let high = text.length - 1
-    while (low < high) {
-      const middle = (low + high) >> 1
-      if (this._delegate.measureText(text.slice(0, middle + 1)) > localX) high = middle
-      else low = middle + 1
-    }
-    return low
+    return this._hit(this.localXFromGlobal(globalX)).character
   }
 
   selectWordFromGlobal(

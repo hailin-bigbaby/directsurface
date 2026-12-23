@@ -1,4 +1,4 @@
-import type { Disposable, DisposeFn } from './disposable'
+import { runCleanupSteps, type Disposable, type DisposeFn } from './disposable'
 
 export class AppContextKey<T> {
   readonly id: symbol
@@ -47,6 +47,23 @@ export function isAppContextProvider(value: unknown): value is AppContextProvide
   )
 }
 
+// Internal bindings follow both individual entries and replacement of a
+// provider's registry. Context values themselves are not reactive.
+type ContextListener = (key?: AppContextLookupKey) => void
+const observers = new WeakMap<object, Set<ContextListener>>()
+
+export function observeContext(target: object, listener: ContextListener): DisposeFn {
+  const listeners = observers.get(target) ?? new Set<ContextListener>()
+  observers.set(target, listeners)
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+export function notifyContextChange(target: object, key?: AppContextLookupKey): void {
+  const listeners = observers.get(target)
+  if (listeners?.size) runCleanupSteps([...listeners].map(listener => () => listener(key)))
+}
+
 export class AppContextRegistry implements Disposable {
   private readonly _entries = new Map<AppContextLookupKey, AppContextEntry>()
   private _disposed = false
@@ -75,12 +92,15 @@ export class AppContextRegistry implements Disposable {
   set(key: string, value: unknown, options?: AppContextSetOptions): this
   set(key: AppContextLookupKey, value: unknown, options: AppContextSetOptions = {}): this {
     this._assertActive()
-    this._disposeEntry(key)
-    this._entries.set(key, {
-      value,
-      dispose: resolveDisposer(value, options),
-    })
-    this._revision += 1
+    const entry = { value, dispose: resolveDisposer(value, options) }
+    try {
+      this._disposeEntry(key)
+      this._assertActive()
+      this._entries.set(key, entry)
+    } finally {
+      this._revision += 1
+      notifyContextChange(this, key)
+    }
     return this
   }
 
@@ -125,18 +145,28 @@ export class AppContextRegistry implements Disposable {
   delete(key: AppContextLookupKey): boolean {
     this._assertActive()
     if (!this._entries.has(key)) return false
-    this._disposeEntry(key)
-    this._revision += 1
+    try {
+      this._disposeEntry(key)
+    } finally {
+      this._revision += 1
+      notifyContextChange(this, key)
+    }
     return true
   }
 
   clear(): void {
+    if (!this._entries.size) return
+    // Dispose in reverse registration order so later entries can still use
+    // earlier dependencies. One faulty disposer must not strand the rest.
     const keys = [...this._entries.keys()]
-    if (keys.length === 0) return
-    for (const key of keys.reverse()) {
-      this._disposeEntry(key)
-    }
     this._revision += 1
+    runCleanupSteps(keys.reverse().map(key => () => {
+      try {
+        this._disposeEntry(key)
+      } finally {
+        notifyContextChange(this, key)
+      }
+    }))
   }
 
   derive(initial?: Exclude<AppContextInitialValues, AppContextRegistry>): AppContextRegistry {

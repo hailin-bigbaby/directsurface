@@ -1,6 +1,7 @@
 // RenderObject: 几何计算 + Canvas 绘制基类
 // 采用 Box Constraint 协议，脏标记驱动局部重算
 
+import { intersectRects, unionRect } from './geometry'
 import {
   addPointerListener, removePointerListener, hasPointerListeners, disposePointerListeners,
   type PointerEventType, type PointerEventListener, type PointerEventListenerOptions,
@@ -21,6 +22,7 @@ import {
 } from '../theme/theme'
 import {
   APP_CONTEXT_PROVIDER,
+  notifyContextChange,
   AppContextRegistry,
   type AppContextKey,
   type AppContextLookupKey,
@@ -220,6 +222,11 @@ export abstract class RenderObject {
   get owner(): PipelineOwner | undefined { return this._owner }
   protected get currentTheme(): ResolvedTheme { return this._owner?.theme ?? this._detachedTheme ?? DEFAULT_LAYOUT_CONTEXT.theme }
 
+  /** Use the same dimensions for hit testing and independent paints. Colors still come from the paint context. */
+  protected themeForLayoutMetrics(fallback = this.currentTheme): ResolvedTheme {
+    return this._lastLayoutTheme ?? fallback
+  }
+
   get visible(): boolean { return this._visible }
   set visible(value: boolean) {
     if (this._visible === value) return
@@ -288,7 +295,10 @@ export abstract class RenderObject {
         binding.dispose = owner.animationClock?.subscribe(binding.tick, () => this.isAnimationVisible)
       }
     }
-    if (this._owner && this._owner !== owner) this._owner.forget(this)
+    if (this._owner && this._owner !== owner) {
+      this._owner.forget(this)
+      this._lastLayoutTheme = undefined
+    }
     this._owner = owner
     this._boundAnimationClock = owner.animationClock
     this.visitChildren(child => child.attach(owner))
@@ -301,6 +311,7 @@ export abstract class RenderObject {
     }
     const owner = this._owner
     this._owner = undefined
+    this._lastLayoutTheme = undefined
     this._boundAnimationClock = undefined
     owner?.forget(this)
     PopupManager.instance.closeOwnedBy(this)
@@ -327,10 +338,7 @@ export abstract class RenderObject {
     if (!this._owner || this.size.width <= 0 || this.size.height <= 0) return false
     let bounds = this.paintBounds
     const intersect = (clip: Rect): boolean => {
-      const x = Math.max(bounds.x, clip.x)
-      const y = Math.max(bounds.y, clip.y)
-      bounds = { x, y, width: Math.min(bounds.x + bounds.width, clip.x + clip.width) - x,
-        height: Math.min(bounds.y + bounds.height, clip.y + clip.height) - y }
+      bounds = intersectRects(bounds, clip)
       return bounds.width > 0 && bounds.height > 0
     }
     const viewport = this._owner.animationViewport
@@ -464,6 +472,14 @@ export abstract class RenderObject {
 
 // 布局入口：始终执行，脏标记仅供 PipelineOwner 优化用
   layout(constraints: BoxConstraints, parentUsesSize = false, context?: LayoutContext): void {
+    this.layoutWithConstraints(constraints, constraints, context)
+  }
+
+  protected layoutWithConstraints(
+    constraints: BoxConstraints,
+    parentConstraints: BoxConstraints,
+    context?: LayoutContext,
+  ): void {
     const layoutEpoch = ++nextLayoutEpoch
     const resolvedContext = this._resolveLayoutContext(context, 'layout')
     if (resolvedContext.pass === 'measure') {
@@ -472,9 +488,9 @@ export abstract class RenderObject {
     }
     this._detachedTheme = resolvedContext.theme
     this._lastLayoutConstraints = { ...constraints }
-    this._lastLayoutTheme = resolvedContext.theme
     this._lastLayoutEpoch = layoutEpoch
-    this._owner?.recordLayoutConstraints(this, constraints)
+    // A later standalone layout must reapply this node's current sizes and margins once.
+    this._owner?.recordLayoutConstraints(this, parentConstraints)
     this._syncChildOwners(false)
     this._needsLayout = false
     if (!this._visible) {
@@ -486,6 +502,7 @@ export abstract class RenderObject {
     }
     this._withLayoutContext(resolvedContext, () => this.performLayout(constraints, resolvedContext))
     this.prepareForRenderOrHitTest()
+    this._lastLayoutTheme = resolvedContext.theme
     this._syncChildOwners(true, layoutEpoch)
     this._needsPaint = true
     // layout 后 globalOffset 可能变化，标记自身和后代缓存 dirty
@@ -647,10 +664,15 @@ export abstract class RenderObject {
 
   private _withLayoutContext<T>(context: LayoutContext, action: () => T): T {
     const previous = ambientLayoutContext
+    const previousTheme = this._lastLayoutTheme
     ambientLayoutContext = context
+    // Focused controls refresh text and IME geometry inside performLayout.
+    // Use this pass's metrics there, without committing measurements or failed layouts.
+    this._lastLayoutTheme = context.theme
     try {
       return action()
     } finally {
+      this._lastLayoutTheme = previousTheme
       ambientLayoutContext = previous
     }
   }
@@ -891,7 +913,9 @@ export class PipelineOwner {
   }
 
   setAppContext(context: AppContextRegistry): void {
+    if (this._appContext === context) return
     this._appContext = context
+    notifyContextChange(this)
   }
 
   setTheme(theme: ResolvedTheme): boolean {
@@ -965,6 +989,19 @@ export class PipelineOwner {
     if (!entry) return
     entry.active = false
     this._frameCommits.delete(owner)
+  }
+
+  /** @internal Both hosts suppress wakeups during updates. Drain this frame's
+   * invalidations before reporting the first failed commit or animation. */
+  flushFrameUpdates(timestamp?: number): { error: unknown } | undefined {
+    let failure: { error: unknown } | undefined
+    try { this.flushFrameCommits() }
+    catch (error) { failure = { error } }
+    if (timestamp !== undefined) {
+      try { this.animationClock?.tick(timestamp) }
+      catch (error) { failure ??= { error } }
+    }
+    return failure
   }
 
   flushFrameCommits(): void {
@@ -1211,14 +1248,6 @@ function isDescendantOf(node: RenderObject, ancestor: RenderObject): boolean {
     cur = cur.parent
   }
   return false
-}
-
-function unionRect(a: Rect, b: Rect): Rect {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  const right = Math.max(a.x + a.width, b.x + b.width)
-  const bottom = Math.max(a.y + a.height, b.y + b.height)
-  return { x, y, width: right - x, height: bottom - y }
 }
 
 function debugRenderObjectName(node: RenderObject): string {

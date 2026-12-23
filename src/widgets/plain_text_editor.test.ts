@@ -5,6 +5,7 @@ import { InputComposer } from '../core/input_composer'
 import type { BoxConstraints } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import { PaintContext } from '../rendering/paint_context'
+import { compositeColor, contrastRatio } from '../theme/component_styles'
 import { ImGuiDarkTheme } from '../theme/default_theme'
 import { colorToCSS, createTheme, rgba, type ResolvedTheme } from '../theme/theme'
 import { LineArrayTextDocument } from './plain_text_document'
@@ -555,6 +556,74 @@ describe('RenderPlainTextEditor', () => {
     expect(painted.fillStyles).toContain(colorToCSS(rgba(12, 34, 56)))
 
     editor.dispose()
+  })
+
+  it('corrects only the matched part of a token and restores its color after search', () => {
+    const theme = ImGuiDarkTheme
+    const editor = new RenderPlainTextEditor({ value: 'customerName', folding: false,
+      lineTokenProvider: () => [{ startColumn: 0, endColumn: 12, type: 'property' }] })
+    const paint = () => {
+      const p = createPaintContext(theme)
+      editor.performPaint(p.context, { x: 0, y: 0 })
+      return (text: string) => p.fillTextStyles[p.fillText.mock.calls.findIndex(c => c[0] === text)]
+    }
+    try {
+      editor.layout(constraints, false, { theme })
+      editor.setSearchQuery('customer')
+      const normal = paint()
+      expect(normal('Name')).toBe(colorToCSS(theme.textAccent))
+      expect(normal('customer')).toBe(colorToCSS(theme.textPrimary))
+      expect(contrastRatio(theme.textPrimary, theme.editor.searchMatchBg, theme.surfacePanel)).toBeGreaterThanOrEqual(4.5)
+      editor.findNextSearchMatch()
+      const active = paint()
+      const bg = compositeColor(theme.editor.searchActiveMatchBg, compositeColor(theme.editor.selectionBg, theme.surfacePanel))
+      expect(active('customer')).toBe(colorToCSS(rgba(0, 0, 0)))
+      expect(contrastRatio(rgba(0, 0, 0), bg)).toBeGreaterThanOrEqual(4.5)
+      editor.setSearchQuery('')
+      editor.controller.setCursor({ line: 0, column: 0 })
+      expect(paint()('customerName')).toBe(colorToCSS(theme.textAccent))
+    } finally { editor.dispose() }
+  })
+
+  it('uses the selection and search backgrounds in paint order for partial overlap', () => {
+    const theme = createTheme(ImGuiDarkTheme, {
+      editor: {
+        selectionBg: rgba(255, 255, 255), selectionText: rgba(0, 0, 0),
+        searchMatchBg: rgba(0, 0, 0, 0.8),
+      },
+    })
+    const editor = new RenderPlainTextEditor({ value: 'abcde bcd', folding: false })
+    try {
+      editor.layout(constraints, false, { theme })
+      editor.setSearchQuery('bcd')
+      editor.controller.setSelection({ line: 0, column: 2 }, { line: 0, column: 5 })
+      const p = createPaintContext(theme)
+      editor.performPaint(p.context, { x: 0, y: 0 })
+      const ink = (s: string) => p.fillTextStyles[p.fillText.mock.calls.findIndex(c => c[0] === s)]
+      expect(ink('b')).toBe(colorToCSS(theme.textPrimary))
+      expect(ink('cd')).toBe(colorToCSS(theme.textPrimary))
+      expect(ink('e')).toBe(colorToCSS(theme.editor.selectionText))
+      expect(ink('bcd')).toBe(colorToCSS(theme.textPrimary))
+    } finally { editor.dispose() }
+  })
+
+  it('keeps a matched grapheme intact and offsets later matches during IME preview', () => {
+    const editor = new RenderPlainTextEditor({ value: 'Ae\u0301B', folding: false })
+    try {
+      editor.layout(constraints, false, { theme: ImGuiDarkTheme })
+      editor.setSearchQuery('e')
+      editor.controller.setCursor({ line: 0, column: 1 })
+      editor.focusIn()
+      const ta = inputElement()
+      ta.dispatchEvent(new CompositionEvent('compositionstart'))
+      ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'zhong' }))
+      const p = createPaintContext()
+      editor.performPaint(p.context, { x: 0, y: 0 })
+      const parts = p.fillText.mock.calls.map(c => c[0])
+      expect(parts).toContain('Azhong')
+      expect(parts).toContain('e\u0301')
+      expect(editor.value).toBe('Ae\u0301B')
+    } finally { editor.dispose() }
   })
 
   it('uses an external line token provider when painting code-like text', () => {
