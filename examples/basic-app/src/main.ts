@@ -35,6 +35,7 @@ import { createChartExamples } from './chart_examples'
 import { createWorkbenchPage } from './workbench_page'
 import { createCanvasWorkspacePage } from './canvas_workspace_page'
 import { WorkbenchStore } from './workbench_model'
+import { workspaceNavigation } from './workspace_navigation'
 
 function column(children: RenderBox[], spacing = 12): RenderStackPanel {
   const panel = new RenderStackPanel({ orientation: 'vertical', spacing, crossAxisAlignment: 'stretch' })
@@ -282,7 +283,25 @@ function createApp(): AppHost {
   header.addChild(accountRow)
 
   const mainWindow = new RenderWindow({ title: 'DirectSurface project delivery workbench', chrome: 'none' })
-  let activePage = createWorkbenchPage(store, () => appHost)
+  const seedIds = new Set(store.tasks.map(task => task.id))
+  const navigation = workspaceNavigation(({ name, params: id }) => {
+    if (name === 'task') {
+      if (!seedIds.has(id)) return false
+      if (!activePage.showTask) return false
+      activePage.showTask(id)
+    } else {
+      if (!['items', 'inspector', 'trend'].includes(id)) return false
+      tabs.activeKey = 'workspace'
+      switchPage('workspace', id)
+    }
+    return true
+  })
+  function createWorkbench() {
+    return createWorkbenchPage(store, () => appHost, id => {
+      navigation.show(id && seedIds.has(id) ? { name: 'task', params: id } : null)
+    })
+  }
+  let activePage: { root: RenderBox; dispose(): void; showTask?(id: string): void } = createWorkbench()
   const viewer = new RenderScrollViewer({ direction: 'vertical', child: activePage.root })
   const tabs = new RenderTabs({
     tabs: [
@@ -292,18 +311,26 @@ function createApp(): AppHost {
       { key: 'workspace', label: 'Canvas workspace' },
     ],
     activeKey: 'workbench',
-    onTabChange: key => {
-      activePage.dispose()
-      state.themeSwitch = undefined
-      const previous = viewer.child
-      if (key === 'workbench') activePage = createWorkbenchPage(store, () => appHost)
-      else if (key === 'controls') activePage = { root: controlsPage(state, setTheme), dispose: () => {} }
-      else if (key === 'data') activePage = { root: dataPage(), dispose: () => {} }
-      else activePage = { root: createCanvasWorkspacePage(mainWindow), dispose: () => {} }
-      viewer.setChild(activePage.root)
-      previous?.dispose()
-    },
+    onTabChange: key => switchPage(key),
   })
+
+  function switchPage(key: string, panelId = 'items'): void {
+    activePage.dispose()
+    state.themeSwitch = undefined
+    const previous = viewer.child
+    if (key === 'workspace') {
+      activePage = createCanvasWorkspacePage(mainWindow, panelId, id => {
+        navigation.show({ name: 'panel', params: id })
+      })
+    } else {
+      navigation.show(null)
+      if (key === 'workbench') activePage = createWorkbench()
+      else activePage = { root: key === 'controls' ? controlsPage(state, setTheme) : dataPage(), dispose: () => {} }
+    }
+    viewer.setChild(activePage.root)
+    previous?.dispose()
+  }
+
   tabs.margin = { left: 24, right: 24 }
 
   const root = new RenderStackPanel({ orientation: 'vertical', spacing: 0, crossAxisAlignment: 'stretch' })
@@ -314,7 +341,15 @@ function createApp(): AppHost {
   mainWindow.setChildren([new RenderPage({ child: root })])
   appHost = Application.mount('#app').run(mainWindow, { theme: state.darkTheme ? ImGuiDarkTheme : ImGuiLightTheme })
   setTheme(state.darkTheme)
-  window.addEventListener('pagehide', () => activePage.dispose(), { once: true })
+  mainWindow.manage(() => {
+    navigation.dispose()
+    activePage.dispose()
+  })
+  void navigation.start().then(result => {
+    if (result.status === 'failed' || result.status === 'cancelled') {
+      appHost?.uiServices.notify({ type: 'warning', title: 'Link unavailable', message: 'Choose a task or workspace tab.' })
+    }
+  })
   return appHost
 }
 

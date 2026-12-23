@@ -4,6 +4,8 @@
 
 ## 0.6.0
 
+- Add typed URI routes, optional query-field binding and document parameter updates. The example restores sample tasks and docked workspace tabs from shared links. See [Document links](docs/document-navigation.md).
+
 - Add single-line expressions, strict completion commits and keyboard navigation between the editor and its completion details.
 - Cancel late suggestions on blur, Escape or ancestor hiding. Smart Enter now requires a fresh choice after filtering changes the selected item.
 - Separate service failures from source diagnostics, navigate reported problems and index semantic highlighting by line.

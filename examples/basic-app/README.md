@@ -11,6 +11,12 @@ npm run example:dev
 
 Open Workbench to filter, edit, and create tasks; open Canvas workspace to filter a large grid and float or dock the inspector. Changes to sample tasks reset on refresh; the light/dark preference stays on this device. The displayed user is fictional and there is no login or backend. Run `npm run verify:consumer` to typecheck and build the example against the packed library.
 
+## Share a document link
+
+Select a sample task or switch documents in Canvas workspace, then copy the address bar URL. Try [task DS-101](https://hailin-bigbaby.github.io/directsurface/?dock=/tasks/DS-101) or [the trend panel](https://hailin-bigbaby.github.io/directsurface/?dock=/workspace/trend) on a deployment built from this version. For local development, append the same query to the Vite URL.
+
+Only the initial task IDs and the three workspace panels can be restored. Closing a task or leaving the workspace clears the link. A missing target leaves the Workbench open. See [Document links and navigation](../../docs/document-navigation.md) for the API and its history behavior.
+
 ## Chart examples
 
 Open **Data & charts** and scroll below Delivery trend. **Actual vs target** combines grouped bars and a line using one Y axis and unit, including a missing value. **Request size vs duration** keeps repeated X observations and an outlier. Click a bar or point to update the selection text; click a legend item to toggle a series. Cards stack on narrow screens and follow the light/dark theme.

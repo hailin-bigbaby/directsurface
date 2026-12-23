@@ -41,7 +41,7 @@ function column(children: RenderBox[], spacing = 10): RenderStackPanel {
   return panel
 }
 
-export function createCanvasWorkspacePage(hostWindow: RenderWindow): RenderBox {
+export function createCanvasWorkspacePage(hostWindow: RenderWindow, panelId: string, onPanelChange: (id: string) => void) {
   const manager = new DockWindowManager()
   manager.setWindowHost(hostWindow)
   const compact = window.innerWidth < 700
@@ -103,7 +103,12 @@ export function createCanvasWorkspacePage(hostWindow: RenderWindow): RenderBox {
   ], 10)
   trendContent.padding = 14
   manager.openDocument({ tabId: 'trend', title: 'Trend', content: trendContent, closable: false })
-  manager.activateDocument('items')
+  manager.activateDocument(panelId)
+  const publish = () => {
+    if (manager.activeTabId) onPanelChange(manager.activeTabId)
+  }
+  const unsubscribe = manager.subscribe(publish)
+  publish()
 
   const workspace = new RenderDockWorkspace({ manager, disposeManagerOnDispose: true })
   workspace.height = 480
@@ -144,5 +149,5 @@ export function createCanvasWorkspacePage(hostWindow: RenderWindow): RenderBox {
     new RenderText('All records are generated locally. This page demonstrates public directsurface APIs.', { role: 'secondary' }),
   ], 16)
   page.padding = 24
-  return page
+  return { root: page, dispose: unsubscribe }
 }

@@ -1349,3 +1349,20 @@ export { imageLoaderContextKey } from './core/image_loader_binding'
 export { textInputPortContextKey } from './core/text_input_port_binding'
 export { withPickedFile } from './runtime/application_files'
 export type { ApplicationFilePort, SaveFileOptions, SaveFileResult } from './runtime/application_files'
+
+export {
+  parseUri, defineUriRoute, createUriResolver,
+  type UriParts, type UriEncodedParts, type UriLocation, type UriResult, type UriRoute,
+} from './navigation/uri'
+export {
+  BrowserUriBinding, createQueryUriAddress,
+  type UriProjection, type UriNavigationResult, type UriNavigationContext,
+  type UriNavigationHost, type UriAddressPort, type UriResolver,
+} from './navigation/browser_uri_binding'
+export {
+  DocumentNavigationController, documentNavigationContextKey,
+  type NavigationJson, type NavigationReadonly, type DocumentNavigationSnapshot,
+  type DocumentNavigationReader, type DocumentNavigationResult,
+  type DocumentNavigationUpdateContext, type DocumentNavigationUpdateOptions,
+  type DocumentNavigationPreparation,
+} from './navigation/document_navigation'

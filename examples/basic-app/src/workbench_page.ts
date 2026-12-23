@@ -55,7 +55,11 @@ function taskRow(task: Task): TaskRow {
   }
 }
 
-export function createWorkbenchPage(store: WorkbenchStore, getHost: () => AppHost | undefined): { root: RenderBox; dispose: () => void } {
+export function createWorkbenchPage(
+  store: WorkbenchStore,
+  getHost: () => AppHost | undefined,
+  onTaskChange: (id: string | null) => void,
+) {
   let activeDrawer: RenderDrawer | undefined
   let disposed = false
   const totalText = new RenderText('0', { role: 'accent', size: 28, weight: 'bold' })
@@ -164,12 +168,21 @@ export function createWorkbenchPage(store: WorkbenchStore, getHost: () => AppHos
       onOpenChange: open => {
         if (!open && activeDrawer === drawer) {
           activeDrawer = undefined
+          onTaskChange(null)
           queueMicrotask(() => drawer.dispose())
         }
       },
     })
     activeDrawer = drawer
     drawer.show()
+    onTaskChange(task?.id ?? null)
+  }
+
+  function showTask(id: string): void {
+    const task = store.tasks.find(item => item.id === id)
+    if (!task || disposed || activeDrawer?.visible) return
+    store.select(id)
+    openDrawer(task)
   }
 
   const grid = new RenderDataGrid<TaskRow>({
@@ -188,10 +201,7 @@ export function createWorkbenchPage(store: WorkbenchStore, getHost: () => AppHos
     height: 318,
     onSelectionChange: event => {
       const row = event.selectedRow
-      if (!row || disposed || activeDrawer?.visible) return
-      store.select(row.id)
-      const task = store.tasks.find(item => item.id === row.id)
-      if (task) openDrawer(task)
+      if (row) showTask(row.id)
     },
   })
 
@@ -294,6 +304,7 @@ export function createWorkbenchPage(store: WorkbenchStore, getHost: () => AppHos
   refresh()
   return {
     root,
+    showTask,
     dispose: () => { disposed = true; unsubscribe(); closeDrawer() },
   }
 }

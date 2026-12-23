@@ -6,7 +6,7 @@
 
 **Desktop-grade browser workspaces, drawn on Canvas.** DirectSurface (`ds-ui`) is an ESM TypeScript GUI framework for data-heavy applications with dockable windows, virtual data grids, charts, forms, overlays, and themes.
 
-[Live demo](https://hailin-bigbaby.github.io/directsurface/) · [Getting started](docs/getting-started.md) · [Component guides](docs/components/README.md) · [中文说明](https://github.com/hailin-bigbaby/directsurface/blob/main/README.zh-CN.md)
+[Live demo](https://hailin-bigbaby.github.io/directsurface/) · [Getting started](docs/getting-started.md) · [Document links](docs/document-navigation.md) · [Component guides](docs/components/README.md) · [中文说明](https://github.com/hailin-bigbaby/directsurface/blob/main/README.zh-CN.md)
 
 ![A dockable DirectSurface workspace with a large data grid and trend chart](https://raw.githubusercontent.com/hailin-bigbaby/directsurface/main/docs/assets/canvas-workspace.png)
 

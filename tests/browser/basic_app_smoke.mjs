@@ -79,6 +79,25 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  const dockIs = value => page.waitForFunction(expected =>
+    new URL(location.href).searchParams.get('dock') === expected, value)
+  await page.goto(url + '?keep=1&dock=/tasks/DS-101#sample', { waitUntil: 'networkidle' })
+  await page.mouse.click(...geometry.drawerTitle)
+  await page.waitForFunction(() => document.activeElement?.value === 'Refresh navigation system')
+  await page.keyboard.press('Escape')
+  await dockIs(null)
+  assert.equal(new URL(page.url()).searchParams.get('keep'), '1')
+  assert.equal(new URL(page.url()).hash, '#sample')
+
+  await page.goto(url + '?dock=/workspace/trend', { waitUntil: 'networkidle' })
+  await page.mouse.click(885, 296) // Inspector, beside Trend in the right-hand group.
+  await dockIs('/workspace/inspector')
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.mouse.click(950, 296) // Trend
+  await dockIs('/workspace/trend')
+  await page.mouse.click(...geometry.workbenchTab)
+  await dockIs(null)
+
   await page.goto(url, { waitUntil: 'networkidle' })
   await page.waitForFunction(() => document.querySelector('canvas#app')?.width >= 1280)
 
@@ -119,9 +138,11 @@ try {
   await page.mouse.click(...geometry.firstTask)
   await expectCanvasChange(page, drawerArea, beforeDrawer)
   await page.waitForTimeout(350)
+  await dockIs('/tasks/DS-101')
   await page.mouse.click(...geometry.drawerStatus)
   await page.mouse.click(...geometry.statusDone)
   await page.mouse.click(...geometry.drawerSave)
+  await dockIs(null)
   await page.waitForTimeout(350)
   await page.mouse.move(1170, 620)
   for (let index = 0; index < 10; index++) await page.mouse.wheel(0, -500)
@@ -194,7 +215,7 @@ try {
     await responsive.close()
   }
   assert.deepEqual(errors, [])
-  console.log('Showcase browser smoke passed: workbench flow, 10,000-row grid filter, float/dock panels, responsive pages')
+  console.log('Showcase browser smoke passed: task and workspace deep links, workbench flow, 10,000-row grid filter, float/dock panels, responsive pages')
 } finally {
   try { await browser?.close() } finally {
     try {
