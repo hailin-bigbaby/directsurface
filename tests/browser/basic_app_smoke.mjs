@@ -215,13 +215,22 @@ try {
   for (const width of [768, 390]) {
     const responsive = await openSample(browser, width, 760)
     responsive.on('pageerror', error => errors.push(error.message))
+    // Observe the confirmation drawn by the production app. Font metrics and
+    // wrapping shift dashboard counters between platforms and viewport widths.
+    await responsive.addInitScript(() => {
+      for (const Context of [globalThis.CanvasRenderingContext2D, globalThis.OffscreenCanvasRenderingContext2D]) {
+        if (!Context) continue
+        const draw = Context.prototype.fillText
+        Context.prototype.fillText = function (text, ...args) {
+          const result = draw.call(this, text, ...args)
+          if (text === 'Task created') window.taskCreatedPainted = true
+          return result
+        }
+      }
+    })
     await responsive.goto(url, { waitUntil: 'networkidle' })
     await responsive.waitForFunction(() => document.querySelector('canvas#app')?.width >= 300)
-    const responsiveMetric = width === 390
-      ? { x: 82, y: 653, width: 50, height: 42 }
-      : { x: 79, y: 492, width: 50, height: 42 }
-    const beforeCreate = await hash(responsive, responsiveMetric)
-    await responsive.mouse.click(width === 390 ? 126 : 137, width === 390 ? 293 : 245)
+    await responsive.mouse.click(137, width === 390 ? 303 : 254)
     await responsive.waitForTimeout(350)
     const calendarArea = width === 390
       ? { x: 66, y: 122, width: 188, height: 250 }
@@ -231,11 +240,11 @@ try {
     await responsive.waitForTimeout(180)
     await expectCanvasChange(responsive, calendarArea, beforeCalendar)
     await responsive.keyboard.press('Escape') // Close the calendar without changing the date.
-    await responsive.mouse.click(width === 390 ? 170 : 590, 138)
+    await responsive.mouse.click(width === 390 ? 170 : 590, 148)
     await responsive.keyboard.type(`Responsive task ${width}`)
     await responsive.mouse.click(width === 390 ? 106 : 410, 478)
     await responsive.waitForTimeout(500)
-    await expectCanvasChange(responsive, responsiveMetric, beforeCreate)
+    await responsive.waitForFunction(() => window.taskCreatedPainted === true)
     const beforeWorkspace = await hash(responsive, { x: 30, y: 184, width: 250, height: 125 })
     if (width === 390) {
       await responsive.mouse.click(350, 141)
