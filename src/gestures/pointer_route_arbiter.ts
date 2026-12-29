@@ -145,6 +145,11 @@ export class PointerRouteArbiter {
     return consumed !== false
   }
 
+  /** Cursor refresh must not clear focus or synthesize a press. */
+  blocksCursor(position: Offset): boolean {
+    return this._topmostInterceptorAt(position) !== undefined
+  }
+
   private _topmostInterceptorAt(position: Offset): PointerRouteInterceptor | undefined {
     const interceptors = this._getInterceptors()
     for (let i = interceptors.length - 1; i >= 0; i--) {

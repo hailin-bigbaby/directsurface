@@ -1,3 +1,4 @@
+import { CursorController } from './mouse_cursor'
 import { dispatchPointerListeners, pointerWindowPath, pointerActivationEntry } from '../gestures/pointer_event_listeners'
 import type { AnimationClock } from '../animation/animation_clock'
 import { popupViewportRect, type PopupContext } from './popup_manager'
@@ -39,8 +40,7 @@ export class PopupRenderHost {
   private readonly _activationSequencer = new ActivationSequencer()
   private readonly _terminatingPointers = new Set<PointerKey>()
   private readonly _hoverDispatchPointers = new Set<PointerKey>()
-  private readonly _setCursor?: (cursor: string) => void
-  private _cursor = 'default'
+  private readonly _cursors: CursorController
   private _lifecycleEpoch = 0
   private _resetting = false
   private _disposed = false
@@ -51,14 +51,14 @@ export class PopupRenderHost {
     root?: RenderObject | null,
     setCursor?: (cursor: string) => void,
   ) {
-    this._setCursor = setCursor
+    this._cursors = new CursorController(value => setCursor?.(value), point => this._hitTest(point))
     const host = this
     this._owner = new PipelineOwner({
       get animationClock() { return host._animationClock },
       getAnimationViewport: () => host._animationViewport,
       onNeedLayout: () => OverlayInvalidator.instance.requestPaint(),
       onNeedPaint: () => OverlayInvalidator.instance.requestPaint(),
-      setCursor: cursor => this._syncCursor(cursor),
+      cursorController: this._cursors,
     })
     this._root = root ?? null
     this._root?.attach(this._owner)
@@ -109,6 +109,10 @@ export class PopupRenderHost {
   }
 
   handlePointerDown(event: PointerEvent): boolean {
+    return this._cursors.dispatch(event, () => this._routeDown(event))
+  }
+
+  private _routeDown(event: PointerEvent): boolean {
     const key = pointerKey(event)
     if (this._terminatingPointers.has(key)) return true
     if (this._sessions.hasActiveSequence(event)) {
@@ -138,6 +142,7 @@ export class PopupRenderHost {
       }
 
       const result = this._hitTest(event.position)
+      this._cursors.hit(result)
       if (!this._sessions.isTokenCurrent(sequenceToken)) return true
       if (result.isEmpty) {
         this._activationSequencer.cancel(event)
@@ -177,6 +182,7 @@ export class PopupRenderHost {
   }
 
   paint(context: PaintContext): void {
+    this._cursors.afterLayout()
     this._owner.clearLayoutRequests()
     this._owner.paintWithRequestTracking(() => {
       this._root?.paint(context, this._root.offset)
@@ -185,6 +191,10 @@ export class PopupRenderHost {
   }
 
   handlePointerMove(event: PointerEvent): boolean {
+    return this._cursors.dispatch(event, () => this._routeMove(event))
+  }
+
+  private _routeMove(event: PointerEvent): boolean {
     const key = pointerKey(event)
     if (this._terminatingPointers.has(key) || this._sessions.isTerminating(event)) return true
     this._sessions.rememberPointerEvent(event)
@@ -202,6 +212,7 @@ export class PopupRenderHost {
     }
 
     const result = this._hitTest(event.position)
+    this._cursors.hit(result)
     const hoverChanged = this._syncHoveredTargets(event, event.position, result)
     if (result.isEmpty) return hoverChanged
 
@@ -210,6 +221,10 @@ export class PopupRenderHost {
   }
 
   handlePointerUp(event: PointerEvent): boolean {
+    return this._cursors.dispatch(event, () => this._routeUp(event))
+  }
+
+  private _routeUp(event: PointerEvent): boolean {
     const key = pointerKey(event)
     if (this._terminatingPointers.has(key) || this._sessions.isTerminating(event)) return true
     this._sessions.rememberPointerEvent(event)
@@ -295,6 +310,10 @@ export class PopupRenderHost {
   }
 
   handlePointerCancel(event: PointerEvent): boolean {
+    return this._cursors.dispatch(event, () => this._routeCancel(event))
+  }
+
+  private _routeCancel(event: PointerEvent): boolean {
     const key = pointerKey(event)
     if (this._terminatingPointers.has(key) || this._sessions.isTerminating(event)) return true
     this._sessions.rememberPointerEvent(event)
@@ -370,6 +389,7 @@ export class PopupRenderHost {
   }
 
   handlePointerLeave(event: PointerEvent): boolean {
+    if (event.pointerType !== 'touch' && !this.hasActivePointerInteraction) this._cursors.reset()
     const key = pointerKey(event)
     if (
       this._terminatingPointers.has(key) ||
@@ -453,7 +473,7 @@ export class PopupRenderHost {
         }
       }
       try {
-        this._syncCursor('default')
+        this._cursors.reset()
       } catch (error) {
         if (!failed) {
           failure = error
@@ -488,12 +508,6 @@ export class PopupRenderHost {
     const result = new HitTestResult()
     this._root?.hitTestPath(position, result)
     return result
-  }
-
-  private _syncCursor(cursor: string): void {
-    if (this._cursor === cursor) return
-    this._cursor = cursor
-    this._setCursor?.(cursor)
   }
 
   private _breakActivationSequenceForNewPress(

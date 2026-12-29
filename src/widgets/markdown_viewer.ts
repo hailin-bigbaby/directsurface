@@ -2109,6 +2109,13 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
     this._clearPaintedInteractionDebug()
   }
 
+  override cursorAt(position: Offset) {
+    const point = this._documentPoint(this._localPoint(position))
+    if (this._findCodeBlockByCopyButton(point)?.code) return 'pointer'
+    const link = this._linkRects.find(item => pointInRect(point, item.rect))
+    return link && (isLocalAnchorHref(link.href) || this.onLinkClick) ? 'pointer' : super.cursorAt(position)
+  }
+
   private _setCursor(cursor: string): void {
     if (this._cursor === cursor) return
     this._cursor = cursor
@@ -2416,6 +2423,7 @@ export class RenderMarkdownViewer extends RenderBox implements InteractiveRender
   }
 
   private _notifyViewportChange(): void {
+    this.owner?.cursorGeometryChanged()
     this.onViewportChange?.(this.getViewportState())
   }
 

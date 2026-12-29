@@ -390,7 +390,15 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       getEditorValidationMessages: () => this._editorValidationMessages,
       getCellEditPolicy: (rowIndex, colIndex) => this.resolveCellEditPolicyAt(rowIndex, colIndex),
       onValidationChange: () => this.scheduleMergeValidationSync(),
-      setCursor: cursor => this.owner?.setCursor(cursor),
+      setCursor: cursor => {
+        if (this.viewport.resizingCol >= 0 && cursor === 'col-resize') {
+          this.releaseResizeCursor ??= this.owner?.holdCursor(this, 'col-resize')
+        } else {
+          this.releaseResizeCursor?.()
+          this.releaseResizeCursor = undefined
+        }
+        this.owner?.setCursor(cursor)
+      },
       onRowClick: (row, event) => this.onRowClick?.(row, this.toPublicRowEvent(row, event)),
       onRowActivate: (row, event) => this.onRowActivate?.(row, this.toPublicRowEvent(row, event)),
       onInteractionStateChange: () => this.emitInteractionStateChanges(),
@@ -645,6 +653,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     const next = value === true
     if (next === this._disabled) return
     this._disabled = next
+    this.owner?.invalidateCursor(this)
     this.rowMerges?.invalidate()
     if (next) this.cancelUserInteraction()
     this.syncFocusRegistration()
@@ -2221,14 +2230,16 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     const hit = this.resolveCellInteractionHit(point)
     if (hit) {
       const globalOffset = this.globalOffset
-      result.add(this._interactionTargets.createHitTestEntry(
+      const entry = this._interactionTargets.createHitTestEntry(
         hit,
         {
           x: point.x - globalOffset.x,
           y: point.y - globalOffset.y,
         },
         this,
-      ))
+      )
+      entry.cursorOwner = this
+      result.add(entry)
     }
     return true
   }
@@ -2291,6 +2302,13 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     }
     this.pointer.onPointerDown(event)
     this.emitInteractionStateChanges()
+  }
+
+  private releaseResizeCursor?: () => void
+
+  override cursorAt(position: Offset) {
+    if (this.disabled) return this.inactiveCursor()
+    return this.pointer.isResizeHandle(position) ? 'col-resize' : super.cursorAt(position)
   }
 
   onPointerMove(event: PointerEvent): void {

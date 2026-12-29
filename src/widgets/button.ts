@@ -1,3 +1,4 @@
+import type { MouseCursor } from '../core/mouse_cursor'
 import type { RenderBoxOptions } from '../layout/render_box'
 // Button: ImGui 风格按钮，支持 hover/active 状态动画
 
@@ -48,6 +49,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   private readonly _pendingGesture = new PendingPointerGesture()
 
   constructor(opts: RenderBoxOptions & {
+    cursor?: MouseCursor
     label: string
     onClick?: () => void
     disabled?: boolean
@@ -59,6 +61,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     this._label = opts.label
     this.onClick = opts.onClick
     this._variant = opts.variant ?? 'default'
+    if (opts.cursor !== undefined) this.cursor = opts.cursor
     this._disabled = opts.disabled ?? false
     this._loading = opts.loading ?? false
     this.tooltip = opts.tooltip ?? ''

@@ -184,6 +184,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   private readonly _vScrollbar = this._vScrollbarController.state
   private _contentHeight = 0
   private _columnDividerHovered = false
+  private _releaseDividerCursor?: () => void
   private _columnDividerDragging = false
   private _columnResizeStartPointerX = 0
   private _columnResizeStartWidth = 0
@@ -632,6 +633,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       }
       this._hoveredIndex = -1
       this._descriptionDividerDragging = true
+      this._releaseDividerCursor = this.owner?.holdCursor(this, 'row-resize')
       this._descriptionResizeStartPointerY = event.position.y
       this._descriptionResizeStartHeight = this._descriptionPanelHeight
       this.owner?.setCursor('row-resize')
@@ -670,6 +672,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       this._inlineEditing.clearPointerState()
       this._hoveredIndex = -1
       this._columnDividerDragging = true
+      this._releaseDividerCursor = this.owner?.holdCursor(this, 'col-resize')
       this._columnResizeStartPointerX = event.position.x
       this._columnResizeStartWidth = this._resolvedNameColumnWidth()
       this.owner?.setCursor('col-resize')
@@ -763,6 +766,12 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       return true
     }
     return false
+  }
+
+  override cursorAt(position: Offset) {
+    if (this._isDescriptionDividerPosition(position)) return 'row-resize'
+    if (this._isColumnDividerPosition(position)) return 'col-resize'
+    return super.cursorAt(position)
   }
 
   onPointerMove(event: PointerEvent): void {
@@ -903,6 +912,8 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     const wasDragging = !!scrollbarResult.dragEnded || this._columnDividerDragging
       || !!descriptionScrollbarResult.dragEnded || this._descriptionDividerDragging
     this._columnDividerDragging = false
+    this._releaseDividerCursor?.()
+    this._releaseDividerCursor = undefined
     this._descriptionDividerDragging = false
     if (!wasDragging) return
     this._columnDividerHovered = this._isColumnDividerPosition(event.position)
@@ -927,6 +938,8 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       || this._descriptionDividerDragging || this._descriptionDividerHovered
     this._vScrollbarController.cancelPointer(key)
     this._columnDividerDragging = false
+    this._releaseDividerCursor?.()
+    this._releaseDividerCursor = undefined
     this._columnDividerHovered = false
     this._descriptionVScrollbarController.cancelPointer(key)
     this._descriptionDividerDragging = false

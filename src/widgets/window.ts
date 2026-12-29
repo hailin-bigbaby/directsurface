@@ -135,6 +135,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   private _windowY = 50
 
   private _dragging = false
+  private _releaseResizeCursor?: () => void
   private _resizing: ResizeEdge = ''
   private _hostDockResizing: HostDockResizeEdge = ''
   private _dragOffsetX = 0
@@ -938,7 +939,17 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     return ''
   }
 
+  override cursorAt(position: Offset) {
+    const edge = !this._maximized && this._canResize() ? this._edgeAt(position) : ''
+    if (edge) return CURSOR_MAP[edge]
+    return super.cursorAt(position)
+  }
+
   private _setCursor(edge: ResizeEdge): void {
+    if (!edge && !this._resizing && !this._hostDockResizing) {
+      this._releaseResizeCursor?.()
+      this._releaseResizeCursor = undefined
+    }
     this.owner?.setCursor(CURSOR_MAP[edge] ?? 'default')
   }
 
@@ -1097,6 +1108,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
         e.setPointerCapture?.()
         this._releasePointerCapture = e.releasePointerCapture
         this._hostDockResizing = edge
+        this._releaseResizeCursor = this.owner?.holdCursor(this, CURSOR_MAP[this._hostDockResizingCursor()])
         this._hostDockHandlers?.onResizeStart?.(this, e.position)
         return
       }
@@ -1122,6 +1134,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
       e.setPointerCapture?.()
       this._releasePointerCapture = e.releasePointerCapture
       this._resizing = edge
+      this._releaseResizeCursor = this.owner?.holdCursor(this, CURSOR_MAP[edge])
       this._resizeStartX = e.position.x
       this._resizeStartY = e.position.y
       this._resizeStartW = this.windowWidth

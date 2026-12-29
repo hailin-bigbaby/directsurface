@@ -373,6 +373,10 @@ export class GridPointerController<T extends Record<string, any> = any> {
     FocusManager.instance.setFocus(this._focusableOwner)
   }
 
+  isResizeHandle(position: Offset): boolean {
+    return this._viewport.resizeColAt(position, this._getGlobalOffset(), this._getColumns(), this._canResizeColumns()) >= 0
+  }
+
   onPointerMove(event: PointerEvent): void {
     if (this.hasForeignPointerOwner(event)) {
       return

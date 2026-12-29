@@ -2,6 +2,44 @@
 
 事件路由负责把浏览器输入转换为框架内的组件事件。它连接命中测试、焦点、手势和组件交互。
 
+## 鼠标光标
+
+为组件的普通命中区域指定 `cursor`。下面的保存按钮在可用时显示手型，提交期间保持禁用并显示等待光标。保存完成或失败后都会恢复原有状态。
+
+```ts
+import { RenderButton, type MouseCursor } from 'directsurface'
+
+function saveButton(save: () => Promise<void>, report: (error: unknown) => void) {
+  const idle: MouseCursor = 'pointer'
+  const button = new RenderButton({ label: '保存', cursor: idle })
+  button.onClick = async () => {
+    button.cursor = 'wait'
+    button.loading = true
+    try {
+      await save()
+    } catch (error) {
+      report(error)
+    } finally {
+      button.loading = false
+      button.cursor = idle
+    }
+  }
+  return button
+}
+```
+
+- `RenderButton` 和 `RenderIconButton` 支持构造参数。其他继承 `RenderObject` 的组件可以在创建后赋值，例如 `panel.cursor = 'move'`。设置光标不会注册点击事件、改变命中范围或自动禁用控件。
+- `cursor` 返回显式设置的值。赋值 `undefined` 清除配置，恢复控件原有规则。赋值 `'default'` 明确使用箭头。鼠标停留在控件上时，修改属性不需要再次移动鼠标。
+- 父面板的设置只作用于它自己的命中区域。独立子控件和拦截输入的弹窗有各自的光标。禁用或加载中的按钮会抑制手型，可显式使用 `wait` 或 `not-allowed`。
+- 拖动和缩放期间优先使用当前操作的光标。可操作的 Markdown 链接、列宽调整边界和分隔条等特殊区域优先于普通区域。离开或取消后按当前位置恢复。请继续用文字、可用状态和键盘操作表达命令。
+- 升级自定义控件时，检查继承链中是否已有同名成员。若用 `cursor` 表示文本插入位置，可把该成员及其引用改为 `caretPoint`。独立控制器的文本位置无需改名。
+
+| 场景 | MouseCursor 可选值 |
+| --- | --- |
+| 普通交互 | `default`、`pointer`、`text`、`wait`、`not-allowed`、`crosshair` |
+| 移动与抓取 | `move`、`grab`、`grabbing` |
+| 调整尺寸 | `col-resize`、`row-resize`、`ew-resize`、`ns-resize`、`nwse-resize`、`nesw-resize` |
+
 ## 输入来源
 
 常见输入来源包括：

@@ -1,3 +1,4 @@
+import { CursorController } from '../core/mouse_cursor'
 import { dispatchPointerListeners, pointerWindowPath, pointerActivationEntry } from './pointer_event_listeners'
 import { PopupManager } from '../core/popup_manager'
 // EventDispatcher: 基于 HitTestResult 路径的事件分发
@@ -39,6 +40,7 @@ export type { PointerDispatchDebugSnapshot } from './pointer_dispatch_session'
 export type DebugPointerMoveListener = (position: Offset) => void
 
 export interface EventDispatcherOptions {
+  setCursor?: (cursor: string) => void
   onPointerDownDispatchComplete?: (event: import('./hit_test').PointerEvent) => void
 }
 
@@ -301,6 +303,7 @@ export class EventDispatcher {
   private static readonly ACTIVATION_PRESS_SLOP = 6
 
   private canvas: HTMLCanvasElement
+  readonly cursors: CursorController
   private roots: RenderObject[] = []
   private disposables = new DisposableBag()
   private sessions = new PointerDispatchSessions()
@@ -317,7 +320,22 @@ export class EventDispatcher {
 
   constructor(canvas: HTMLCanvasElement, private readonly options: EventDispatcherOptions = {}) {
     this.canvas = canvas
-    const cancel = () => this._cancelPointerSequencesFromWindow()
+    this.cursors = new CursorController(options.setCursor ?? (value => {
+      if (canvas) canvas.style.cursor = value
+    }), position => this._hitTest(position), position =>
+      PopupManager.instance.cursorAt(position) ?? (this.routeArbiter.blocksCursor(position) ? 'default' : undefined))
+    let pending = false
+    this.disposables.add(PopupManager.instance.onCursorInvalidated(() => {
+      if (!this.cursors.geometryChanged() || pending || this.disposed) return
+      pending = true
+      // Wait until stack mutation, focus restoration and pointer cleanup have finished.
+      Promise.resolve().then(() => {
+        pending = false
+        if (this.disposed) return
+        this.cursors.afterLayout()
+      })
+    }))
+    const cancel = () => this._cancelPointerSequencesFromWindow(false, true)
     this.disposables.add(FocusManager.instance.input.onBlock(() => {
       if (this.disposed) return
       cancel()
@@ -344,6 +362,7 @@ export class EventDispatcher {
 
     attempt(() => this.disposables.dispose())
     attempt(() => this._cancelPointerSessionsForDispose())
+    attempt(() => this.cursors.reset())
     const terminatingPointers = this.sessions.pointerIdentities()
       .filter(identity => this.sessions.isTerminating(identity))
     attempt(() => this.sessions.clear(true))
@@ -376,16 +395,19 @@ export class EventDispatcher {
     if (this.disposed || this.roots.includes(root)) return
     this.roots.push(root)
     this.rootGeneration++
+    this.cursors.geometryChanged()
   }
 
   removeRoot(root: RenderObject): void {
     if (!this.roots.includes(root)) return
     this.roots = this.roots.filter(r => r !== root)
     this.rootGeneration++
+    this.cursors.geometryChanged()
     if (this.popupAnchorRoot === root) this.popupAnchorRoot = null
     if (FocusManager.instance.activeRoot === root) FocusManager.instance.setActiveRoot(null)
     this.debugIgnoredRoots.delete(root)
     this.cancelPointersForRoot(root)
+    this.cursors.refresh()
   }
 
   /** @internal Losing modal eligibility ends the gesture even if no platform up follows. */
@@ -439,6 +461,7 @@ export class EventDispatcher {
       this.roots.splice(idx, 1)
       this.roots.push(root)
       this.rootGeneration++
+      this.cursors.geometryChanged()
     }
   }
 
@@ -458,6 +481,7 @@ export class EventDispatcher {
     if (roots.every((root, index) => this.roots[index] === root)) return
     this.roots = [...roots]
     this.rootGeneration++
+    this.cursors.geometryChanged()
   }
 
   private _clearHoveredTargets(pointer: PointerIdentitySource, pos: Offset, retainSession = false): void {
@@ -753,6 +777,10 @@ export class EventDispatcher {
   }
 
   private _handlePointerDown(pe: import('./hit_test').PointerEvent): void {
+    this.cursors.dispatch(pe, () => this._routePointerDown(pe))
+  }
+
+  private _routePointerDown(pe: import('./hit_test').PointerEvent): void {
     if (this.disposed) return
     FocusManager.instance.notifyPointerInput()
     if (this.sessions.isTerminating(pe)) return
@@ -832,6 +860,7 @@ export class EventDispatcher {
         abortDownSequence()
         return
       }
+      this.cursors.hit(result)
       this._setPopupAnchorRoot(result)
       this._setFocusActiveRoot(result)
       if (!isDownFrameCurrent()) {
@@ -912,7 +941,13 @@ export class EventDispatcher {
     return true
   }
 
+  private readonly routeCursorMove = this._routePointerMove.bind(this)
+
   private _handlePointerMove(pe: import('./hit_test').PointerEvent): void {
+    this.cursors.dispatch(pe, this.routeCursorMove)
+  }
+
+  private _routePointerMove(pe: import('./hit_test').PointerEvent): void {
     if (this.disposed) return
     if (this.sessions.isTerminating(pe)) return
     if (this._cancelBlockedSequence(pe)) return
@@ -948,6 +983,11 @@ export class EventDispatcher {
       if (!isMoveFrameCurrent()) return
       if (route.consumed) {
         if (session?.routeScope) this.sessions.setRoute(pe, route.scope, route.target)
+        this.cursors.hit(undefined)
+        if (route.scope === 'popup') {
+          const cursor = PopupManager.instance.pointerCursor(pe)
+          if (cursor) this.cursors.request(cursor)
+        }
         if (route.scope !== 'popup' || session.hoverEntries.length > 0) this._clearHoveredTargets(pe, pe.position)
         return
       }
@@ -970,11 +1010,7 @@ export class EventDispatcher {
       this._setPopupAnchorRoot(result)
       if (!isMoveFrameCurrent()) return
 
-    // 普通 hover 路径下先把 cursor 复位到默认值，
-    // 再让命中的组件覆盖它；否则上一次组件留下的 resize/drag cursor
-    // 会在空白区域继续残留。
-      this.canvas.style.cursor = 'default'
-
+      this.cursors.hit(result)
       const expectedHoverGeneration = moveSession.hoverGeneration + 1
       this._syncHoveredTargets(pe, pe.position, result)
       if (
@@ -1009,6 +1045,10 @@ export class EventDispatcher {
   }
 
   private _handlePointerUp(pe: import('./hit_test').PointerEvent): void {
+    this.cursors.dispatch(pe, () => this._routePointerUp(pe))
+  }
+
+  private _routePointerUp(pe: import('./hit_test').PointerEvent): void {
     if (this.disposed) return
     if (this.sessions.isTerminating(pe)) return
     if (this._cancelBlockedSequence(pe)) return
@@ -1144,6 +1184,14 @@ export class EventDispatcher {
     clearHover = true,
     allowDisposed = false,
   ): void {
+    this.cursors.dispatch(pe, () => this._routePointerCancel(pe, clearHover, allowDisposed))
+  }
+
+  private _routePointerCancel(
+    pe: import('./hit_test').PointerEvent,
+    clearHover = true,
+    allowDisposed = false,
+  ): void {
     if (this.disposed && !allowDisposed) return
     if (this.sessions.isTerminating(pe)) return
     this.sessions.rememberPointerEvent(pe)
@@ -1242,7 +1290,7 @@ export class EventDispatcher {
     if (failed) throw failure
   }
 
-  private _cancelPointerSequencesFromWindow(overlaysOnly = false): void {
+  private _cancelPointerSequencesFromWindow(overlaysOnly = false, keepPosition = false): void {
     let firstError: unknown
     let failed = false
     for (const identity of this.sessions.pointerIdentities()) {
@@ -1272,6 +1320,7 @@ export class EventDispatcher {
         failed = true
       }
     }
+    if (!overlaysOnly) this.cursors.reset(keepPosition)
     if (failed) throw firstError
   }
 
@@ -1281,6 +1330,7 @@ export class EventDispatcher {
   ): void {
     if (this.disposed) return
     try {
+      if (!this.sessions.hasActiveSequence(0)) this.cursors.reset()
       if (this.sessions.isTerminating(0)) return
       if (this.sessions.hasActiveSequence(0)) {
         this.sessions.rememberPosition(0, pos)
@@ -1571,6 +1621,7 @@ export class EventDispatcher {
         ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, metaKey: e.metaKey, altKey: e.altKey,
       }
       TooltipService.currentOrNull?.hide()
+      this.cursors.geometryChanged()
       if (this.routeArbiter.routeWheel(we)) return
       if (!isWheelFrameCurrent()) return
 

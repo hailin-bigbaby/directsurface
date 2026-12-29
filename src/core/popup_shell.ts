@@ -40,6 +40,10 @@ export abstract class PopupShell implements Popup {
     return this._visible
   }
 
+  cursorAt(_position: Offset): string | undefined {
+    return this._ownedCursor ?? undefined
+  }
+
   ownsCursor(): boolean {
     return this._ownedCursor !== null
   }

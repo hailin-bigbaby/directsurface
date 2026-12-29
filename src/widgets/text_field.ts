@@ -249,6 +249,7 @@ export class RenderTextBox extends RenderBox implements
   set disabled(disabled: boolean) {
     if (this._disabled === disabled) return
     this._disabled = disabled
+    this.owner?.invalidateCursor(this)
     runCleanupSteps([
       () => {
         if (!disabled) return

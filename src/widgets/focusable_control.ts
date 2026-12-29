@@ -1,3 +1,4 @@
+import type { Offset } from '../core/render_object'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps } from '../core/disposable'
 import { InteractiveStateController } from '../core/interactive_state_controller'
@@ -29,6 +30,10 @@ export abstract class FocusableControl extends RenderBox implements Focusable {
 
   get isFocusVisible(): boolean {
     return this.isFocused && FocusManager.keyboardFocusVisible
+  }
+
+  override cursorAt(_position: Offset): string | undefined {
+    return this.isDisabled ? this.inactiveCursor() : this.cursor
   }
 
   protected get isDisabled(): boolean {
@@ -85,6 +90,7 @@ export abstract class FocusableControl extends RenderBox implements Focusable {
         else this._interaction.enable()
       },
       () => this._syncFocusRegistration(),
+      () => this.owner?.invalidateCursor(this),
       () => this.onDisabledStateChanged(disabled, previous),
       () => this.markNeedsPaint(),
     ])

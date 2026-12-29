@@ -31,6 +31,7 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   private _fixedSize = 0
   readonly splitterSize: number
 
+  private _releaseCursor?: () => void
   private _dragging = false
   private _dragStartPos = 0
   private _dragStartRatio = 0
@@ -226,6 +227,13 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     }
   }
 
+  override cursorAt(position: Offset) {
+    if (!this.isDisabled && this._inSplitter(position)) {
+      return this.direction === 'horizontal' ? 'col-resize' : 'row-resize'
+    }
+    return super.cursorAt(position)
+  }
+
   private _inSplitter(p: Offset): boolean {
     const g = this.globalOffset
     const { first, bar } = this._splitGeometry(this.direction === 'horizontal' ? this.size.width : this.size.height)
@@ -315,6 +323,8 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     if (!isPrimaryPointerButton(e)) return
     const wasDragging = this._dragging
     this._dragging = false
+    this._releaseCursor?.()
+    this._releaseCursor = undefined
     this._interaction.release()
     this._releaseCapture()
     if (wasDragging) {
@@ -326,6 +336,8 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   onPointerCancel(_e: PointerEvent): void {
     const hadState = this._dragging || this._interaction.isHovered || this._interaction.isPressed
     this._dragging = false
+    this._releaseCursor?.()
+    this._releaseCursor = undefined
     this._interaction.release()
     this._interaction.leaveHover()
     this._releaseCapture()
@@ -395,6 +407,7 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     this._releasePointerCapture = e.releasePointerCapture
     this._interaction.press()
     this._dragging = true
+    this._releaseCursor = this.owner?.holdCursor(this, this.direction === 'horizontal' ? 'col-resize' : 'row-resize')
     this._dragStartPos = this.direction === 'horizontal' ? e.position.x : e.position.y
     this._dragStartRatio = this.ratio
     this.markNeedsPaint()
@@ -403,6 +416,8 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   protected override onDisabledStateChanged(disabled: boolean, previous: ControlInteractionSnapshot): void {
     if (!disabled) return
     this._dragging = false
+    this._releaseCursor?.()
+    this._releaseCursor = undefined
     if (previous.pressed) this._interaction.release()
     if (previous.hovered) this._interaction.leaveHover()
     this._releaseCapture()
@@ -413,6 +428,8 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     this._disposed = true
     this._releaseCapture()
     this._dragging = false
+    this._releaseCursor?.()
+    this._releaseCursor = undefined
     super.dispose()
     this._onChange = undefined
   }

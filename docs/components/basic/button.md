@@ -62,6 +62,7 @@ const saveButton = new RenderButton({
 | --- | --- | --- | --- |
 | `label` | `string` | 必填 | 按钮显示文本。 |
 | `onClick` | `() => void` | `undefined` | 鼠标点击或键盘激活时调用。 |
+| `cursor` | `MouseCursor` | `undefined` | [鼠标光标](../../event-routing.md#鼠标光标)，例如 `pointer`。支持创建后修改。 |
 | `disabled` | `boolean` | `false` | 是否禁用。禁用时不响应鼠标和键盘。 |
 | `loading` | `boolean` | `false` | 是否显示 loading spinner。loading 时按钮不可交互。 |
 | `variant` | `ButtonVariant` | `'default'` | 视觉类型。 |

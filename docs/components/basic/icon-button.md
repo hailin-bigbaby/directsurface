@@ -71,6 +71,7 @@ const refreshButton = new RenderIconButton({
 | `icon` | `IconName` | 必填 | 内置图标名称。 |
 | `onClick` | `() => void` | `undefined` | 点击或键盘激活时调用。 |
 | `tooltip` | `string` | `''` | hover 时显示的提示文本。 |
+| `cursor` | `MouseCursor` | `undefined` | [鼠标光标](../../event-routing.md#鼠标光标)，例如 `pointer`。支持创建后修改。 |
 | `disabled` | `boolean` | `false` | 是否禁用。禁用时不可点击、不可键盘激活。 |
 | `size` | `number` | 根据主题按钮字体和 padding 计算 | 按钮整体边长。 |
 | `iconSize` | `number` | `max(12, fontSize * 0.95)` | 图标绘制尺寸。 |

@@ -50,6 +50,7 @@ export interface Popup {
   observePointer?(observation: PopupPointerObservation, context: PopupContext): void
   hitTest(point: Offset, context: PopupContext): boolean
   close(): void
+  cursorAt?(position: Offset): string | undefined
   ownsCursor?(): boolean
   syncCursor?(context: PopupContext): boolean
   onPointerDown?(event: PointerEvent, context: PopupContext): void
@@ -209,6 +210,14 @@ export class PopupManager {
 
   static disposeInstance(): void {
     PopupManager._instance?.dispose()
+  }
+
+  private readonly cursorInvalidators = new Set<() => void>()
+
+  /** @internal Stack changes may expose another target without a pointer event or repaint. */
+  onCursorInvalidated(callback: () => void): () => void {
+    this.cursorInvalidators.add(callback)
+    return () => { this.cursorInvalidators.delete(callback) }
   }
 
   private _stack: PopupStackEntry[] = []
@@ -627,6 +636,26 @@ export class PopupManager {
     return true
   }
 
+  /** @internal Reuse the routed owner without another hit test or a second host write. */
+  pointerCursor(event: PointerEvent): string | undefined {
+    const key = pointerKey(event)
+    const entry = this._capturedEntry(key) ?? this._sequenceOwnerEntry(key) ?? this._pointerHoverOwners.get(key)
+    return entry?.popup.cursorAt?.(event.position)
+  }
+
+  /** @internal Read only the frontmost eligible popup in this window. */
+  cursorAt(position: Offset): string | undefined {
+    if (!this.hasOverlays) return undefined
+    const hit = this._findTopmostHit(position)
+    if (!hit) {
+      const current = this._currentEntry()
+      if (current && isPointInsidePopupViewport(position, this._context(current.popup))) return 'default'
+      return this.blocksWindowInput ? 'default' : undefined
+    }
+    if (hit === INVALIDATED_POPUP_HIT) return 'default'
+    return this.withContextFor(hit.popup, () => hit.popup.cursorAt?.(position) ?? 'default', hit.entry.anchorRoot)
+  }
+
   isInteractiveAt(position: Offset): boolean {
     const hit = this._findTopmostHit(position)
     return hit !== null
@@ -836,6 +865,7 @@ export class PopupManager {
       entry.entranceAnim?.dispose()
       entry.entranceAnim = undefined
     }
+    this.cursorInvalidators.clear()
     this._stack = []
     this._pointerCaptures.clear()
     this._pointerSequenceOwners.clear()
@@ -1316,6 +1346,7 @@ export class PopupManager {
   }
 
   private _syncPopupScope(): void {
+    for (const invalidate of this.cursorInvalidators) invalidate()
     if (this.hasOpen) {
       const first = !this._popupScope
       if (!this._popupScope) {

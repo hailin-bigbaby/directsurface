@@ -1,3 +1,4 @@
+import type { MouseCursor } from '../core/mouse_cursor'
 import type { RenderBoxOptions } from '../layout/render_box'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
@@ -44,6 +45,7 @@ export class RenderIconButton extends FocusableControl implements InteractiveRen
   private readonly _pendingGesture = new PendingPointerGesture()
 
   constructor(options: RenderBoxOptions & {
+    cursor?: MouseCursor
     icon: IconName
     onClick?: () => void
     tooltip?: string
@@ -56,6 +58,7 @@ export class RenderIconButton extends FocusableControl implements InteractiveRen
     this.icon = options.icon
     this.onClick = options.onClick
     this.tooltip = options.tooltip ?? ''
+    if (options.cursor !== undefined) this.cursor = options.cursor
     this._disabled = options.disabled ?? false
     this._variant = options.variant ?? 'default'
     this._buttonSize = options.size

@@ -1,3 +1,5 @@
+import { getRenderObjectEnabled } from './render_state'
+import { normalizeCursor, type MouseCursor } from './mouse_cursor'
 // RenderObject: 几何计算 + Canvas 绘制基类
 // 采用 Box Constraint 协议，脏标记驱动局部重算
 
@@ -195,6 +197,27 @@ export abstract class RenderObject {
     removePointerListener(this, type, listener, options)
   }
 
+  declare private _cursorOverride?: MouseCursor
+
+  /** Pointer appearance in the ordinary hit area. Clear to restore the control default. */
+  get cursor(): MouseCursor | undefined { return this._cursorOverride }
+  set cursor(value: MouseCursor | undefined) {
+    value = normalizeCursor(value)
+    if (this._cursorOverride === value) return
+    this._cursorOverride = value
+    this.owner?.invalidateCursor(this)
+  }
+
+  /** @internal Pure lookup. Do not dispatch an event to refresh a stationary pointer. */
+  cursorAt(_position: Offset): string | undefined {
+    return this.cursor && getRenderObjectEnabled(this) === false ? this.inactiveCursor() : this.cursor
+  }
+
+  /** @internal Keep busy or unavailable hints, never advertise an inactive action. */
+  protected inactiveCursor(): MouseCursor {
+    return this.cursor === 'wait' || this.cursor === 'not-allowed' ? this.cursor : 'default'
+  }
+
   static debugTypeName?: string
   private readonly _debugId = nextRenderDebugId++
   private _parent?: RenderObject
@@ -230,6 +253,7 @@ export abstract class RenderObject {
   get visible(): boolean { return this._visible }
   set visible(value: boolean) {
     if (this._visible === value) return
+    this.owner?.cursorGeometryChanged()
     this._visible = value
     const hiddenCleanup: (() => void)[] = []
     runCleanupSteps([
@@ -272,6 +296,7 @@ export abstract class RenderObject {
 
   set offset(value: Offset) {
     if (this._offset.x === value.x && this._offset.y === value.y) return
+    this.owner?.cursorGeometryChanged()
     this._offset = value
     this.invalidateGlobalOffset()
   }
@@ -296,6 +321,7 @@ export abstract class RenderObject {
       }
     }
     if (this._owner && this._owner !== owner) {
+      this._owner.detachCursor(this)
       this._owner.forget(this)
       this._lastLayoutTheme = undefined
     }
@@ -310,6 +336,7 @@ export abstract class RenderObject {
       binding.dispose = undefined
     }
     const owner = this._owner
+    owner?.detachCursor(this)
     this._owner = undefined
     this._lastLayoutTheme = undefined
     this._boundAnimationClock = undefined
@@ -849,6 +876,8 @@ export interface PipelineOwnerOptions {
   onNeedFrameCommit?: (info: PipelineRequestInfo) => void
   onNeedLayout?: (info: PipelineRequestInfo) => void
   onNeedPaint?: (info: PipelineRequestInfo) => void
+  /** @internal */
+  cursorController?: import('./mouse_cursor').CursorController
   setCursor?: (cursor: string) => void
   activateWindow?: (target: RenderObject) => void
   appContext?: AppContextRegistry
@@ -934,8 +963,29 @@ export class PipelineOwner {
     return updateKind
   }
 
+  /** @internal */
+  invalidateCursor(target: RenderObject): void {
+    this._options.cursorController?.invalidate(target)
+  }
+
+  /** @internal The disposer only releases the operation which created it. */
+  holdCursor(target: RenderObject, cursor: string): () => void {
+    return this._options.cursorController?.hold(target, cursor) ?? (() => {})
+  }
+
+  /** @internal */
+  detachCursor(target: RenderObject): void {
+    this._options.cursorController?.detach(target)
+  }
+
+  /** @internal */
+  cursorGeometryChanged(): void {
+    this._options.cursorController?.geometryChanged()
+  }
+
   setCursor(cursor: string): void {
-    this._options.setCursor?.(cursor)
+    if (this._options.cursorController) this._options.cursorController.request(cursor)
+    else this._options.setCursor?.(cursor)
   }
 
   activateWindow(target: RenderObject): void {

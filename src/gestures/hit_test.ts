@@ -31,6 +31,8 @@ export type HitTestCoordinateSpace =
 export interface HitTestEntry {
   target: HitTestTarget
   localPosition: Offset
+  /** @internal Explicit delegation for synthetic hits owned by a control. */
+  cursorOwner?: import('../core/render_object').RenderObject
   /** Stable semantic identity within a target. */
   key?: unknown
   /** Optional component-owned context associated with this hit. */
@@ -82,6 +84,8 @@ export function resolveHitTestLocalPosition(entry: HitTestEntry, globalPosition:
 // ---- HitTestTarget: 参与命中测试与事件分发的节点接口 ----
 // RenderObject 默认实现 hitTestPath，InteractiveRenderObject 实现事件回调
 export interface HitTestTarget {
+  /** @internal Read-only pointer feedback, independent of event propagation. */
+  cursorAt?(position: Offset): string | undefined
   readonly isPointerEventBoundary?: boolean
   readonly hasPointerEventListeners?: boolean
   readonly preservesCurrentFocusOnPointerDown?: boolean

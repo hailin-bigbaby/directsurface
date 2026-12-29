@@ -258,6 +258,7 @@ export class RenderNumberInput extends RenderBox implements
     if (this._disabled === disabled) return
     const wasFocused = this._focused
     this._disabled = disabled
+    this.owner?.invalidateCursor(this)
     if (disabled) {
       let committed = true
       runCleanupSteps([

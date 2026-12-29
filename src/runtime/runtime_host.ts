@@ -366,7 +366,7 @@ export class RuntimeHost {
       hitTest: position => this._shouldBlockForModalWindow(position),
       onPointerDown: () => this._notifyModalWindowBlockedInteraction(),
       onPointerMove: () => {
-        this.canvas.style.cursor = 'default'
+        this.dispatcher.cursors.request('default')
         return true
       },
       onPointerUp: () => true,
@@ -406,7 +406,7 @@ export class RuntimeHost {
         }
         this.scheduleLayout(`pipeline:${info.type}`, info)
       },
-      setCursor: cursor => { this.canvas.style.cursor = cursor || 'default' },
+      cursorController: this.dispatcher.cursors,
       activateWindow: target => {
         if (!(target instanceof RenderWindow)) return
         const topModal = this.activeModalWindow
@@ -426,6 +426,7 @@ export class RuntimeHost {
     PopupManager.instance.setPaintInvalidator(() => {
       this.markLayerDirty('overlay')
       this.markLayerDirty('tooltip')
+      this.dispatcher.cursors.geometryChanged()
       this.scheduleFrame('popup-manager')
     })
     PopupManager.instance.setContextProvider((anchorRoot, anchorMode, popup) =>
@@ -1129,6 +1130,8 @@ export class RuntimeHost {
         transientPaintMs = layerPaintTimings.transient ?? 0
       }
       const compositeStart = measurePerformance ? now() : 0
+      if (layoutNeeded) this.dispatcher.cursors.geometryChanged()
+      this.dispatcher.cursors.afterLayout()
       this.compositor.composite()
       completed = true
       if (measurePerformance) {
@@ -1501,7 +1504,6 @@ export class RuntimeHost {
   }
 
   private _detachWindow(root: RenderWindow): void {
-    this.canvas.style.cursor = 'default'
     root.focusOut()
     FocusManager.instance.unregister(root)
   }
@@ -1577,7 +1579,7 @@ export class RuntimeHost {
       theme: this.pipelineOwner.theme,
       animationClock: this.animationClock,
       viewport: { ...this._canvasViewport(), dpr: this.dpr },
-      setCursor: cursor => { this.canvas.style.cursor = cursor || 'default' },
+      setCursor: cursor => this.dispatcher.cursors.request(cursor),
     }
     const pointerAnchorRoot = this.dispatcher.getPopupAnchorRoot()
     const focusAnchorRoot = FocusManager.instance.activeRoot
@@ -1603,9 +1605,7 @@ export class RuntimeHost {
       animationClock: this.animationClock,
       viewport: { x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height, dpr: this.dpr },
       occludingWindows,
-      setCursor: cursor => {
-        this.canvas.style.cursor = cursor || 'default'
-      },
+      setCursor: cursor => this.dispatcher.cursors.request(cursor),
     }
   }
 

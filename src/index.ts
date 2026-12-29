@@ -1,3 +1,4 @@
+export type { MouseCursor } from './core/mouse_cursor'
 export { captureDocumentGuard } from './core/document_snapshot'
 export type { PreferenceStore } from './runtime/preference_store'
 export type { PointerEventType, PointerEventListenerOptions, PointerEventListener, RoutedPointerEvent } from './gestures/pointer_event_listeners'
