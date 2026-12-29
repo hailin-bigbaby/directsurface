@@ -1,3 +1,8 @@
+import { paintMarkFocus } from '../rendering/focus_ring'
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { paintLensCircle } from '../rendering/surface_material'
+import { selectionPaintBounds, selectionShadow } from './surface_appearance'
 // RadioGroup: 单选按钮组
 // 支持水平/垂直排列、键盘导航和统一焦点语义
 
@@ -18,7 +23,7 @@ import {
   resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
-import { FocusableControl, paintFocusRing } from './focusable_control'
+import { FocusableControl } from './focusable_control'
 import {
   ValueEditorEventEmitter,
   type ValueEditor,
@@ -144,6 +149,10 @@ export class RenderRadioGroup extends FocusableControl implements
     return TextMeasurer.measureWidth(label, s.fontSize, s.fontFamily)
   }
 
+  override get paintBounds() {
+    return selectionPaintBounds(super.paintBounds, deriveRadioGroupStyle(this.currentTheme).radioRadius)
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
     const motion = resolveThemeMotion(context.theme)
     for (const anim of this._anims.values()) anim.duration = motion.normalDuration
@@ -153,6 +162,7 @@ export class RenderRadioGroup extends FocusableControl implements
     const itemH = this._itemH
     const r = this._radioR
     const focusValue = this._focusValue()
+    const policy = deriveComponentPolicy(context.theme)
 
     let curX = x
     let curY = y
@@ -175,7 +185,6 @@ export class RenderRadioGroup extends FocusableControl implements
       const textW = this._measureLabel(opt.label)
       const itemW = r * 2 + s.padding + textW + s.itemSpacing * 3
 
-      dl.fillCircle(cx, cy, r, resolveBgColor(s.controlBg, state))
       const unselectedBorder = resolveBgColor(s.controlBorder, { ...state, selected: false })
       const selectedBorder = resolveBgColor(s.controlBorder, { ...state, selected: true })
       const ringBorder = animT <= 0
@@ -183,17 +192,33 @@ export class RenderRadioGroup extends FocusableControl implements
         : animT >= 1
           ? selectedBorder
           : lerpColor(unselectedBorder, selectedBorder, animT)
-      dl.strokeCircle(cx, cy, r, ringBorder, 1 + 0.75 * animT)
+      const lensSelection = policy.radioMark === 'solid' && policy.indicator === 'lens' &&
+        !isDisabled && typeof context.ctx.arc === 'function'
+      if (lensSelection) {
+        const ctx = context.ctx
+        const fill = animT >= 1
+          ? selectedBorder
+          : lerpColor(resolveBgColor(s.controlBg, { ...state, selected: false }), selectedBorder, animT)
+        paintLensCircle(ctx, cx, cy, r, fill, 'indicator', { ...fill, a: 0.09 * animT },
+          selectionShadow.blur, selectionShadow.offsetY, animT)
+        if (animT < 1) dl.strokeCircle(cx, cy, r, { ...ringBorder, a: ringBorder.a * (1 - animT) }, 1)
+      } else {
+        dl.fillCircle(cx, cy, r, resolveBgColor(s.controlBg, state))
+        dl.strokeCircle(cx, cy, r, ringBorder, 1 + 0.75 * animT)
+      }
       if (isFocusedOption) {
-        paintFocusRing(dl, context.theme.focusBorder, curX, curY, itemW, itemH, itemH / 2)
+        paintMarkFocus(dl, context.theme, cx - r, cy - r, r * 2, r * 2, r)
       }
       if (animT > 0) {
-        const innerR = Math.max(2, r * 0.46 * animT)
-        dl.fillCircle(cx, cy, innerR, resolveBgColor(s.dotBg, {
-          disabled: isDisabled,
-          selected: true,
-          hovered: isHovered,
-        }))
+        const innerR = lensSelection ? r * 0.38 * animT : Math.max(2, r * 0.46 * animT)
+        const dotColor = lensSelection
+          ? context.theme.textOnAccent
+          : resolveBgColor(s.dotBg, {
+            disabled: isDisabled,
+            selected: true,
+            hovered: isHovered,
+          })
+        dl.fillCircle(cx, cy, innerR, dotColor)
       }
 
       const textX = curX + r * 2 + s.padding
@@ -378,7 +403,7 @@ export class RenderRadioGroup extends FocusableControl implements
     for (const anim of this._anims.values()) anim.dispose()
     this._anims.clear()
     for (const opt of this._options) {
-      const anim = new AnimationController({ duration: 150, curve: Curves.easeOut })
+      const anim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'normalDuration', { duration: 150, curve: Curves.easeOut })
       anim.addListener(() => this.markNeedsPaint())
       if (opt.value === this.value) anim.resetValue(1)
       this._anims.set(opt.value, anim)

@@ -1,10 +1,15 @@
+import { paintFocusOutline } from '../rendering/focus_ring'
+import { RenderScrollBox } from '../layout/render_scroll_box'
+import { paintSelectionBand } from '../rendering/selection_painter'
+import { deriveSelectionSurface } from '../theme/selection_style'
+import { paintChromeStrip, paintHeaderState } from '../rendering/surface_material'
 // Table: 虚拟滚动表格
 // 只渲染可见行，支持列排序、行选中、行 hover
 
-import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
+import { type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { hitTestScrollbarGeometry, paintHBar, paintVBar, resolveScrollbarGeometryForState, type ScrollbarGeometry } from '../rendering/scrollbar'
+import { paintHBar, paintVBar, resolveScrollbarGeometryForState, type ScrollbarGeometry } from '../rendering/scrollbar'
 import { fitSingleLineText, paintSingleLineText } from '../rendering/text_painter'
 import {
   deriveScrollbarStyle,
@@ -29,6 +34,9 @@ import type { Focusable } from '../core/focus_manager'
 import { SelectionController } from '../core/selection_controller'
 import { ImGuiDarkTheme } from '../theme/default_theme'
 import type { GridCellTextOverflow } from './grid/grid_types'
+
+// Ignore subpixel accumulation from summing equally sized flexible columns.
+const TABLE_GEOMETRY_EPSILON = 1e-7
 
 export interface TableColumn<T = any> {
   key: string
@@ -61,7 +69,7 @@ export interface TableSortState {
   order: TableSortOrder
 }
 
-export class RenderTable<T extends Record<string, any> = any> extends RenderBox implements InteractiveRenderObject, Focusable {
+export class RenderTable<T extends Record<string, any> = any> extends RenderScrollBox implements InteractiveRenderObject, Focusable {
   rowHeight: number
   headerHeight: number
   selectedRows: Set<number>
@@ -73,6 +81,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
   private _sortedRowsCache?: { key: string; order: SortOrder; source: T[]; values: unknown[]; sorted: T[] }
   private _scroll = new ScrollController()
   private _hoveredRow = -1
+  private _focused = false
   private _focusedRow = -1       // 键盘焦点行
   private _rowSelection = new SelectionController()
   private _sortState: TableSortState = { key: '', order: null }
@@ -81,6 +90,8 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
   private readonly _vScrollbar = this._vScrollbarController.state
   private readonly _hScrollbar = this._hScrollbarController.state
   private _colWidthsState: number[] = []
+  private _cachedContentWidth?: number
+  private _previousHeightWithoutHBar?: number
   private _resizingCol = -1
   private _resizeStartX = 0
   private _resizeStartW = 0
@@ -118,6 +129,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
     if (columns === this._columns) return
     this._columns = columns
     this._colWidthsState = []
+    this._cachedContentWidth = undefined
     this._resizingCol = -1
     this._syncDataState()
     this.markNeedsPaint()
@@ -198,6 +210,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
     const flexCount = this.columns.filter(c => !c.width).length
     const flexW = flexCount > 0 ? Math.max(60, (totalW - fixed) / flexCount) : 0
     this._colWidthsState = this.columns.map(column => column.width ?? flexW)
+    this._cachedContentWidth = undefined
   }
 
   private _visibleRows(): T[] {
@@ -238,16 +251,23 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
   }
 
   private get _totalContentW(): number {
-    return this._colWidths().reduce((sum, width) => sum + width, 0)
+    this._ensureColumnWidths()
+    const width = this._cachedContentWidth ??= this._colWidthsState.reduce((sum, width) => sum + width, 0)
+    const viewW = this._viewW
+    return Math.abs(width - viewW) < TABLE_GEOMETRY_EPSILON ? viewW : width
   }
 
   private get _viewW(): number {
     return this.size.width - this._scrollbarWidth()
   }
 
-  // 可视区域高度（减去表头和滚动条）
+  private get _hasHBar(): boolean {
+    const width = this._viewW
+    return width > 0 && this._totalContentW > width
+  }
+
   private get _viewH(): number {
-    return this.size.height - this.headerHeight - this._scrollbarWidth()
+    return Math.max(0, this.size.height - this.headerHeight - (this._hasHBar ? this._scrollbarWidth() : 0))
   }
 
   private get _scrollX(): number {
@@ -260,8 +280,17 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
 
   private _clampState(): void {
     this._scroll.setScrollX(this._scrollX, { viewportSize: this._viewW, contentSize: this._totalContentW })
-    this._scroll.setOffset(this._scrollY, { viewportSize: this._viewH, contentSize: this._totalContentH })
     const rowCount = this.rows.length
+    const height = this._viewH
+    const previous = this._previousHeightWithoutHBar
+    const horizontal = this._hasHBar
+    // Follow the bottom only when the new bar would cover the focused last row.
+    const keepLastVisible = horizontal && previous !== undefined && height < previous &&
+      rowCount > 0 && this._focusedRow === rowCount - 1 &&
+      this._scrollY + previous >= this._totalContentH - TABLE_GEOMETRY_EPSILON
+    this._previousHeightWithoutHBar = horizontal ? undefined : height
+    this._scroll.setOffset(keepLastVisible ? this._totalContentH - height : this._scrollY,
+      { viewportSize: height, contentSize: this._totalContentH })
     if (this._hoveredRow >= rowCount) this._hoveredRow = -1
     if (this._focusedRow >= rowCount) this._focusedRow = rowCount - 1
     this._rowSelection.clampDiscrete(rowCount)
@@ -284,7 +313,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
     // Keep state backgrounds out of the frame, including translucent theme borders.
     dl.pushRoundedClip(x + 1, y + 1, Math.max(0, w - 2), Math.max(0, h - 2), Math.max(0, s.frameRounding - 1))
 
-    dl.fillRect(x, y, viewW, this.headerHeight, resolveBgColor(s.headerBgState, 'normal'), 0)
+    paintChromeStrip(dl, context.theme, x, y, viewW, this.headerHeight, resolveBgColor(s.headerBgState, 'normal'))
     let colX = x - this._scrollX
     for (let ci = 0; ci < this.columns.length; ci++) {
       const col = this.columns[ci]!
@@ -299,7 +328,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
         dl.pushClip(clipX, y, clipW, this.headerHeight)
 
         if (isSortedColumn) {
-          dl.fillRect(clipX, y, clipW, this.headerHeight, resolveBgColor(s.headerBgState, headerState), 0)
+          paintHeaderState(dl, context.theme, clipX, y, clipW, this.headerHeight, resolveBgColor(s.headerBgState, headerState), true)
         }
 
         const textRightInset = col.sortable ? s.cellPaddingH + 18 : s.cellPaddingH
@@ -376,7 +405,11 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
           : null
         if (rowBg === null && ri % 2 === 1) rowBg = s.stripeBg
 
-        if (rowBg) dl.fillRect(x, rowY, viewW, this.rowHeight, rowBg, 0)
+        const surface = deriveSelectionSurface(context.theme, isSelected, this.isFocused, isHovered, 1, 'table')
+        if (surface) {
+          rowBg = surface.fill
+          paintSelectionBand(dl, x, rowY, viewW, this.rowHeight, surface, 0, isSelected ? surface.edge : null)
+        } else if (rowBg) dl.fillRect(x, rowY, viewW, this.rowHeight, rowBg, 0)
 
         let cellX = x - this._scrollX
         for (let ci = 0; ci < this.columns.length; ci++) {
@@ -401,9 +434,9 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
                 columnIndex: ci,
                 selected: isSelected,
                 hovered: isHovered,
-                focused: this._focusedRow === ri,
+                focused: this._focused && this._focusedRow === ri,
               })
-              : resolveTextColor(s.rowTextState, rowState)
+              : surface?.text ?? resolveTextColor(s.rowTextState, rowState)
 
             const align = col.align ?? 'left'
             let textX = cellX + s.cellPaddingH
@@ -435,9 +468,9 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
           dl.line(x, bottom, x + viewW, bottom, s.rowSeparatorColor, 0.5)
         }
       }
-      if (this._focusedRow >= virtualRange.startIndex && this._focusedRow <= virtualRange.endIndex && FocusManager.keyboardFocusVisible) {
+      if (this._focused && this._focusedRow >= virtualRange.startIndex && this._focusedRow <= virtualRange.endIndex && FocusManager.keyboardFocusVisible) {
         const rowY = bodyY + this._focusedRow * this.rowHeight - this._scrollY
-        dl.strokeRect(x + 1, rowY + 1, Math.max(0, viewW - 2), Math.max(0, this.rowHeight - 2), resolveBgColor(s.rowBorderState, 'focused'), 1, 0)
+        paintFocusOutline(dl, context.theme, x + 1, rowY + 1, Math.max(0, viewW - 2), Math.max(0, this.rowHeight - 2), resolveBgColor(s.rowBorderState, 'focused'), 0)
       }
     }
 
@@ -489,10 +522,6 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
     return ri < this.rows.length ? ri : -1
   }
 
-  private _inVScrollbar(p: Offset): boolean {
-    return hitTestScrollbarGeometry(p, this._vScrollbarGeometry())
-  }
-
   private _vScrollbarGeometry(): ScrollbarGeometry {
     const g = this.globalOffset
     const scrollbarW = this._scrollbarWidth()
@@ -505,10 +534,6 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
       style: deriveScrollbarStyle(this.currentTheme),
       state: this._vScrollbar,
     })
-  }
-
-  private _inHScrollbar(p: Offset): boolean {
-    return hitTestScrollbarGeometry(p, this._hScrollbarGeometry())
   }
 
   private _hScrollbarGeometry(): ScrollbarGeometry {
@@ -720,6 +745,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
     this._rowSelection.replaceSelected(nextRows)
     const nextRowList = [...nextRows]
     if (!nextRows.has(this._focusedRow)) this._focusedRow = nextRowList[0] ?? -1
+    if (this._focused) this._rowSelection.setFocus(this._focusedRow >= 0 ? this._focusedRow : null)
     this.markNeedsPaint()
   }
 
@@ -789,6 +815,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
     if (resizedCol >= 0) {
       const minWidth = this.columns[resizedCol]?.minWidth ?? 40
       this._colWidthsState[resizedCol] = Math.max(minWidth, this._resizeStartW + e.position.x - this._resizeStartX)
+      this._cachedContentWidth = undefined
       this._clampState()
       this.markNeedsPaint()
     }
@@ -825,9 +852,17 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
   }
 
   // ---- Focusable ----
-  get isFocused(): boolean { return this._focusedRow >= 0 }
-  focusIn(): void { }
+  get isFocused(): boolean { return this._focused }
+  focusIn(): void {
+    this._focused = true
+    if (this._focusedRow < 0 && this.rows.length) {
+      this._focusedRow = this.selectedRows.values().next().value ?? 0
+    }
+    if (this._focusedRow >= 0) this._rowSelection.setFocus(this._focusedRow)
+    this.markNeedsPaint()
+  }
   focusOut(): void {
+    this._focused = false
     this._focusedRow = -1
     this._rowSelection.clearRange(null)
     this.markNeedsPaint()
@@ -869,18 +904,22 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
       align: 'nearest',
     })
   }
-  onWheel(e: WheelPointerEvent): boolean {
+  override onWheel(e: WheelPointerEvent): boolean {
     if (!this.hitTest(e.position)) return false
     this.tooltip = undefined
-    const canScrollX = this._totalContentW > this._viewW
+    return this.scrollByWheel(e)
+  }
+
+  applyScroll(e: WheelPointerEvent): boolean {
+    const canScrollX = this._hasHBar
     const canScrollY = this._totalContentH > this._viewH
     const beforeX = this._scroll.scrollX
     const beforeY = this._scroll.scrollY
     if (e.deltaX !== 0) {
-      this._scroll.scrollByX(e.deltaX > 0 ? 60 : -60, { viewportSize: this._viewW, contentSize: this._totalContentW })
+      this._scroll.scrollByX(e.deltaX, { viewportSize: this._viewW, contentSize: this._totalContentW })
     }
     if (e.deltaY !== 0) {
-      this._scroll.scrollBy(e.deltaY > 0 ? 60 : -60, { viewportSize: this._viewH, contentSize: this._totalContentH })
+      this._scroll.scrollBy(e.deltaY, { viewportSize: this._viewH, contentSize: this._totalContentH })
     }
     if (this._scroll.scrollX === beforeX && this._scroll.scrollY === beforeY) {
       return (e.deltaX !== 0 && canScrollX) || (e.deltaY !== 0 && canScrollY)
@@ -913,6 +952,7 @@ export class RenderTable<T extends Record<string, any> = any> extends RenderBox 
     this._vScrollbarController.reset()
     this._hScrollbarController.reset()
     this._hoveredRow = -1
+    this._focused = false
     this._focusedRow = -1
     this._rowSelection.clearRange(null)
     super.dispose()

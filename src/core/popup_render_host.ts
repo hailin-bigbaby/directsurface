@@ -1,4 +1,5 @@
 import { CursorController } from './mouse_cursor'
+import { WheelScroll } from '../gestures/wheel_scroll'
 import { dispatchPointerListeners, pointerWindowPath, pointerActivationEntry } from '../gestures/pointer_event_listeners'
 import type { AnimationClock } from '../animation/animation_clock'
 import { popupViewportRect, type PopupContext } from './popup_manager'
@@ -34,6 +35,7 @@ export class PopupRenderHost {
   private static readonly ACTIVATION_PRESS_SLOP = 6
 
   private _root: RenderObject | null
+  private readonly _wheel = new WheelScroll()
   private readonly _owner: PipelineOwner
   private readonly _sessions = new PointerDispatchSessions()
   private readonly _pointerDispatcher = new PointerPathDispatcher(this._sessions)
@@ -56,12 +58,19 @@ export class PopupRenderHost {
     this._owner = new PipelineOwner({
       get animationClock() { return host._animationClock },
       getAnimationViewport: () => host._animationViewport,
-      onNeedLayout: () => OverlayInvalidator.instance.requestPaint(),
+      onNeedLayout: () => {
+        this._cursors.geometryChanged()
+        OverlayInvalidator.instance.requestPaint()
+      },
       onNeedPaint: () => OverlayInvalidator.instance.requestPaint(),
       cursorController: this._cursors,
     })
     this._root = root ?? null
     this._root?.attach(this._owner)
+  }
+
+  cursorAt(position: Offset, path: HitTestResult): string | undefined {
+    return this._cursors.preview(position, path)
   }
 
   get root(): RenderObject | null {
@@ -103,6 +112,7 @@ export class PopupRenderHost {
 
   private _setAnimationClock(clock: AnimationClock | undefined): void {
     if (this._animationClock === clock) return
+    this._wheel.cancel()
     this._animationClock = clock
     // Rebind animations in place: detaching would also close owned popups and reset input.
     this._root?.attach(this._owner)
@@ -113,6 +123,7 @@ export class PopupRenderHost {
   }
 
   private _routeDown(event: PointerEvent): boolean {
+    this._wheel.cancel()
     const key = pointerKey(event)
     if (this._terminatingPointers.has(key)) return true
     if (this._sessions.hasActiveSequence(event)) {
@@ -259,6 +270,7 @@ export class PopupRenderHost {
     let failed = false
     try {
       const releasePath = this._hitTest(event.position)
+      this._cursors.rememberRelease(releasePath)
       if (
         lifecycleEpoch !== this._lifecycleEpoch ||
         !this._sessions.isTokenCurrent(sequenceToken, true)
@@ -403,6 +415,8 @@ export class PopupRenderHost {
     return hadHovered
   }
 
+  cancelWheelScroll(): void { this._wheel.cancel() }
+
   handleWheel(event: WheelPointerEvent): boolean {
     const key = pointerKey(event)
     if (this._terminatingPointers.has(key) || this._sessions.isTerminating(event)) return true
@@ -412,18 +426,21 @@ export class PopupRenderHost {
     const result = pointerWindowPath(this._hitTest(event.position))
     const epoch = this._lifecycleEpoch
     const observed = dispatchPointerListeners(result, 'wheel', event, { isCurrent: () => this._lifecycleEpoch === epoch })
-    if (observed.defaultPrevented || observed.invalidated) return true
+    if (observed.defaultPrevented || observed.invalidated) {
+      this._wheel.cancel()
+      return true
+    }
     for (let i = result.path.length - 1; i >= 0; i--) {
       const target = result.path[i]!.target
-      if (typeof target.onWheel === 'function') {
-        const consumed = target.onWheel(event)
-        if (consumed !== false) return true
-      }
+      if (this._wheel.route(target, event)) return true
+      if (this._lifecycleEpoch !== epoch) return true
     }
+    this._wheel.cancel()
     return false
   }
 
   reset(): void {
+    this._wheel.cancel()
     this._lifecycleEpoch += 1
     if (this._resetting) return
     this._resetting = true

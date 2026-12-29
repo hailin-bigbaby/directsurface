@@ -96,6 +96,7 @@ describe('TreeGrid border ownership', () => {
 
   it('draws each frozen boundary once while both sides stay pinned', () => {
     const grid = new RenderTreeGrid({
+      headerHeight: 24, rowHeight: 28,
       columns: [{ key: 'name', title: 'Name', type: 'text', width: 70, pinned: 'left' },
         { key: 'code', title: 'Code', type: 'text', width: 240 },
         { key: 'tail', title: 'Tail', type: 'text', width: 60, pinned: 'right' }],
@@ -105,8 +106,9 @@ describe('TreeGrid border ownership', () => {
     const lines = vi.spyOn(DrawList.prototype, 'line')
     const segments = vi.spyOn(DrawList.prototype, 'strokeSegments')
     paintTreeGrid(grid)
-    const dividers = lines.mock.calls.filter(([x1, y1, x2, y2, , width]) => x1 === x2 && y1 === 0 && y2 > 100 && width === 1)
+    const dividers = lines.mock.calls.filter(([x1, y1, x2, , , width]) => x1 === x2 && y1 === 0 && width === 1)
     expect(dividers).toHaveLength(2)
+    expect(dividers.map(line => line[3])).toEqual([52, 52])
     for (const divider of dividers) expect(segments.mock.calls.flatMap(([s]) => s).some(edge => edge.x1 === divider[0] && edge.x2 === divider[0])).toBe(false)
     grid.dispose()
   })

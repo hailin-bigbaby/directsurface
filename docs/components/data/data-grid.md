@@ -155,7 +155,7 @@ const grid = new RenderDataGrid<ItemRow>({
 | `autoFitColumns` | `boolean` | `false` | 是否允许双击列边界自动适配列宽。 |
 | `sortable` | `boolean` | `true` | 是否启用排序。列仍需配置 `sortable: true` 才可点击表头排序。 |
 | `reorderableColumns` | `boolean` | `true` | 是否允许拖拽调整列顺序。固定列不能被拖拽，也不能与非固定列互换区域。 |
-| `reserveScrollbars` | `boolean` | viewport 默认值 | 是否预留滚动条空间，避免滚动条出现时布局跳动。 |
+| `reserveScrollbars` | `boolean` | 纵向预留，横向按需 | 默认保留右侧滚动条宽度，横向溢出时才在底部占位。设为 `true` 时两个方向始终预留，设为 `false` 时两个方向都按需占位。 |
 | `getCellDisplayText` | `(args) => string \| null \| undefined` | `undefined` | 自定义单元格显示文本。返回空值时使用默认文本。 |
 | `getGroupDisplayText` | `(args) => string \| null \| undefined` | `undefined` | 自定义分组行文本。 |
 | `resolveRowStyle` | `(args) => GridRowStyleOverride \| null \| undefined` | `undefined` | 自定义行样式。 |
@@ -163,6 +163,8 @@ const grid = new RenderDataGrid<ItemRow>({
 | `resolveCellEditPolicy` | `(context: GridCellContext<T>) => GridCellEditPolicy \| null \| undefined` | `undefined` | 按当前行和列解析用户编辑权限、Tab 停靠和不可编辑原因。 |
 
 ## 列配置
+
+默认配置下，弹性列均分宽度产生的浮点误差不会触发横向滚动条。已滚到底部且焦点在最后一行时，拖宽列使横向滚动条出现后，视口仍停在底部。主动向上滚动后不会自动跳回末行。
 
 所有列共享 `GridColumnBase` 字段：
 
@@ -200,6 +202,53 @@ const grid = new RenderDataGrid<ItemRow>({
 | `GridColumnCustom` | `type:'custom'`, `render`, `renderColor?` | 自定义显示列。默认没有内置编辑器。 |
 
 左、右固定列与普通滚动列之间会持续绘制强分隔线和轻阴影。横向滚动使内容进入固定区域下方时，对应方向的阴影会自动增强；滚动到边缘后恢复为轻阴影。该视觉覆盖表头、过滤行、数据区和汇总区，不需要额外配置。
+
+### 单元格内容
+
+在 `resolveCellStyle` 的返回对象中设置 `content`，可以在阅读状态下绘制徽标、标签、进度条、图标、前置符号或选择标记。表格仍使用显示文本进行复制和搜索。窄列放不下进度条时保留文字。TreeGrid 的普通数据列也支持这一组装饰。
+
+```ts
+import type { GridCellContent } from 'directsurface'
+
+function statusContent(active: boolean): GridCellContent {
+  return { kind: 'badge', status: active ? 'success' : 'normal' }
+}
+```
+
+### 行操作按钮
+
+把同一行的操作定义在一个列中，固定、隐藏、拖动列宽时它们一起移动。列菜单优先显示非空的 `title`，旧单按钮列还可回退到 `action.label`，最后使用列 `key`。建议为操作列指定清晰的标题。
+
+```ts
+import type { GridColumnDef, GridActionMenuEntry } from 'directsurface'
+
+type Account = { id: string; locked: boolean }
+declare function run(command: string, account: Account): void
+
+const items: GridActionMenuEntry<Account>[] = [
+  { key: 'role', label: '分配角色', invoke: row => run('role', row) },
+  { separator: true },
+  { key: 'remove', label: '删除', danger: true,
+    disabled: row => row.locked, invoke: row => run('confirm-remove', row) },
+]
+
+const operations: GridColumnDef<Account> = {
+  key: 'operations', type: 'text', title: '操作', pinned: 'right', width: 190,
+  actions: [
+    { key: 'view', label: '查看', invoke: row => run('view', row) },
+    { key: 'edit', label: '编辑', kind: 'split', appearance: 'button',
+      primaryDisabled: row => row.locked, invoke: row => run('edit', row), items },
+  ],
+}
+```
+
+- 只需要一个按钮时可继续使用 `action: { label: '查看', invoke: row => run('view', row) }`。非空 `actions` 优先，空数组回退到原来的 `action`。
+- `actions` 接收 `readonly GridAction<T>[]`。普通按钮省略 `kind` 或使用 `'button'`。下拉按钮使用 `kind: 'dropdown'` 和 `items`。分裂按钮使用 `kind: 'split'`，主区域调用 `invoke(row)`，箭头展开 `items`。分裂按钮可单独设置 `primaryDisabled` 和 `menuDisabled`。
+- 每个按钮和菜单项使用稳定且在同级唯一的 `key`。菜单支持 `{ separator: true }` 和嵌套的 `items`。按钮支持 `appearance: 'quiet' | 'button'`，新按钮默认使用轻量样式。省略号菜单可设置 `icon: 'more-horizontal', iconOnly: true`，仍需提供 `label`。可用 `tooltip` 补充提示。
+- `label`、`visible`、`disabled` 和按钮的 `tooltip` 可用常量或同步行回调。回调也可能在测量或命中检测时调用，应保持轻量且无副作用。`danger` 仅改变外观，权限校验及删除确认由应用负责。
+- 新操作列只读，按行独立显示，不参与纵向合并和自动行高测量。列宽不足时默认将尾部操作收进省略号菜单。`actionOverflow: 'clip'` 保持原布局并裁剪，需确保有足够列宽。
+- 按下和松开时必须命中同一行、同一列、同一操作的同一区域。按下后如果按钮被隐藏、替换或禁用，松开时不会执行移到该位置的其他命令。
+- 单按钮按 Enter 或空格执行，之后左右键仍在表格列之间导航。多按钮或分裂按钮先按 Enter 或空格进入操作模式，再用左右键切换可用目标，Enter 或空格执行。Alt + ↓ 可展开当前按钮的菜单。Esc 逐级关闭菜单并退出操作模式，Tab 回到表格导航。滚动或更新数据时关闭行菜单。
 
 ### 边框与绘制层次
 

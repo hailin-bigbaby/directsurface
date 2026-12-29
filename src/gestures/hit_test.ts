@@ -101,6 +101,10 @@ export interface HitTestTarget {
   onPointerCancel?(event: PointerEvent): void
   onPointerActivateCapture?(event: PointerActivationEvent): void
   onPointerActivate?(event: PointerActivationEvent): void
+  readonly scrollPolicy?: import('./wheel_scroll').ScrollPolicy
+  applyScroll?(delta: WheelPointerEvent): boolean
+  /** @deprecated Use RenderScrollBox for continuous scrolling. */
+  readonly smoothWheel?: boolean
   onWheel?(event: WheelPointerEvent): boolean | void
   onKeyDown?(event: KeyboardEvent): boolean | void
   onContextMenu?(position: Offset): boolean | void
@@ -169,6 +173,9 @@ export function isPrimaryPointerButton(event: PointerEvent): boolean {
 // ---- WheelPointerEvent: 滚轮事件 ----
 
 export interface WheelPointerEvent {
+  /** Logical pixels; step allows short interpolation, resolved is already filtered. */
+  scrollInput?: 'pixel' | 'step' | 'resolved'
+  timeStamp?: number
   pointerId: number
   pointerType?: PointerType
   position: Offset

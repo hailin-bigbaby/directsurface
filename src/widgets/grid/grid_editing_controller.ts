@@ -1,3 +1,4 @@
+import { runCleanupSteps } from '../../core/disposable'
 import { FocusManager, type Focusable } from '../../core/focus_manager'
 import { PopupManager } from '../../core/popup_manager'
 import type { Offset } from '../../core/render_object'
@@ -99,6 +100,7 @@ export class GridEditingController<T extends Record<string, any> = any> {
   readonly input = new TextInputController({ onInvalidate: () => this._onMarkNeedsPaint() })
   readonly singleLineInput = new SingleLineTextInput({
     controller: this.input,
+    getFont: () => this._edit ? this._getEditTextMetrics(this._edit.row, this._edit.col) : undefined,
     getDisplayText: () => this._edit?.text ?? '',
     measureText: text => {
       if (!this._edit) return 0
@@ -117,10 +119,10 @@ export class GridEditingController<T extends Record<string, any> = any> {
         this._getCellEditRect(this._edit.row, this._edit.col).w - metrics.paddingH * 2 - stepperWidth,
       )
     },
-    getViewportOffsetX: () => {
+    getViewportOffsetX: textWidth => {
       if (!this._edit) return 0
       const editRect = this._getCellEditRect(this._edit.row, this._edit.col)
-      return Math.max(0, editRect.x - this.activeTextOriginX())
+      return Math.max(0, editRect.x - this.activeTextOriginX(textWidth))
     },
     getTextOrigin: () => {
       if (!this._edit) return { x: 0, y: 0 }
@@ -702,18 +704,14 @@ export class GridEditingController<T extends Record<string, any> = any> {
     const editorKind = resolveGridColumnEditorKind(column)
     if (editorKind !== 'text' && editorKind !== 'number' && editorKind !== 'time') return
 
-    const result = this.singleLineInput.scrollToCursor()
+    const layout = this.singleLineInput.layout()
+    const result = this.singleLineInput.scrollToCursor(layout)
     const metrics = this._getEditTextMetrics(this._edit.row, this._edit.col)
-    const textLayout = resolveSingleLineEditableTextLayout({
-      controller: this.input,
-      displayText: this._edit.text,
-      measureText: text => this._measureText(text, metrics.fontSize, metrics.fontFamily),
-    })
-    const cursorOffsetX = textLayout.caretOffset
+    const cursorOffsetX = layout.caretOffset
     const stepperWidth = editorKind === 'number' ? metrics.numberStepperWidth : 0
     const cellRect = this._getCellGlobalRect(this._edit.row, this._edit.col)
     const editRect = this._getCellEditRect(this._edit.row, this._edit.col)
-    const caretOffsetX = this.activeTextOriginX() - cellRect.x + cursorOffsetX - this.input.scrollX
+    const caretOffsetX = this.activeTextOriginX(layout.totalWidth) - cellRect.x + cursorOffsetX - this.input.scrollX
     const caretX = cellRect.x + caretOffsetX
     const caretInsideVisibleRect = editRect.w > 0 &&
       caretX >= editRect.x &&
@@ -736,7 +734,7 @@ export class GridEditingController<T extends Record<string, any> = any> {
     if (changed) this.singleLineInput.scrollToCursor()
   }
 
-  private activeTextOriginX(): number {
+  private activeTextOriginX(width?: number): number {
     if (!this._edit) return 0
     const metrics = this._getEditTextMetrics(this._edit.row, this._edit.col)
     const rect = this._getCellGlobalRect(this._edit.row, this._edit.col)
@@ -747,7 +745,7 @@ export class GridEditingController<T extends Record<string, any> = any> {
     return resolveSingleLineTextOriginX({
       contentX: rect.x + metrics.paddingH,
       contentWidth: Math.max(0, rect.w - metrics.paddingH * 2 - stepperWidth),
-      textWidth: resolveSingleLineEditableTextLayout({
+      textWidth: width ?? resolveSingleLineEditableTextLayout({
         controller: this.input,
         displayText: this._edit.text,
         measureText: text => this._measureText(text, metrics.fontSize, metrics.fontFamily),
@@ -843,8 +841,10 @@ export class GridEditingController<T extends Record<string, any> = any> {
   }
 
   dispose(): void {
-    this.endEdit({ restoreFocus: false })
-    this.input.dispose()
+    runCleanupSteps([
+      () => this.endEdit({ restoreFocus: false }),
+      () => this.input.dispose(),
+    ])
   }
 }
 

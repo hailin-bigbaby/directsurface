@@ -1,3 +1,5 @@
+import { reportFrameworkInternalError } from './internal_error_reporter'
+import { WheelScroll, type WheelTarget } from '../gestures/wheel_scroll'
 import { RenderObject, type Offset, type Rect } from '../core/render_object'
 import type { AnimationClock } from '../animation/animation_clock'
 import { AnimationController } from '../animation/animation_controller'
@@ -47,6 +49,7 @@ export interface Popup {
   readonly enablePopupEntranceMotion?: boolean
   /** @internal Release host subscriptions when removed, without invoking close again. */
   onPopupUnregistered?(): void
+  cancelWheelScroll?(): void
   observePointer?(observation: PopupPointerObservation, context: PopupContext): void
   hitTest(point: Offset, context: PopupContext): boolean
   close(): void
@@ -301,6 +304,7 @@ export class PopupManager {
   }
 
   open(popup: Popup, options: PopupOpenOptions = {}): void {
+    this._cancelWheel()
     if (this._disposed) return
     if (options.interactionMode !== undefined && options.interactive !== undefined) {
       throw new Error('Popup interactionMode and legacy interactive cannot be used together.')
@@ -380,6 +384,7 @@ export class PopupManager {
   }
 
   handlePointerDown(event: PointerEvent): boolean {
+    this._cancelWheel()
     const key = pointerKey(event)
     if (this._terminatingPointers.has(key)) {
       this._beginBlockedPointerSequence(key)
@@ -640,7 +645,22 @@ export class PopupManager {
   pointerCursor(event: PointerEvent): string | undefined {
     const key = pointerKey(event)
     const entry = this._capturedEntry(key) ?? this._sequenceOwnerEntry(key) ?? this._pointerHoverOwners.get(key)
-    return entry?.popup.cursorAt?.(event.position)
+    if (!entry) return undefined
+    try {
+      return this.readCursor(entry.popup, event.position)
+    } catch (error) {
+      reportFrameworkInternalError('cursor.popup', error)
+      return 'default'
+    }
+  }
+
+  /** Legacy owners write to a context. Capture their answer without writing the host twice. */
+  private readCursor(popup: Popup, point: Offset, context?: PopupContext): string | undefined {
+    const current = popup.cursorAt?.(point)
+    if (current !== undefined || !popup.ownsCursor?.() || !popup.syncCursor) return current
+    let value: string | undefined
+    popup.syncCursor({ ...(context ?? this._context(popup)), setCursor: cursor => { value = cursor } })
+    return value
   }
 
   /** @internal Read only the frontmost eligible popup in this window. */
@@ -653,12 +673,52 @@ export class PopupManager {
       return this.blocksWindowInput ? 'default' : undefined
     }
     if (hit === INVALIDATED_POPUP_HIT) return 'default'
-    return this.withContextFor(hit.popup, () => hit.popup.cursorAt?.(position) ?? 'default', hit.entry.anchorRoot)
+    return this.withContextFor(hit.popup, () => this.readCursor(hit.popup, position, hit.context) ?? 'default', hit.entry.anchorRoot)
   }
 
   isInteractiveAt(position: Offset): boolean {
     const hit = this._findTopmostHit(position)
     return hit !== null
+  }
+
+  private readonly _wheel = new WheelScroll()
+  private _wheelPopup?: Popup
+  private _childWheelGeneration = 0
+
+  private _useWheelPopup(popup?: Popup): void {
+    if (this._wheelPopup === popup) return
+    this._cancelWheel()
+    this._wheelPopup = popup
+  }
+
+  private _cancelWheel(): void {
+    const popup = this._wheelPopup
+    this._wheelPopup = undefined
+    this._wheel.cancel()
+    popup?.cancelWheelScroll?.()
+  }
+
+  /** Detached popup lists share gesture state and borrow the window clock. */
+  scrollChild(popup: Popup, child: WheelTarget, event: WheelPointerEvent, context: PopupContext): boolean {
+    if (!this._stack.some(entry => entry.popup === popup)) return this._wheel.route(child, event)
+    this._useWheelPopup(popup)
+    this._childWheelGeneration++
+    const consumed = this._wheel.route(child, event, {
+      animationClock: context.animationClock, theme: context.theme, hostHidden: context.hostHidden,
+      isCurrent: () => this._wheelPopup === popup,
+      invalidate: () => this.requestPaint(),
+    })
+    if (!consumed) this._wheel.cancel()
+    return consumed
+  }
+
+  private _dispatchWheel(popup: Popup, event: WheelPointerEvent, context: PopupContext): boolean {
+    this._useWheelPopup(popup)
+    const generation = this._childWheelGeneration
+    const consumed = this.withContextFor(popup, () => popup.onWheel!(event, context) !== false)
+    // The pointer may have moved from the list to another part of this popup.
+    if (generation === this._childWheelGeneration) this._wheel.cancel()
+    return consumed
   }
 
   handleWheel(event: WheelPointerEvent): boolean {
@@ -671,21 +731,19 @@ export class PopupManager {
     const sequenceOwnerEntry = this._sequenceOwnerEntry(key)
     const sequenceOwner = sequenceOwnerEntry?.popup
     if (sequenceOwner && typeof sequenceOwner.onWheel === 'function') {
-      const context = this._context(sequenceOwner)
-      const consumed = this.withContextFor(
-        sequenceOwner,
-        () => sequenceOwner.onWheel!(event, context) !== false,
-      )
-      if (consumed) return true
+      if (this._dispatchWheel(sequenceOwner, event, this._context(sequenceOwner))) return true
     }
     const hit = this._findTopmostHit(event.position)
     if (hit === INVALIDATED_POPUP_HIT) return true
-    if (hit?.popup === sequenceOwner) return false
-    if (!hit || typeof hit.popup.onWheel !== 'function') return false
-    return this.withContextFor(hit.popup, () => hit.popup.onWheel!(event, hit.context) !== false)
+    if (!hit || hit.popup === sequenceOwner || typeof hit.popup.onWheel !== 'function') {
+      if (this._wheelPopup) this._cancelWheel()
+      return false
+    }
+    return this._dispatchWheel(hit.popup, event, hit.context)
   }
 
   handleKeyDown(event: KeyboardEvent): boolean {
+    this._cancelWheel()
     this._syncPopupFocusables()
     const popup = this.current
     if (!popup) return false
@@ -941,6 +999,7 @@ export class PopupManager {
     for (const entry of entries) {
       entry.entranceAnim?.dispose()
       entry.entranceAnim = undefined
+      if (this._wheelPopup === entry.popup) this._cancelWheel()
       try { entry.popup.onPopupUnregistered?.() }
       catch (error) { this._reportPopupCallbackError('unregister', error) }
     }

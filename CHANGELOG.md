@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.7.0
+
+- **Breaking** – Remove the Markdown viewer and related parsing, conversion, heading and anchor APIs. Remove CodeEditor, completion, diagnostics, signature help and semantic hover. PlainTextEditor and document URI navigation remain available.
+
+- Add DataGrid row action groups with split and dropdown buttons, keyboard navigation and automatic overflow. Share cell decoration rendering with TreeGrid.
+- Reserve horizontal scrollbar space on demand, handle fractional overflow and keep the focused last row visible. Improve filtering and column boundary painting.
+- Add typed component cursors, including stationary updates, drag ownership, text hot regions and popup restoration. Custom subclasses declaring `cursor` may need a rename.
+- Improve scaled pointer coordinates, nested wheel scrolling, focus restoration, composition handling, clipping and partial repaints.
+- Add Silver and Graphite presets, a searchable property inspector, two-action notifications and collapsible splitters. Refine dock guides and picker layouts.
+
+See the [migration guide](docs/migration-0.7.md) for compatibility notes.
+
 ## 0.6.0
 
 - Keep drafts and the window tree alive when navigation is cancelled or the browser caches the page. Refresh layout on restoration.

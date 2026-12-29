@@ -269,9 +269,9 @@ const yesNoDropdown = new RenderComboBox({
 ```ts
 const catalogDropdown = new RenderComboBox({
   options: [
-    { value: 'J00', label: '急性鼻咽炎' },
-    { value: 'J18', label: 'CategoryEta，病原体未特指' },
-    { value: 'E11', label: '2型CategoryGamma' },
+    { value: 'NET', label: '网络设备' },
+    { value: 'PWR', label: '电源与配件' },
+    { value: 'AV', label: '音视频设备' },
   ],
   searchable: true,
   maxVisibleItems: 8,

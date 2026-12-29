@@ -1,3 +1,5 @@
+import type { AnimationClock } from '../animation/animation_clock'
+import { paintPanelFill } from '../rendering/surface_material'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
 import { FocusManager, type AuxiliaryFocusRootRegistration } from '../core/focus_manager'
@@ -70,8 +72,9 @@ class NotificationIconButton extends RenderIconButton {
 
 export interface NotificationToastCallbacks {
   close(id: number): void
-  invokeAction(id: number): void
+  invokeAction(id: number, secondary?: boolean): void
   pause(id: number, source: string, paused: boolean): void
+  moved(): void
   markVisible(id: number): void
 }
 
@@ -83,15 +86,15 @@ export function measureNotificationToastPresentations(
 ): NotificationToastPresentation[] {
   const buttonStyle = deriveButtonStyle(theme, 'text')
   return entries.map(entry => {
-    let actionSize: { width: number; height: number } | undefined
-    if (entry.action) {
-      const textWidth = TextMeasurer.measureWidth(entry.action.label, buttonStyle.fontSize, buttonStyle.fontFamily)
-      const spinnerWidth = buttonStyle.fontSize * 0.8 + Math.max(6, buttonStyle.paddingH * 0.75)
-      actionSize = {
-        width: Math.min(96, textWidth + spinnerWidth + buttonStyle.paddingH * 2),
-        height: style.controlSize,
-      }
+    const actionWidth = (label: string, max: number) => {
+      const text = TextMeasurer.measureWidth(label, buttonStyle.fontSize, buttonStyle.fontFamily, buttonStyle.fontWeight)
+      const spinner = buttonStyle.fontSize * 0.8 + Math.max(6, buttonStyle.paddingH * 0.75)
+      return Math.min(max, Math.ceil(text + spinner + buttonStyle.paddingH * 2) + 2)
     }
+    const actionSize = entry.action ? {
+      width: actionWidth(entry.action.label, style.actionMaxWidth),
+      height: style.controlSize,
+    } : undefined
     return {
       entry,
       layout: measureNotificationToastLayout({
@@ -100,7 +103,7 @@ export function measureNotificationToastPresentations(
         maxCardHeight: style.maxCardHeight,
         accentWidth: style.accentWidth,
         padding: style.padding,
-        iconSize: style.iconFontSize,
+        iconSize: style.iconBoxSize,
         titleHeight: style.fontSize,
         titleMessageGap: style.titleMessageGap,
         message: entry.message,
@@ -108,6 +111,11 @@ export function measureNotificationToastPresentations(
         messageLineHeight: style.messageFontSize * 1.25,
         fontFamily: style.fontFamily,
         actionSize,
+        actionGap: style.actionGap,
+        footerActions: style.footerActions,
+        secondaryWidth: entry.secondaryAction
+          ? actionWidth(entry.secondaryAction.label, style.secondaryMaxWidth)
+          : undefined,
         closeSize: entry.dismissible ? style.controlSize : undefined,
       }),
     }
@@ -121,11 +129,40 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
   private readonly _callbacks: NotificationToastCallbacks
   private readonly _enterAnimation: AnimationController
   private readonly _exitAnimation: AnimationController
+  private _secondaryButton?: NotificationButton
   private _actionButton?: NotificationButton
   private _closeButton?: NotificationIconButton
   private _toastLayout: NotificationToastLayoutModel
   private _focusRegistration?: AuxiliaryFocusRootRegistration
   private _exitStarted = false
+  private _move?: AnimationController
+  private _target?: Offset
+  private _moveClock?: AnimationClock
+
+  place(target: Offset, clock?: AnimationClock): void {
+    const previous = this._target
+    const duration = this._style.moveDuration
+    if (previous?.x === target.x && previous.y === target.y && this._moveClock === clock &&
+        (duration || !this._move?.isAnimating)) return
+    this._move?.dispose()
+    this._move = undefined
+    this._target = target
+    this._moveClock = clock
+    const start = this.offset
+    if (!duration || !previous || previous.x !== target.x || this._entry.state !== 'visible' ||
+        start.y === target.y || !clock) {
+      this.offset = target
+      return
+    }
+    const move = new AnimationController({ clock, duration, curve: Curves.easeOut })
+    this._move = move
+    move.addListener(value => {
+      this.offset = { x: target.x, y: start.y + (target.y - start.y) * value }
+      this.parent?.markNeedsPaint()
+      this._callbacks.moved()
+    })
+    move.forward()
+  }
 
   constructor(
     entry: NotificationStoreEntry,
@@ -133,14 +170,15 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
     motion: ThemeMotionTokens,
     callbacks: NotificationToastCallbacks,
     layout: NotificationToastLayoutModel,
+    clock?: AnimationClock,
   ) {
     super()
     this._entry = entry
     this._style = style
     this._callbacks = callbacks
     this._toastLayout = layout
-    this._enterAnimation = new AnimationController({ duration: motion.normalDuration, curve: Curves.easeOut })
-    this._exitAnimation = new AnimationController({ duration: motion.slowDuration, curve: Curves.easeIn })
+    this._enterAnimation = new AnimationController({ clock, duration: motion.normalDuration, curve: Curves.easeOut })
+    this._exitAnimation = new AnimationController({ clock, duration: motion.slowDuration, curve: Curves.easeIn })
     this._enterAnimation.addListener(() => this.markNeedsPaint())
     this._exitAnimation.addListener(() => this.markNeedsPaint())
     this._enterAnimation.addStatusListener(status => {
@@ -166,6 +204,7 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
   }
 
   visitChildren(visitor: (child: RenderObject) => void): void {
+    if (this._secondaryButton) visitor(this._secondaryButton)
     if (this._actionButton) visitor(this._actionButton)
     if (this._closeButton) visitor(this._closeButton)
   }
@@ -185,6 +224,13 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
       }, true, context)
       this._closeButton.offset = rect
     }
+    if (this._secondaryButton && this._toastLayout.secondaryRect) {
+      const rect = this._toastLayout.secondaryRect
+      this._secondaryButton.layout({
+        minWidth: rect.width, maxWidth: rect.width, minHeight: rect.height, maxHeight: rect.height,
+      }, true, context)
+      this._secondaryButton.offset = rect
+    }
     if (this._actionButton && this._toastLayout.actionRect) {
       const rect = this._toastLayout.actionRect
       this._actionButton.layout({
@@ -202,51 +248,76 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
     const enter = this._enterAnimation.value
     const exit = this._exitAnimation.value
     const alpha = enter * (1 - exit)
-    const slideX = this._entry.motionKind === 'legacy-slide'
-      ? (1 - enter) * (this.size.width + style.margin)
-      : 0
-    const x = offset.x + slideX
+    const x = offset.x
     const y = offset.y
     const dl = new DrawList(context)
-    const accent = style.accents[this._entry.type]
+    const accent = style.iconColors[this._entry.type]
     const bg = { ...style.bgColor, a: style.bgColor.a * alpha }
 
     dl.outerShadow(x, y, this.size.width, this.size.height, style.shadowBlur,
       { ...style.shadowColor, a: style.shadowColor.a * alpha }, style.borderRadius,
       style.shadowOffsetX, style.shadowOffsetY)
-    dl.fillRect(x, y, this.size.width, this.size.height, bg, style.borderRadius)
+    paintPanelFill(dl, context.theme, x, y, this.size.width, this.size.height, bg, style.borderRadius)
 
     const canvas = context.ctx
-    canvas.save()
-    canvas.globalAlpha = alpha
-    canvas.beginPath()
-    canvas.roundRect(x, y, style.accentWidth, this.size.height, [style.borderRadius, 0, 0, style.borderRadius])
-    canvas.fillStyle = `rgba(${accent.r},${accent.g},${accent.b},1)`
-    canvas.fill()
-    canvas.restore()
+    if (style.accentWidth > 0) {
+      dl.fillRect(x, y, style.accentWidth, this.size.height, { ...accent, a: alpha }, style.accentWidth / 2)
+    }
 
     dl.strokeRect(x, y, this.size.width, this.size.height,
       { ...style.borderColor, a: style.borderColor.a * alpha }, style.borderWidth, style.borderRadius)
 
     dl.pushClip(x, y, this.size.width, this.size.height)
     const layout = this._toastLayout
-    const iconX = x + layout.iconRect.x
-    const iconY = y + layout.iconRect.y
-    paintIconGlyph(context, {
-      name: TYPE_ICONS[this._entry.type],
-      x: iconX,
-      y: iconY,
-      size: style.iconFontSize,
-      color: { ...accent, a: alpha },
-    })
+    const box = layout.iconRect
+    const iconX = x + box.x
+    const iconY = y + box.y
+    const inset = (box.width - style.iconFontSize) / 2
+    if (!style.accentWidth) {
+      dl.fillRect(iconX, iconY, box.width, box.height, { ...style.accents[this._entry.type], a: alpha * style.iconTint }, box.width / 2)
+    }
+    if (!style.accentWidth && this._entry.type === 'error') {
+      const cx = iconX + box.width / 2
+      const cy = iconY + box.height / 2
+      const ink = { ...accent, a: alpha }
+      const unit = box.width / 8
+      dl.fillRect(cx - unit / 2, cy - unit * 2.3, unit, unit * 3, ink, unit / 2)
+      dl.fillRect(cx - unit / 2, cy + unit * 1.3, unit, unit, ink, unit / 2)
+    } else if (!style.accentWidth && this._entry.type === 'success') {
+      const cx = iconX + box.width / 2
+      const cy = iconY + box.height / 2
+      const r = style.iconFontSize * 0.4
+      const ink = { ...accent, a: alpha }
+      dl.line(cx - r, cy, cx - r * 0.3, cy + r * 0.6, ink, 2)
+      dl.line(cx - r * 0.3, cy + r * 0.6, cx + r, cy - r * 0.65, ink, 2)
+    } else {
+      paintIconGlyph(context, {
+        name: TYPE_ICONS[this._entry.type],
+        x: iconX + inset, y: iconY + inset, size: style.iconFontSize,
+        color: { ...accent, a: alpha },
+      })
+    }
 
     const textX = x + layout.titleRect.x
     const titleY = y + layout.titleRect.y + layout.titleRect.height / 2
+    const count = this._entry.count > 99 ? '99+' : this._entry.count > 1 ? '×' + this._entry.count : ''
+    const badgeWidth = count ? TextMeasurer.measureWidth(count, style.messageFontSize, style.fontFamily) + 12 : 0
+    const showCount = badgeWidth > 0 && layout.titleRect.width >= badgeWidth + style.fontSize * 3
+    const titleWidth = layout.titleRect.width - (showCount ? badgeWidth + 8 : 0)
+    if (showCount) {
+      const badgeX = textX + Math.min(titleWidth,
+        TextMeasurer.measureWidth(this._entry.title, style.fontSize, style.fontFamily, 600)) + 8
+      const h = style.messageFontSize + 4
+      dl.fillRect(badgeX, titleY - h / 2, badgeWidth, h, { ...style.messageText, a: alpha * style.countTint }, h / 2)
+      dl.fillText(count, badgeX + badgeWidth / 2, titleY, { ...style.messageText, a: alpha },
+        style.messageFontSize, style.fontFamily, 'center', 'middle')
+    }
     paintSingleLineText(dl, {
       text: this._entry.title,
       x: textX,
       y: titleY,
-      maxWidth: layout.titleRect.width,
+      maxWidth: titleWidth,
+      fontWeight: 600,
       color: { ...style.titleText, a: style.titleText.a * alpha },
       fontSize: style.fontSize,
       fontFamily: style.fontFamily,
@@ -258,12 +329,17 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
       const firstY = y + layout.messageRect.y + lineHeight / 2
       for (let index = 0; index < layout.messageLines.length; index += 1) {
         dl.fillText(layout.messageLines[index]!, textX, firstY + index * lineHeight,
-          { ...style.messageText, a: style.messageText.a * alpha * 0.85 },
+          { ...style.messageText, a: style.messageText.a * alpha },
           style.messageFontSize, style.fontFamily, 'left', 'middle')
       }
     }
+    const action = layout.actionRect
+    if (action && (style.footerActions || layout.secondaryRect) && style.actionTint) {
+      dl.fillRect(x + action.x, y + action.y, action.width, action.height,
+        { ...context.theme.accentPrimary, a: alpha * style.actionTint }, Math.min(style.actionRadius, action.height / 2, action.width / 2))
+    }
     canvas.save()
-    canvas.globalAlpha = alpha
+    canvas.globalAlpha *= alpha
     super.performPaint(context, { x, y })
     canvas.restore()
     dl.popClip()
@@ -275,7 +351,7 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
   }
 
   handleUnhandledKeyDownFromDescendant(_target: unknown, event: KeyboardEvent): boolean {
-    if (event.key !== 'Escape') return false
+    if (event.key !== 'Escape' || !this._entry.dismissible) return false
     event.preventDefault()
     this._callbacks.close(this._entry.id)
     return true
@@ -284,8 +360,11 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
   override dispose(): void {
     this._focusRegistration?.dispose()
     this._focusRegistration = undefined
+    this._move?.dispose()
     this._enterAnimation.dispose()
     this._exitAnimation.dispose()
+    this._secondaryButton?.dispose()
+    this._secondaryButton = undefined
     this._actionButton?.dispose()
     this._closeButton?.dispose()
     this._actionButton = undefined
@@ -299,6 +378,19 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
       this._focusRegistration.dispose()
       this._focusRegistration = undefined
     }
+    if (this._entry.secondaryAction && !this._secondaryButton) {
+      this._secondaryButton = new NotificationButton({
+        label: this._entry.secondaryAction.label,
+        variant: 'text',
+        onClick: () => this._callbacks.invokeAction(this._entry.id, true),
+      }, () => this, focused => this._callbacks.pause(this._entry.id, 'focus', focused))
+      this._secondaryButton.parent = this
+    }
+    if (this._secondaryButton) {
+      this._secondaryButton.height = this._style.controlSize
+      this._secondaryButton.disabled = this._entry.pendingAction === 'primary'
+      this._secondaryButton.setLoading(this._entry.pendingAction === 'secondary')
+    }
     if (this._entry.action && !this._actionButton) {
       this._actionButton = new NotificationButton({
         label: this._entry.action.label,
@@ -310,7 +402,8 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
     if (this._actionButton) {
       // A plain button keeps its natural height unless its own extent is set.
       this._actionButton.height = this._style.controlSize
-      this._actionButton.setLoading(this._entry.actionPending)
+      this._actionButton.disabled = this._entry.pendingAction === 'secondary'
+      this._actionButton.setLoading(this._entry.pendingAction === 'primary')
     }
     if (this._entry.dismissible && !this._closeButton) {
       this._closeButton = new NotificationIconButton({
@@ -333,7 +426,7 @@ export class RenderNotificationToast extends RenderBox implements InteractiveRen
   }
 
   private _isInteractive(): boolean {
-    return this._entry.state !== 'removed' && !!(this._entry.action || this._entry.dismissible)
+    return this._entry.state !== 'closing' && this._entry.state !== 'removed' && !!(this._entry.action || this._entry.dismissible)
   }
 
 }
@@ -350,6 +443,7 @@ export class RenderNotificationSurface extends RenderBox {
     placements: ReadonlyArray<{ rect: { x: number; y: number; width: number; height: number } }>,
     viewportOffset: Offset,
     callbacks: NotificationToastCallbacks,
+    clock?: AnimationClock,
   ): void {
     this._placements = placements
     const entries = presentations.map(presentation => presentation.entry)
@@ -358,7 +452,7 @@ export class RenderNotificationSurface extends RenderBox {
     this._cards = presentations.map(presentation => {
       const { entry, layout } = presentation
       const existing = byEntry.get(entry)
-      const card = existing ?? new RenderNotificationToast(entry, style, motion, callbacks, layout)
+      const card = existing ?? new RenderNotificationToast(entry, style, motion, callbacks, layout, clock)
       if (!existing) card.parent = this
       card.update(entry, style, layout)
       return card
@@ -366,10 +460,10 @@ export class RenderNotificationSurface extends RenderBox {
     for (let index = 0; index < this._cards.length; index += 1) {
       const placement = placements[index]
       if (!placement) continue
-      this._cards[index]!.offset = {
+      this._cards[index]!.place({
         x: placement.rect.x - viewportOffset.x,
         y: placement.rect.y - viewportOffset.y,
-      }
+      }, clock)
     }
     this.markNeedsLayout()
     this.markNeedsPaint()
@@ -407,7 +501,8 @@ export class RenderNotificationSurface extends RenderBox {
   }
 
   notificationAt(point: Offset): number | undefined {
-    for (const card of this._cards) {
+    for (let i = this._cards.length - 1; i >= 0; i--) {
+      const card = this._cards[i]!
       const offset = card.globalOffset
       if (point.x >= offset.x && point.x < offset.x + card.size.width &&
         point.y >= offset.y && point.y < offset.y + card.size.height) return card.entry.id

@@ -328,7 +328,6 @@ TreeView 会把当前展开状态下的节点扁平化为可视节点列表，�
 
 ## 常见组合
 
-- TreeView + MarkdownViewer：左侧文档树，右侧 [MarkdownViewer](../visualization/markdown-viewer.md)。
 - TreeView + 详情面板：选中节点后右侧显示表单、图表或 [DataGrid](./data-grid.md)。
 - TreeView + DropTreeEdit：维护页面使用 TreeView，表单选择使用 [DropTreeEdit](../selector/drop-tree-edit.md)。
 - TreeView + TreeGrid：单列树用 TreeView，多列树用 [TreeGrid](./tree-grid.md)。
@@ -342,5 +341,4 @@ TreeView 会把当前展开状态下的节点扁平化为可视节点列表，�
 - [DropTreeEdit 树形下拉](../selector/drop-tree-edit.md)：弹出树选择。
 - [DropCheckTreeEdit 树形多选下拉](../selector/drop-check-tree-edit.md)：弹出树多选。
 - [DropTreeGridEdit 树表下拉](../selector/drop-tree-grid-edit.md)：弹出树表选择。
-- [MarkdownViewer](../visualization/markdown-viewer.md)：文档树常见搭配组件。
 - [Runtime Diagnostics](../../lifecycle.md)：调试布局、绘制和事件。

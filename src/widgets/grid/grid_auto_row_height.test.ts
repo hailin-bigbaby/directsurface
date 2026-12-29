@@ -46,6 +46,34 @@ afterEach(() => {
 })
 
 describe('DataGrid automatic row height', () => {
+  it('preserves a focused bottom after reflow with a group header, merged column and footer', () => {
+    const g = grid({
+      columns: [
+        { key: 'group', title: 'Group', type: 'text', width: 70, mergeRows: true },
+        { key: 'text', title: 'Text', type: 'text', width: 100, autoRowHeight: true },
+        { key: 'id', title: 'ID', type: 'number', width: 60 },
+      ],
+      rows: Array.from({ length: 12 }, (_, id) => ({ id, group: 'A', text: id === 11 ? 'tail' : 'word '.repeat(8) })),
+      groupBy: [{ key: 'group', order: 'asc' }],
+      summary: [{ key: 'id', aggregate: 'sum' }],
+    })
+    layout(g, 260, 180)
+    const count = g.dataModel.visibleItemCount()
+    expect(count).toBe(13)
+    const before = g.viewport.totalContentHeight(count)
+    g.focusIn()
+    g.focusRow(11)
+    g.viewport.setScrollY(count, before)
+    expect(g.interaction.focusedItemIndex).toBe(count - 1)
+    g.onPointerDown({ pointerId: 1, type: 'down', position: { x: 170, y: 10 } })
+    g.onPointerUp({ pointerId: 1, type: 'up', position: { x: 215, y: 10 } })
+    layout(g, 260, 180)
+    expect(g.viewport.canScrollX(g.visibleColumns)).toBe(true)
+    const after = g.viewport.totalContentHeight(count)
+    expect(after).toBeLessThan(before)
+    expect(g.viewport.scrollY + g.viewport.viewHeight).toBe(after)
+  })
+
   it('keeps the default fixed-height contract', () => {
     const g = grid({ columns: [{ key: 'text', title: 'Text', type: 'text' }] })
     layout(g)
@@ -279,6 +307,23 @@ describe('DataGrid automatic row height', () => {
     expect(g.viewport.rowHeightAt(1)).toBeLessThan(old)
   })
 
+  it('refreshes the active editing row after a font change without moving the scroll anchor', () => {
+    const rows = Array.from({ length: 40 }, (_, id) => ({ id, text: 'Test 字段 '.repeat(4) }))
+    const g = grid({ editable: true, rows })
+    layout(g, 240, 380)
+    expect(g.beginEdit(rows[10]!, 'text')).toBe(true)
+    layout(g, 240, 380)
+    g.viewport.setScrollY(rows.length, g.viewport.rowOffset(10) + 3)
+    const old = g.viewport.rowHeightAt(10)
+    vi.mocked(TextMeasurer.measureWidth).mockImplementation((text,size) => text.length * size)
+    TextMeasurer.clearCache()
+    g.markNeedsPaint()
+    layout(g, 240, 380)
+    expect(g.viewport.rowHeightAt(10)).toBeGreaterThan(old)
+    expect(g.viewport.scrollY).toBe(g.viewport.rowOffset(10) + 3)
+    expect(g.editingGeometry.cellGlobalRect(10,0).h).toBe(g.viewport.rowHeightAt(10))
+  })
+
   it('invalidates text height caches when font measurements change', () => {
     const g = grid()
     layout(g)
@@ -381,7 +426,8 @@ describe('DataGrid automatic row height', () => {
     expect(rect.y).toBe(24)
     expect(rect.h).toBe(g.viewport.viewHeight)
     const inputCall = paint(g).mock.calls.find(call => call[0] === g.rows[0]!.text)
-    expect(inputCall?.[2]).toBe(Math.round(24 + rect.h / 2))
+    // DrawList snaps the text baseline to a physical pixel (identity transform here).
+    expect(inputCall?.[2]).toBe(Math.round(rect.y + rect.h / 2))
     g.viewport.setScrollY(1, 120)
     g.viewport.scrollToRow(1, 0)
     expect(g.viewport.scrollY).toBe(120)

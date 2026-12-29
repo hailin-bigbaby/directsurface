@@ -1,3 +1,4 @@
+import { drawInlineHint } from '../../rendering/popup_painter'
 import type { ResolvedTheme } from '../../theme/theme'
 import { chartFontSize, fitChartText, measureChartText } from './chart_text_layout'
 import { DrawList } from '../../rendering/draw_list'
@@ -71,8 +72,8 @@ export function layoutChartTooltip(options: ChartTooltipLayoutOptions): ChartToo
 }
 
 export function paintChartTooltip(dl: DrawList, context: PaintContext, layout: ChartTooltipDebugState): void {
-  dl.fillRect(layout.x, layout.y, layout.width, layout.height, withAlpha(context.theme.surfacePopup, 0.96), 5)
-  dl.strokeRect(layout.x, layout.y, layout.width, layout.height, context.theme.borderSubtle, 1, 5)
+  drawInlineHint(dl, context.theme, layout.x, layout.y, layout.width, layout.height,
+    withAlpha(context.theme.surfacePopup, 0.96), context.theme.borderSubtle, 5)
 
   const fontSize = chartFontSize(context.theme)
   const row = rowHeight(context.theme)

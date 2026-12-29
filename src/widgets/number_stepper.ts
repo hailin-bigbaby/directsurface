@@ -53,11 +53,23 @@ export function paintNumberStepper(
   const upperState = resolveState('up', opts)
   const lowerState = resolveState('down', opts)
 
-  const dividerColor: Color = { ...tokens.border, a: Math.min(tokens.border.a, 0.55) }
-  dl.fillRect(rect.x, rect.y + 1, rect.w - 1, Math.max(0, halfHeight - 1), resolveBgColor(tokens.background, upperState), 0)
-  dl.fillRect(rect.x, rect.y + halfHeight, rect.w - 1, Math.max(0, halfHeight - 1), resolveBgColor(tokens.background, lowerState), 0)
-  dl.line(rect.x, rect.y + 1, rect.x, rect.y + rect.h - 1, dividerColor, 1)
-  dl.line(rect.x, rect.y + halfHeight, rect.x + rect.w - 1, rect.y + halfHeight, dividerColor, 1)
+  const quiet = tokens.integrated && !opts.disabled && !opts.hovered && !opts.pressed
+  const dividerColor: Color = tokens.divider
+    ? quiet ? { ...tokens.divider, a: tokens.divider.a * .76 } : tokens.divider
+    : { ...tokens.border, a: Math.min(tokens.border.a, 0.55) * (quiet ? 0.6 : 1) }
+  const width = Math.max(0, rect.w - 1)
+  const height = Math.max(0, halfHeight - 1)
+  if (tokens.integrated && !opts.disabled) {
+    // Integrated steppers share the field's inset surface when idle.
+    if (upperState !== 'normal') dl.fillRect(rect.x, rect.y + 1, width, height, resolveBgColor(tokens.background, upperState), 0)
+    if (lowerState !== 'normal') dl.fillRect(rect.x, rect.y + halfHeight, width, height, resolveBgColor(tokens.background, lowerState), 0)
+  } else {
+    dl.fillRect(rect.x, rect.y + 1, width, height, resolveBgColor(tokens.background, upperState), 0)
+    dl.fillRect(rect.x, rect.y + halfHeight, width, height, resolveBgColor(tokens.background, lowerState), 0)
+  }
+  const inset = tokens.divider ? 1 : quiet ? Math.min(3, rect.w / 4, Math.max(0, (rect.h - 2) / 2)) : 0
+  if (rect.h > 2) dl.line(rect.x, rect.y + 1 + inset, rect.x, rect.y + rect.h - 1 - inset, dividerColor, 1)
+  if (rect.w > 2) dl.line(rect.x + inset, rect.y + halfHeight, rect.x + rect.w - 1 - inset, rect.y + halfHeight, dividerColor, 1)
 
   const maxArrowW = Math.max(0, (rect.w - 3) / 2)
   const maxArrowH = Math.max(0, (halfHeight - 3) / 2)

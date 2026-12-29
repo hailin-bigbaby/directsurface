@@ -1,3 +1,6 @@
+import { isCommandShortcut, isImeCompositionKey } from '../core/keyboard_event'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { pickerFooterIndex, pickerMetrics, placePicker, paintPickerEndpoints, pickerEndpoint } from './picker_layout'
 import {
   GET_POPUP_ANCHOR_RECT,
   resolvePopupAnchorRect,
@@ -9,7 +12,6 @@ import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import {
   PopupManager,
-  clampXToPopupViewport,
   type Popup,
   type PopupContext,
 } from '../core/popup_manager'
@@ -27,12 +29,10 @@ import {
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { drawPopupPanel } from '../rendering/popup_painter'
+import { drawPopupPanel, paintPickerFooterButtons } from '../rendering/popup_painter'
 import {
-  deriveDatePickerStyle,
   derivePopupStyle,
   deriveTextInputStyle,
-  resolveBgColor,
   type DatePickerStyleTokens,
   type PopupStyleTokens,
   type TextInputStyleTokens,
@@ -53,7 +53,7 @@ import {
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
-import { paintTriggerValue } from './trigger_field_shell'
+import { paintTriggerValue, triggerPaintBounds } from './trigger_field_shell'
 import { DateCalendarPanel } from './date_calendar_panel'
 import {
   ValueEditorEventEmitter,
@@ -68,6 +68,8 @@ export interface DateRangeValue {
 }
 
 export interface DateRangeEditOptions extends RenderBoxOptions {
+  /** Independent panes retain the traditional one-endpoint-per-calendar interaction. */
+  monthLayout?: 'independent' | 'consecutive'
   value?: DateRangeValue
   placeholder?: string
   separator?: string
@@ -94,6 +96,9 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     new DateCalendarPanel(() => this.requestPopupPaint()),
     new DateCalendarPanel(() => this.requestPopupPaint()),
   ] as const
+  private _linked = false
+  private _single = false
+  private _endpoint: 0 | 1 = 0
   private _activePanel: 0 | 1 = 0
   private _hoveredFooter: DateRangeFooterButton | null = null
   private _onSelect?: (value: DateRangeValue) => boolean | void
@@ -133,6 +138,12 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     }))
     this.setPopupSurfaceSync((root, popupContext) => {
       const layout = this._layout(popupContext)
+      if (this._linked && this._single !== layout.single) {
+        this._single = layout.single
+        // Resizing changes presentation only. Keep the focused date and drill-down level.
+        if (!layout.single) this._alignMonths(this._activePanel)
+        this._clearHover()
+      }
       root.offset = { x: layout.panelX, y: layout.panelY }
       root.layout({
         minWidth: layout.panelW,
@@ -145,21 +156,17 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
 
   open(options: {
     anchor: PopupAnchor
+    monthLayout?: DateRangeEditOptions['monthLayout']
     value: DateRangeValue
     onSelect: (value: DateRangeValue) => boolean | void
     onClose: () => void
   }): void {
     if (this.popupOpen) this.close()
-    const normalized = normalizeDateRangeValue(options.value)
-    const first = parseISOCalendarDate(normalized.start)
-    const second = parseISOCalendarDate(normalized.end)
-    const today = todayCalendarDate()
-    const firstBase = first ?? today
-    const secondBase = second ?? shiftCalendarMonths(firstBase, 1)
     this._anchor = options.anchor
-    this._panels[0].reset(first, firstBase)
-    this._panels[1].reset(second, secondBase)
-    this._activePanel = 0
+    this._activePanel = this._endpoint = 0
+    this._linked = (options.monthLayout ?? deriveComponentPolicy(this.popupContext.theme).calendarMonths) === 'consecutive'
+    this._single = this._layout(this.popupContext).single
+    this.syncValue(options.value)
     this._hoveredFooter = null
     this._onSelect = options.onSelect
     this._onClose = options.onClose
@@ -176,13 +183,72 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     const secondBase = second ?? shiftCalendarMonths(firstBase, 1)
     this._panels[0].reset(first, firstBase)
     this._panels[1].reset(second, secondBase)
+    if (this._linked && !this._single) this._alignMonths(this._activePanel)
     if (this.visible) this.requestPopupPaint()
+  }
+
+  private _alignMonths(source: 0 | 1): void {
+    const current = this._panels[source]
+    if (current.viewMode !== 'day') return
+    const base = { year: current.viewYear, month: current.viewMonth, day: 1 }
+    const next = shiftCalendarMonths(base, source ? -1 : 1)
+    const other = this._panels[source ? 0 : 1]
+    const atLimit = base.year === next.year && base.month === next.month
+    const cursor = current.focusedDate
+    if (atLimit) {
+      const previous = shiftCalendarMonths(base, source ? 1 : -1)
+      current.syncView(previous.year, previous.month)
+    }
+    if (other.viewYear !== next.year || other.viewMonth !== next.month || other.viewMode !== 'day') {
+      other.syncView(next.year, next.month)
+    }
+    if (atLimit) {
+      // The requested month belongs in the opposite pane at the supported limits.
+      other.focusedDate = cursor
+      this._activePanel = source ? 0 : 1
+    }
+  }
+
+  private _activateEndpoint(index: 0 | 1): void {
+    this._endpoint = this._activePanel = index
+    const date = this._panels[index].selected
+    if (this._linked && date) {
+      const visible = this._panels.findIndex(p => p.viewYear === date.year && p.viewMonth === date.month)
+      if (!this._single && (visible === 0 || visible === 1)) this._activePanel = visible
+      const panel = this._panels[this._activePanel]
+      panel.focusedDate = date
+      panel.syncView(date.year, date.month)
+    }
+    if (this._linked && !this._single) this._alignMonths(this._activePanel)
+    this._clearHover()
+    this.requestPopupPaint()
+  }
+
+  private _afterCalendarAction(panel: 0 | 1, previous: CalendarDate | null,
+    date: CalendarDate | null | undefined, input: 'pointer' | 'keyboard'): void {
+    const single = this._single
+    if (this._linked && date) {
+      if (panel !== this._endpoint) {
+        this._panels[panel].selected = previous
+        this._panels[this._endpoint].selected = date
+      }
+      // Keyboard users move between endpoints with Tab, including after Enter.
+      if (input === 'pointer' && this._endpoint === 0) {
+        this._endpoint = 1
+        if (single) {
+          this._activePanel = 1
+          const end = this._panels[1]
+          end.syncSelected(end.selected, { fallback: date })
+        }
+      }
+    }
+    if (this._linked && !single) this._alignMonths(panel)
+    this.requestPopupPaint()
   }
 
   commitSelection(): boolean {
     if (!this.visible) return true
-    const first = this._dates[0]
-    const second = this._dates[1]
+    const [first, second] = this._dates
     if (!first || !second) {
       this.requestPopupPaint()
       return false
@@ -276,7 +342,12 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (!this.visible) return false
+    if (!this.visible || isImeCompositionKey(event)) return false
+    if (isCommandShortcut(event, 'enter')) {
+      event.preventDefault()
+      this.commitSelection()
+      return true
+    }
     if (
       event.key === 'Tab' &&
       !event.ctrlKey &&
@@ -284,18 +355,21 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
       !event.altKey
     ) {
       const targetPanel = event.shiftKey
-        ? this._activePanel - 1
-        : this._activePanel + 1
+        ? this._endpoint - 1
+        : this._endpoint + 1
       if (targetPanel === 0 || targetPanel === 1) {
         event.preventDefault()
-        this._activePanel = targetPanel
-        this.requestPopupPaint()
+        this._activateEndpoint(targetPanel)
         return true
       }
       this.close()
       return false
     }
-    return this._panels[this._activePanel].handleKeyDown(event).handled
+    const panel = this._panels[this._activePanel]
+    const previous = panel.selected
+    const result = panel.handleKeyDown(event)
+    if (result.handled) this._afterCalendarAction(this._activePanel, previous, result.activatedDate, 'keyboard')
+    return result.handled
   }
 
   protected override onPopupClose(): void {
@@ -313,11 +387,17 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     popupContext: PopupContext = PopupManager.instance.context,
   ): void {
     const layout = this._layout(popupContext)
+    const endpoint = pickerEndpoint(event.position, layout)
+    if (endpoint !== null) {
+      this._activateEndpoint(endpoint)
+      return
+    }
     const footer = this._footerButtonAt(event.position, layout)
     if (footer === 'today') {
       const today = todayCalendarDate()
       this._panels[0].syncSelected(today)
       this._panels[1].syncSelected(today)
+      if (this._linked && !layout.single) this._alignMonths(0)
       return
     }
     if (footer === 'ok') {
@@ -330,14 +410,15 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     }
     const panel = this._panelAt(event.position, layout)
     if (panel === null) return
-    const activePanelChanged = this._activePanel !== panel
+    const previous = this._panels[panel].selected
+    if (!this._linked) this._endpoint = panel
     this._activePanel = panel
-    this._panels[panel].handlePointerDown(
+    const date = this._panels[panel].handlePointerDown(
       event.position,
       this._panelRect(panel, layout),
       layout.style,
     )
-    if (activePanelChanged) this.requestPopupPaint()
+    this._afterCalendarAction(panel, previous, date, 'pointer')
   }
 
   private _handleSurfacePointerMove(
@@ -348,6 +429,7 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     const footer = this._footerButtonAt(event.position, layout)
     let changed = footer !== this._hoveredFooter
     for (const panel of [0, 1] as const) {
+      if (layout.single && panel !== this._activePanel) continue
       if (this._panels[panel].handlePointerMove(
         event.position,
         this._panelRect(panel, layout),
@@ -402,6 +484,8 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
   }
 
   private _layout(popupContext: PopupContext): {
+    single: boolean
+    header: number
     style: DatePickerStyleTokens
     popupStyle: PopupStyleTokens
     panelX: number
@@ -417,25 +501,22 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     statusHeight: number
     footerHeight: number
   } {
-    const style = deriveDatePickerStyle(popupContext.theme)
+    const { style, paneWidth, header, single } = pickerMetrics(popupContext, 'dates')
     const popupStyle = derivePopupStyle(popupContext.theme)
     const cellSize = style.cellSize
     const headerHeight = style.headerHeight
     const statusHeight = cellSize
     const footerHeight = style.footerHeight
-    const calendarWidth = cellSize * 7
-    const calendarPanelWidth = DateCalendarPanel.minimumWidth(style)
+    const calendarWidth = paneWidth - 2 * style.padding
+    const calendarPanelWidth = paneWidth
     const calendarHeight = DateCalendarPanel.height(style)
     const calendarGap = Math.max(8, style.padding)
-    const panelW = calendarPanelWidth * 2 + calendarGap
-    const panelH = calendarHeight + statusHeight + footerHeight
+    const panelW = single ? calendarPanelWidth : calendarPanelWidth * 2 + calendarGap
+    const panelH = header + calendarHeight + statusHeight + footerHeight
     const anchor = resolvePopupAnchorRect(this._anchor)
-    const panelX = clampXToPopupViewport(anchor.x, panelW, popupContext, 4)
-    let panelY = anchor.y + anchor.h + 4
-    const viewportBottom = (popupContext.viewport.y ?? 0) + popupContext.viewport.height
-    if (panelY + panelH > viewportBottom - 4) panelY = anchor.y - panelH - 4
-    panelY = Math.max((popupContext.viewport.y ?? 0) + 4, panelY)
+    const { panelX, panelY } = placePicker(popupContext, anchor, panelW, panelH)
     return {
+      single, header,
       style,
       popupStyle,
       panelX,
@@ -459,8 +540,8 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
   ) {
     return {
       x: layout.panelX +
-        panel * (layout.calendarPanelWidth + layout.calendarGap),
-      y: layout.panelY,
+        (layout.single ? 0 : panel) * (layout.calendarPanelWidth + layout.calendarGap),
+      y: layout.panelY + layout.header,
       width: layout.calendarPanelWidth,
     }
   }
@@ -470,6 +551,7 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     layout: ReturnType<DateRangePickerPopup['_layout']>,
   ): 0 | 1 | null {
     for (const panel of [0, 1] as const) {
+      if (layout.single && panel !== this._activePanel) continue
       const rect = this._panelRect(panel, layout)
       if (
         point.x >= rect.x &&
@@ -481,29 +563,12 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     return null
   }
 
-  private _calendarX(
-    panel: 0 | 1,
-    layout: ReturnType<DateRangePickerPopup['_layout']>,
-  ): number {
-    return this._panelRect(panel, layout).x + layout.style.padding
-  }
-
   private _footerButtonAt(
     point: Offset,
     layout: ReturnType<DateRangePickerPopup['_layout']>,
   ): DateRangeFooterButton | null {
-    const top = layout.panelY + layout.panelH - layout.footerHeight
-    const left = layout.panelX + layout.style.padding
-    const width = layout.panelW - layout.style.padding * 2
-    if (
-      point.x < left ||
-      point.x > left + width ||
-      point.y < top ||
-      point.y > top + layout.footerHeight
-    ) {
-      return null
-    }
-    const index = Math.min(2, Math.floor((point.x - left) / (width / 3)))
+    const index = pickerFooterIndex(point, layout, 3)
+    if (index < 0) return null
     return index === 0 ? 'today' : index === 1 ? 'ok' : 'cancel'
   }
 
@@ -512,35 +577,35 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
     const dl = new DrawList(context)
     const style = layout.style
     const x = offset.x
-    const y = offset.y
+    const y = offset.y + layout.header
     const width = layout.panelW
-    drawPopupPanel(dl, x, y, width, layout.panelH, layout.popupStyle)
+    drawPopupPanel(dl, x, offset.y, width, layout.panelH, layout.popupStyle)
 
-    const firstDate = this._dates[0]
-    const secondDate = this._dates[1]
-    const rangeStart = firstDate && secondDate
-      ? compareCalendarDates(firstDate, secondDate) <= 0 ? firstDate : secondDate
-      : null
-    const rangeEnd = firstDate && secondDate
-      ? compareCalendarDates(firstDate, secondDate) <= 0 ? secondDate : firstDate
-      : null
+    const [firstDate, secondDate] = this._dates
+    const start = firstDate && formatISOCalendarDate(firstDate)
+    const end = secondDate && formatISOCalendarDate(secondDate)
+    paintPickerEndpoints(dl, context, offset, layout, this._endpoint, start ?? '', end ?? '')
+    const reverse = firstDate && secondDate && compareCalendarDates(firstDate, secondDate) > 0
+    const rangeStart = reverse ? secondDate : firstDate
+    const rangeEnd = reverse ? firstDate : secondDate
     for (const panel of [0, 1] as const) {
+      if (layout.single && panel !== this._activePanel) continue
       this._panels[panel].paint(
         context,
         dl,
-        this._panelRect(panel, layout),
+        { x: x + (layout.single ? 0 : panel) * (layout.calendarPanelWidth + layout.calendarGap), y, width: layout.calendarPanelWidth },
         style,
         layout.popupStyle,
         {
           active: panel === this._activePanel,
-          rangeStart,
-          rangeEnd,
+          rangeStart: rangeStart ?? rangeEnd,
+          rangeEnd: rangeEnd ?? rangeStart,
         },
       )
     }
 
     const separatorX = x + layout.calendarPanelWidth + layout.calendarGap / 2
-    dl.line(
+    if (!layout.single) dl.line(
       separatorX,
       y + style.padding,
       separatorX,
@@ -558,70 +623,42 @@ export class DateRangePickerPopup extends PopupSurfaceShell implements Popup {
       style.separator,
       1,
     )
-    const normalized = firstDate && secondDate
-      ? normalizeDateRangeValue({
-          start: formatISOCalendarDate(firstDate),
-          end: formatISOCalendarDate(secondDate),
-        })
-      : null
-    const statusText = normalized
-      ? `保存为 ${normalized.start}  ~  ${normalized.end}`
-      : firstDate || secondDate
-        ? `已选择 ${formatISOCalendarDate(firstDate ?? secondDate!)}，请选择另一个日期`
-        : '请选择两个日期'
+    const statusText = start && end
+      ? reverse ? '确认时将按日期先后排序' : '共 ' + (1 + Math.round((Date.parse(end) - Date.parse(start)) / 86400000)) + ' 天（含首尾）'
+      : firstDate || secondDate ? '请选择另一个日期' : '请选择两个日期'
     dl.fillText(
       statusText,
       x + width / 2,
       statusY + layout.statusHeight / 2,
-      normalized ? style.text : style.accentText,
+      start && end ? style.text : style.accentText,
       style.weekLabelFontSize,
       style.fontFamily,
       'center',
       'middle',
     )
 
-    const footerY = y + layout.panelH - layout.footerHeight
-    dl.line(
-      x + style.padding,
-      footerY,
-      x + width - style.padding,
-      footerY,
-      style.separator,
-      1,
+    const footerY = offset.y + layout.panelH - layout.footerHeight
+    paintPickerFooterButtons<DateRangeFooterButton>(
+      dl,
+      context.theme,
+      { x, y: footerY, width, height: layout.footerHeight },
+      {
+        padding: style.padding,
+        separator: style.separator,
+        footerButtonBg: style.footerButtonBg,
+        borderRadius: layout.popupStyle.borderRadius,
+        fontSize: style.fontSize,
+        fontFamily: style.fontFamily,
+        text: style.text,
+        textDisabled: style.textDisabled,
+        hoveredKey: this._hoveredFooter,
+        buttons: [
+          { key: 'today', label: '今天' },
+          { key: 'ok', label: '确定', enabled: !!(start && end) },
+          { key: 'cancel', label: '取消' },
+        ],
+      },
     )
-    const buttonWidth = (width - style.padding * 2) / 3
-    const buttons: Array<{ key: DateRangeFooterButton; label: string }> = [
-      { key: 'today', label: '今天' },
-      { key: 'ok', label: '确定' },
-      { key: 'cancel', label: '取消' },
-    ]
-    for (let index = 0; index < buttons.length; index++) {
-      const button = buttons[index]!
-      const buttonX = x + style.padding + index * buttonWidth
-      const enabled = button.key !== 'ok' || !!(this._dates[0] && this._dates[1])
-      if (enabled && this._hoveredFooter === button.key) {
-        dl.fillRect(
-          buttonX + 2,
-          footerY + style.padding / 2,
-          buttonWidth - 4,
-          layout.footerHeight - style.padding,
-          resolveBgColor(style.footerButtonBg, 'hovered'),
-          layout.popupStyle.borderRadius,
-        )
-      }
-      dl.fillText(
-        button.label,
-        buttonX + buttonWidth / 2,
-        footerY + layout.footerHeight / 2,
-        button.key === 'ok'
-          ? enabled ? style.accentText : style.textDisabled
-          : button.key === 'cancel' ? style.textDisabled : style.text,
-        style.fontSize,
-        style.fontFamily,
-        'center',
-        'middle',
-      )
-    }
   }
 
 }
@@ -635,6 +672,7 @@ export class RenderDateRangeEdit extends RenderBox implements
     DateRangeEditValueChangeReason,
     DateRangeEditValueChangeDetail
   > {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   static override debugTypeName = 'RenderDateRangeEdit'
 
   private _value: DateRangeValue
@@ -664,6 +702,7 @@ export class RenderDateRangeEdit extends RenderBox implements
   })
   private get _pressedPointerAction() { return this._trigger.action }
   private readonly _popup = new DateRangePickerPopup()
+  private readonly _monthLayout: DateRangeEditOptions['monthLayout']
 
   placeholder: string
   separator: string
@@ -671,6 +710,7 @@ export class RenderDateRangeEdit extends RenderBox implements
 
   constructor(options: DateRangeEditOptions = {}) {
     super(options)
+    this._monthLayout = options.monthLayout
     this._value = normalizeDateRangeValue(options.value)
     this.placeholder = options.placeholder ?? '选择日期范围'
     this.separator = options.separator ?? ' ~ '
@@ -941,6 +981,7 @@ export class RenderDateRangeEdit extends RenderBox implements
       return
     }
     this._popup.open({
+      monthLayout: this._monthLayout,
       anchor: this as PopupAnchorTarget,
       value: this._value,
       onSelect: value => {

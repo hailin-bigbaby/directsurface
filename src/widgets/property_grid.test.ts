@@ -7,6 +7,7 @@ import { ImGuiDarkTheme } from '../theme/default_theme'
 import { ColorPickerPopup } from './color_picker'
 import { DatePickerPopup } from './date_picker'
 import { DropdownPopup } from './dropdown'
+import { RenderPropertyInspector } from './property_inspector'
 import { RenderPropertyGrid } from './property_grid'
 
 function layout(grid: RenderPropertyGrid, maxWidth = 300, maxHeight = 200): void {
@@ -1082,4 +1083,34 @@ describe('RenderPropertyGrid', () => {
 
     grid.dispose()
   })
+})
+
+it('preserves collapsed groups through search and uses theme metrics for inspector hit regions', () => {
+  const inspector = new RenderPropertyInspector({ collapsedGroups: ['Layout'], rows: [
+    { group: 'Layout', id: 'width', name: 'Width', value: '240', editor: 'number', editable: true, defaultValue: 180 },
+    { group: 'Basic', id: 'name', name: 'Name', value: 'A' },
+  ] })
+  const { grid } = inspector
+  layout(grid)
+  expect(grid.rowRectById('width')).toBeUndefined()
+  grid.setView('wid', false)
+  layout(grid)
+  expect(grid.rowRectById('width')).toMatchObject({ y: ImGuiDarkTheme.dataHeaderHeight, height: ImGuiDarkTheme.dataRowHeight })
+  expect(grid.rowRectById('name')).toBeUndefined()
+  grid.setView('', true)
+  layout(grid)
+  expect(grid.rowRectById('name')?.y).toBe(0)
+  grid.setView('', false)
+  layout(grid)
+  expect(grid.rowRectById('width')).toBeUndefined()
+  grid.onPointerDown({ pointerId: 1, position: { x: 20, y: 10 }, type: 'down', button: 0, buttons: 1 })
+  layout(grid)
+  const rect = grid.rowRectById('width', 'value')!
+  expect(rect.x).toBe(Math.round(300 * 0.38))
+  grid.onPointerDown({ pointerId: 1, position: { x: rect.x - 17, y: rect.y + rect.height / 2 },
+    type: 'down', button: 0, buttons: 1 })
+  grid.onPointerUp({ pointerId: 1, position: { x: rect.x - 17, y: rect.y + rect.height / 2 },
+    type: 'up', button: 0, buttons: 0 })
+  expect(grid.rows[0]!.value).toBe('180')
+  inspector.dispose()
 })

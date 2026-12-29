@@ -896,7 +896,7 @@ describe('RuntimeHost', () => {
     window.dispatchEvent(event)
 
     expect(event.defaultPrevented).toBe(true)
-    expect(onContextMenu).toHaveBeenCalledWith({ x: 30, y: 40 })
+    expect(onContextMenu).toHaveBeenCalledWith({ x: 15, y: 20 })
 
     host.dispose()
   })

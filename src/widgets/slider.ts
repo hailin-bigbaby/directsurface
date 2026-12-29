@@ -1,3 +1,8 @@
+import { paintMarkFocus } from '../rendering/focus_ring'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { progressLabelSlot } from './progress_painter'
+import { paintLensCircle, paintIndicator } from '../rendering/surface_material'
+import { selectionPaintBounds, selectionShadow } from './surface_appearance'
 // Slider: ImGui 风格滑块
 
 import { DrawList } from '../rendering/draw_list'
@@ -15,7 +20,7 @@ import {
   resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
-import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } from './focusable_control'
+import { FocusableControl, type ControlInteractionSnapshot } from './focusable_control'
 import {
   ValueEditorEventEmitter,
   type ValueEditor,
@@ -40,6 +45,8 @@ export class RenderSlider extends FocusableControl implements
   label: string
   onChange?: (value: number) => void
   showValue: boolean
+  readonly formatValue?: (value: number) => string
+  readonly valueWidth?: number | 'progress'
 
   private _dragging = false
   private readonly _pendingGesture = new PendingPointerGesture()
@@ -60,6 +67,8 @@ export class RenderSlider extends FocusableControl implements
     label?: string
     onChange?: (value: number) => void
     showValue?: boolean
+    formatValue?: (value: number) => string
+    valueWidth?: number | 'progress'
   }) {
     super({ disabled: opts.disabled ?? false })
     this._value = opts.value
@@ -70,6 +79,8 @@ export class RenderSlider extends FocusableControl implements
     this.label = opts.label ?? ''
     this.onChange = opts.onChange
     this.showValue = opts.showValue ?? true
+    this.formatValue = opts.formatValue
+    this.valueWidth = opts.valueWidth
     this._value = this._clampValue(this._value)
   }
 
@@ -112,8 +123,12 @@ export class RenderSlider extends FocusableControl implements
     const s = deriveSliderStyle(context.theme)
     this.size = {
       width: constraints.maxWidth === Infinity ? 200 : constraints.maxWidth,
-      height: s.height,
+      height: Math.max(constraints.minHeight, Math.min(s.height, constraints.maxHeight)),
     }
+  }
+
+  override get paintBounds() {
+    return selectionPaintBounds(super.paintBounds, deriveSliderStyle(this.currentTheme).grabRadius)
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
@@ -123,85 +138,78 @@ export class RenderSlider extends FocusableControl implements
     const { width: w, height: h } = this.size
     const state = this._interaction.state
 
-    const trackH = s.trackHeight
+    const trackH = Math.min(h, s.trackHeight)
     const trackY = y + h / 2 - trackH / 2
-    const grabR = Math.min(s.grabRadius, Math.max(4, h / 2 - 2))
+    const grabR = Math.min(s.grabRadius, Math.max(0, h / 2 - 2), Math.max(0, (w - 2) / 2))
 
-    let trackX = x
-    let trackW = w
-    if (this.label) {
-      const labelW = TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily) + s.itemSpacing
-      dl.fillText(
-        this.label,
-        x,
-        y + h / 2,
-        resolveTextColor(s.labelText, state),
-        s.fontSize,
-        s.fontFamily,
-        'left',
-        'middle',
-      )
-      trackX = x + labelW
-      trackW = w - labelW
+    if (w <= 0 || grabR <= 0) return
+    const { x: trackX, w: trackW, showText, value, valueX, padding } = this._trackBounds(x, s)
+    if (showText && this.label) {
+      dl.fillText(this.label, x + padding, y + h / 2, resolveTextColor(s.labelText, state),
+        s.fontSize, s.fontFamily, 'left', 'middle')
     }
-
-    if (this.showValue) {
-      const valStr = this._formatValue()
-      const valW = TextMeasurer.measureWidth(valStr, s.fontSize, s.fontFamily) + s.itemSpacing
-      trackW -= valW
-      dl.fillText(
-        valStr,
-        trackX + trackW + s.itemSpacing,
-        y + h / 2,
-        resolveTextColor(s.valueText, state),
-        s.fontSize,
-        s.fontFamily,
-        'left',
-        'middle',
-      )
+    if (showText && value) {
+      dl.fillText(value, valueX, y + h / 2, resolveTextColor(s.valueText, state),
+        s.fontSize, s.fontFamily, this.valueWidth === undefined ? 'left' : 'right', 'middle')
     }
-
-    dl.fillRect(trackX, trackY, trackW, trackH, resolveBgColor(s.trackBg, state), trackH / 2)
-
     const range = this.max - this.min
-    const norm = range === 0 ? 0 : (this.value - this.min) / range
-    const filledW = norm * trackW
-    if (filledW > 0) {
-      dl.fillRect(trackX, trackY, filledW, trackH, resolveBgColor(s.fillBg, state), trackH / 2)
-    }
+    const norm = range === 0 ? 0 : Math.max(0, Math.min(1, (this.value - this.min) / range))
+    paintIndicator(dl, context.theme, trackX, trackY, trackW, trackH, norm,
+      resolveBgColor(s.trackBg, state), resolveBgColor(s.fillBg, state), this.isDisabled, s.trackOutline)
 
     const grabX = trackX + norm * trackW
-    dl.fillCircle(grabX, y + h / 2, grabR, resolveBgColor(s.grabBg, state))
-    dl.strokeCircle(grabX, y + h / 2, grabR, resolveBgColor(s.grabBorder, state), 1)
-    if (this.isFocused && !this.isDisabled) {
-      paintFocusRing(dl, context.theme.focusBorder, x, y, w, h, h / 2)
+    const grabY = y + h / 2
+    if (deriveComponentPolicy(context.theme).thumb === 'lens' && !this.isDisabled && typeof context.ctx.arc === 'function') {
+      paintLensCircle(context.ctx, grabX, grabY, grabR, resolveBgColor(s.grabBg, state), 'thumb',
+        { ...context.theme.elevation.popupShadowColor, a: this._dragging ? 0.25 : 0.16 },
+        this._dragging ? selectionShadow.blur : 2, selectionShadow.offsetY)
+    } else {
+      dl.fillCircle(grabX, grabY, grabR, resolveBgColor(s.grabBg, state))
+    }
+    dl.strokeCircle(grabX, grabY, grabR, resolveBgColor(s.grabBorder, state), 1)
+    if (this.isFocusVisible && !this.isDisabled) {
+      paintMarkFocus(dl, context.theme, grabX - grabR, grabY - grabR, grabR * 2, grabR * 2, grabR)
     }
   }
 
-  private _formatValue(): string {
+  private _formatValue(value = this.value): string {
+    if (this.formatValue) return this.formatValue(value)
     const range = this.max - this.min
     const step = this.step ?? this._keyboardStep()
     const decimals = this._decimalPlaces(step)
-    if (range <= 100 && decimals > 0) return this.value.toFixed(decimals)
-    if (range <= 100 && Math.abs(this.value % 1) > 0.000001) return this.value.toFixed(1)
-    return Math.round(this.value).toString()
+    if (range <= 100 && decimals > 0) return value.toFixed(decimals)
+    if (range <= 100 && Math.abs(value % 1) > 0.000001) return value.toFixed(1)
+    return Math.round(value).toString()
   }
 
-  private _trackBounds(): { x: number; w: number } {
-    let trackX = this.globalOffset.x
-    let trackW = this.size.width
-    const s = deriveSliderStyle(this.currentTheme)
-
-    if (this.label) {
-      const labelW = TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily) + s.itemSpacing
-      trackX += labelW
-      trackW -= labelW
+  private _trackBounds(x = this.globalOffset.x, s = deriveSliderStyle(this.currentTheme)) {
+    const value = this.showValue ? this._formatValue() : ''
+    const measure = (text: string) => text ? TextMeasurer.measureWidth(text, s.fontSize, s.fontFamily) : 0
+    const labelWidth = measure(this.label)
+    const valueWidth = this.showValue
+      ? Math.max(measure(value), measure(this._formatValue(this.min)), measure(this._formatValue(this.max)))
+      : measure(value)
+    const clearance = s.grabRadius + Math.max(5, s.itemSpacing)
+    const padding = this.label || value ? 5 : 0
+    const left = this.label ? labelWidth + clearance + padding : padding ? s.grabRadius + padding : 0
+    const shared = this.valueWidth === 'progress' ? progressLabelSlot(this.themeForLayoutMetrics()) : undefined
+    const reserved = shared ? shared.width + shared.gap : typeof this.valueWidth === 'number' && Number.isFinite(this.valueWidth)
+      ? this.valueWidth + clearance : 0
+    const right = value ? Math.max(reserved, valueWidth + clearance + (this.valueWidth === undefined ? padding : 0))
+      : padding ? s.grabRadius + padding : 0
+    const remaining = this.size.width - left - right
+    const showText = !!(this.label || value) && remaining >= 2 * s.grabRadius && this.size.height >= s.fontSize
+    const inset = !showText && (padding || this.size.width <= 4 * s.grabRadius)
+      ? Math.max(0, Math.min(s.grabRadius + (padding || 0.5), (this.size.width - 1) / 2))
+      : 0
+    return {
+      x: showText ? x + left : x + inset,
+      w: Math.max(1, showText ? remaining : this.size.width - 2 * inset),
+      valueX: x + this.size.width - (this.valueWidth === undefined ? valueWidth + padding : 0),
+      padding,
+      showText,
+      value,
     }
-    if (this.showValue) {
-      const valW = TextMeasurer.measureWidth(this._formatValue(), s.fontSize, s.fontFamily) + s.itemSpacing
-      trackW -= valW
-    }
-    return { x: trackX, w: Math.max(1, trackW) }
   }
 
   private _posToValue(px: number): number {

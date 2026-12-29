@@ -1,4 +1,4 @@
-import { dockPreviewRect, paintDockGuideIcon, type DockGuideZone } from './dock_guide'
+import { dockPreviewRect, dockSplitRatio, paintDockGuideButton, paintDockGuideCluster, paintDockPreview, type DockGuideZone } from './dock_guide'
 import { pointInRect } from '../core/geometry'
 import { createTabContext, patchDocumentMetadata } from './document_metadata'
 import { FocusManager, type Focusable } from '../core/focus_manager'
@@ -21,6 +21,7 @@ import { MenuPopup, type ContextMenuEntry } from './menu_popup'
 import { RenderSplitter, type SplitDirection } from './splitter'
 import { RenderTabs, type TabItem } from './tabs'
 import {
+  focusActivatedDocument,
   type TabbedDocumentContext,
   type TabbedDocumentContextAware,
   type TabbedDocumentDefinition,
@@ -121,7 +122,6 @@ const dockGuideButtonSize = 32
 const dockGuideGap = 8
 const dockGuideArm = dockGuideButtonSize + dockGuideGap
 const dockGuideEdgeInset = 48
-const dockNewPaneRatio = 0.32
 
 let nextDockNodeId = 1
 let nextDockWindowId = 1
@@ -519,7 +519,7 @@ export class DockWindowManager {
         type: 'split',
         id: nextNodeId('split'),
         direction,
-        ratio: this._splitRatioForZone(zone),
+        ratio: dockSplitRatio(zone),
         first: zone === 'left' || zone === 'top' ? newGroup : siblingGroup,
         second: zone === 'left' || zone === 'top' ? siblingGroup : newGroup,
       }
@@ -573,7 +573,7 @@ export class DockWindowManager {
         type: 'split',
         id: nextNodeId('split'),
         direction,
-        ratio: this._splitRatioForZone(zone),
+        ratio: dockSplitRatio(zone),
         first: zone === 'left' || zone === 'top' ? newGroup : existingRoot,
         second: zone === 'left' || zone === 'top' ? existingRoot : newGroup,
       }
@@ -960,10 +960,6 @@ export class DockWindowManager {
     this._enqueueNotification(notify)
   }
 
-  private _splitRatioForZone(zone: DockDropZone): number {
-    return zone === 'left' || zone === 'top' ? dockNewPaneRatio : 1 - dockNewPaneRatio
-  }
-
   private _restoreDragStartFloatingRect(window: RenderWindow): void {
     if (!this._dragStartFloatingRect) return
     if (!this._floatingWindows.has(window)) return
@@ -1142,8 +1138,10 @@ class RenderDockTabGroup extends RenderBox {
   ) {
     super()
     this.tabs = new RenderTabs({
+      dock: true,
       tabs: [],
       activeKey: '',
+      onTabPointerFocus: key => focusActivatedDocument(this._manager.activeDocument, key),
       onTabChange: key => this._manager.activateDocument(key),
       onTabClose: key => { void this._manager.closeDocument(key) },
       onTabReorder: (key, targetIndex) => this._manager.moveDocument(key, targetIndex),
@@ -1196,6 +1194,7 @@ class RenderDockTabGroup extends RenderBox {
       } satisfies TabItem
     })
     this.tabs.activeKey = record?.tabId ?? ''
+    this.tabs.paneActive = !!record && this._manager.activeTabId === record.tabId
     this.markNeedsLayout()
   }
 
@@ -1513,9 +1512,16 @@ export class RenderDockWorkspace extends RenderBox {
     this.paintAdornerChildren(context, offset)
     if (!this.manager.hasDockedDocuments) this._paintEmptyState(dl, context, offset)
     if (!this.manager.isDragging) return
+    dl.pushClip(offset.x, offset.y, this.size.width, this.size.height)
+    try {
+      this._paintDragFeedback(dl, context, offset)
+    } finally { dl.popClip() }
+  }
+
+  private _paintDragFeedback(dl: DrawList, context: PaintContext, offset: Offset): void {
     const style = deriveDockWorkbenchStyle(context.theme)
     const target = this.manager[dockWorkspaceManagerInternal]().dropTarget
-    if (target) this._paintDropPreview(dl, target, style)
+    if (target) this._paintDropPreview(dl, target)
     const dragPosition = this.manager.dragPosition
     if (!dragPosition || !this.hitTest(dragPosition)) return
     this._paintDockGuides(dl, dragPosition, target, style)
@@ -1600,6 +1606,7 @@ export class RenderDockWorkspace extends RenderBox {
       let splitter = this._splitViews.get(node.id)
       if (!splitter) {
         splitter = new RenderSplitter({
+          variant: 'dock',
           first,
           second,
           direction: node.direction,
@@ -1635,20 +1642,8 @@ export class RenderDockWorkspace extends RenderBox {
     this.markNeedsLayout()
   }
 
-  private _overlayRect(target: DockDropTarget): Rect {
-    if (target.previewRect) return target.previewRect
-    const { rect, zone } = target
-    return dockPreviewRect(rect, zone)
-  }
-
-  private _paintDropPreview(
-    dl: DrawList,
-    target: DockDropTarget,
-    style: DockWorkbenchStyleTokens,
-  ): void {
-    const overlay = this._overlayRect(target)
-    dl.fillRect(overlay.x, overlay.y, overlay.width, overlay.height, style.dropPreviewBg, 3)
-    dl.strokeRect(overlay.x, overlay.y, overlay.width, overlay.height, style.dropPreviewBorder, 1, 3)
+  private _paintDropPreview(dl: DrawList, target: DockDropTarget): void {
+    paintDockPreview(dl, target.zone, target.previewRect ?? dockPreviewRect(target.rect, target.zone))
   }
 
   private _paintEmptyState(dl: DrawList, context: PaintContext, offset: Offset): void {
@@ -1682,7 +1677,9 @@ export class RenderDockWorkspace extends RenderBox {
     const activePane = this._paneViewAt(dragPosition)
     if (activePane?.tabs.hitTest(dragPosition)) return
     if (activePane) {
-      for (const hit of this._paneGuideHits(activePane)) {
+      const hits = this._paneGuideHits(activePane)
+      paintDockGuideCluster(dl, hits, style.groupGuide.clusterPadding)
+      for (const hit of hits) {
         this._paintDockGuideButton(dl, hit, this._isActiveGuide(hit, target), style)
       }
     }
@@ -1697,26 +1694,12 @@ export class RenderDockWorkspace extends RenderBox {
     active: boolean,
     style: DockWorkbenchStyleTokens,
   ): void {
-    const rect = hit.guideRect
-    const bg = active ? style.guideButtonActiveBg : style.guideButtonBg
-    const border = active ? style.guideButtonActiveBorder : style.guideButtonBorder
-    const icon = active ? style.guideIconActive : style.guideIcon
-    const fill = active ? style.guideIconActiveFill : style.guideIconFill
-    const shadow = active ? style.guideShadowActiveBg : style.guideShadowBg
-    dl.fillRect(rect.x, rect.y, rect.width, rect.height, shadow, 5)
-    dl.fillRect(rect.x, rect.y - 1, rect.width, rect.height, bg, 5)
-    dl.strokeRect(rect.x, rect.y - 1, rect.width, rect.height, border, active ? 2 : 1, 5)
-    paintDockGuideIcon(dl, hit.zone, {
-      x: rect.x + 8,
-      y: rect.y + 7,
-      width: rect.width - 16,
-      height: rect.height - 15,
-    }, icon, fill)
+    paintDockGuideButton(dl, hit.zone, hit.guideRect, active, style, hit.scope === 'workspace')
   }
 
   private _isActiveGuide(hit: DockGuideHit, target: DockDropTarget | null): boolean {
     return !!target &&
-      target.group === hit.group &&
+      unwrapDockReadonlyView(target.group) === unwrapDockReadonlyView(hit.group) &&
       target.zone === hit.zone &&
       (target.scope ?? 'pane') === hit.scope
   }

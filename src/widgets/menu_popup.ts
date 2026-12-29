@@ -1,3 +1,4 @@
+import { VerticalScrollTarget } from '../gestures/wheel_scroll'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import type { Offset, Rect } from '../core/render_object'
@@ -25,7 +26,11 @@ export interface ContextMenuItem {
   shortcut?: string
   disabled?: boolean
   checked?: boolean | 'mixed'
+  /** Align non-toggle items with checkable siblings without changing their state. */
+  reserveCheckSpace?: boolean
   danger?: boolean
+  /** Up/down only highlights this parent. Right or Enter opens its submenu. */
+  explicitKeyboardOpen?: boolean
   items?: ContextMenuEntry[]
   separator?: false
 }
@@ -63,7 +68,7 @@ const itemInsetX = 2
 function menuRowMetrics(entry: ContextMenuItem, style: ContextMenuStyleTokens) {
   const { padding, fontSize, fontFamily, itemHeight, iconGap } = style
   const glyph = Math.max(12, Math.min(fontSize + 2, itemHeight - 8))
-  const check = entry.checked === undefined ? 0 : glyph + iconGap
+  const check = entry.checked === undefined && !entry.reserveCheckSpace ? 0 : glyph + iconGap
   const icon = entry.icon
     ? (isIconName(entry.icon) ? glyph : TextMeasurer.measureWidth(entry.icon, fontSize, fontFamily)) + iconGap
     : 0
@@ -73,7 +78,8 @@ function menuRowMetrics(entry: ContextMenuItem, style: ContextMenuStyleTokens) {
   const trailing = padding * 2 + (arrow ? arrow + padding : 0)
   const label = TextMeasurer.measureWidth(entry.label, fontSize, fontFamily)
   const width = Math.ceil(leading + label + (shortcut ? shortcut + padding : 0) + trailing)
-  return { glyph, check, arrow, shortcut, leading, trailing, width }
+  return { glyph, check, arrow, shortcut, leading, trailing, width,
+    label: entry.label, icon: entry.icon, shortcutText: entry.shortcut }
 }
 
 interface MenuPopupLayoutItem {
@@ -82,6 +88,7 @@ interface MenuPopupLayoutItem {
 }
 
 interface MenuPopupLayout {
+  leading: number
   pos: Offset
   totalHeight: number
   contentHeight: number
@@ -141,6 +148,9 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
   private _paintedItems: ContextMenuItemDebugTarget[] = []
   private _paintSnapshot: MenuPopupPaintSnapshot | null = null
   private _scrollOffset = 0
+  private _metricsStyle?: ContextMenuStyleTokens
+  private _metricsRevision = -1
+  private readonly _metrics: Array<ReturnType<typeof menuRowMetrics> | undefined> = []
 
   constructor(opts: MenuPopupOptions) {
     super()
@@ -333,19 +343,27 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
     return true
   }
 
-  onWheel(event?: WheelPointerEvent): boolean {
+  private readonly wheelTarget = new VerticalScrollTarget(
+    () => this._scrollOffset,
+    offset => {
+      this._scrollOffset = offset
+      this._clearPaintedItems()
+    },
+  )
+
+  override onWheel(event?: WheelPointerEvent, context = PopupManager.instance.context): boolean {
     if (event && this.visible) {
-      const layout = this._layout(PopupManager.instance.context)
-      const next = Math.max(0, Math.min(layout.contentHeight - layout.totalHeight, this._scrollOffset + event.deltaY))
-      if (next !== this._scrollOffset) {
-        this._scrollOffset = next; this._closeChild(); this._clearPaintedItems(); PopupManager.instance.requestPaint()
-      }
+      const layout = this._layout(context)
+      const target = this.wheelTarget.withLimit(layout.contentHeight - layout.totalHeight)
+      if (PopupManager.instance.scrollChild(this, target, event, context)) this._closeChild()
     }
     return true
   }
 
   protected override onPopupClose(): void {
     super.onPopupClose()
+    this._metrics.length = 0
+    this._metricsStyle = undefined
     this._hoveredKey = ''
     this._keyboardIndex = -1
     this._child = null
@@ -369,7 +387,14 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
 
     dl.pushClip(x, y + s.padding, w, Math.max(0, layout.totalHeight - s.padding * 2))
     let curY = y + s.padding - this._scrollOffset
-    for (const entry of this._items) {
+    for (let index = 0; index < this._items.length; index++) {
+      const entry = this._items[index]!
+      const rowHeight = isContextMenuSeparator(entry) ? layout.separatorHeight : layout.itemHeight
+      if (curY >= y + layout.totalHeight - s.padding) break
+      if (curY + rowHeight <= y + s.padding) {
+        curY += rowHeight
+        continue
+      }
       if (isContextMenuSeparator(entry)) {
         const sepY = curY + layout.separatorHeight / 2
         const sepInset = Math.max(8, s.padding + 2)
@@ -394,7 +419,7 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
         }
       }
 
-      const metrics = menuRowMetrics(entry, s)
+      const metrics = this._metrics[index]!
       const checkX = x + s.padding * 2
       if (entry.checked !== undefined) {
         const size = metrics.glyph
@@ -404,7 +429,7 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
       }
       if (entry.icon) {
         const iconX = checkX + metrics.check
-        const iconColor = resolveTextColor(s.itemText, state)
+        const iconColor = resolveTextColor(isDanger ? s.dangerItemText : s.itemText, state)
         if (isIconName(entry.icon)) {
           const iconSize = metrics.glyph
           paintIconGlyph(context, {
@@ -421,12 +446,14 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
       }
 
       const labelColor = resolveTextColor(isDanger ? s.dangerItemText : s.itemText, state)
-      const textX = x + metrics.leading
-      const available = w - metrics.leading - metrics.trailing
-      const showShortcut = entry.shortcut && (w >= metrics.width || available >= metrics.shortcut + s.padding + s.fontSize)
+      const leading = layout.leading || metrics.leading
+      const fits = w >= metrics.width + leading - metrics.leading
+      const textX = x + leading
+      const available = w - leading - metrics.trailing
+      const showShortcut = entry.shortcut && (fits || available >= metrics.shortcut + s.padding + s.fontSize)
       const labelWidth = available - (showShortcut ? metrics.shortcut + s.padding : 0)
       if (labelWidth > 0) {
-        const label = w >= metrics.width ? entry.label
+        const label = fits ? entry.label
           : ellipsizeText(entry.label, labelWidth, value => TextMeasurer.measureWidth(value, s.fontSize, s.fontFamily))
         dl.pushClip(textX, curY, labelWidth, layout.itemHeight)
         dl.fillText(label, textX, curY + layout.itemHeight / 2,
@@ -477,19 +504,45 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
     return item ? { ...item.rect } : null
   }
 
-  private _layout(popupContext: PopupContext): MenuPopupLayout {
+  private _layout(popupContext: PopupContext, rows?: Array<ReturnType<typeof menuRowMetrics> | undefined>): MenuPopupLayout {
     const style = deriveContextMenuStyle(popupContext.theme)
     const popupStyle = derivePopupStyle(popupContext.theme)
     const bounds = this._bounds(popupContext)
     const itemHeight = style.itemHeight
     const separatorHeight = style.separatorHeight
     const insetX = Math.min(4, Math.max(0, bounds.width / 2)), insetY = Math.min(4, Math.max(0, bounds.height / 2))
+    let leading = 0
+    let trailingContent = 0
     let preferredWidth = style.menuWidth
     let contentHeight = style.padding * 2
-    for (const item of this._items) {
-      contentHeight += isContextMenuSeparator(item) ? separatorHeight : itemHeight
-      if (isContextMenuItem(item)) preferredWidth = Math.max(preferredWidth, menuRowMetrics(item, style).width)
+    // Pointer hit testing, popup placement and paint share measurements. Bounds,
+    // parent anchors and scroll offsets must still be recomputed each time.
+    if (this._metricsStyle !== style || this._metricsRevision !== TextMeasurer.revision) {
+      this._metrics.length = 0
+      this._metricsStyle = style
+      this._metricsRevision = TextMeasurer.revision
     }
+    this._metrics.length = this._items.length
+    for (let index = 0; index < this._items.length; index++) {
+      const item = this._items[index]!
+      contentHeight += isContextMenuSeparator(item) ? separatorHeight : itemHeight
+      let metrics = this._metrics[index]
+      if (!isContextMenuItem(item)) metrics = undefined
+      else if (!metrics || metrics.label !== item.label || metrics.icon !== item.icon ||
+          metrics.shortcutText !== item.shortcut || !!metrics.arrow !== hasContextSubmenu(item) ||
+          !!metrics.check !== (item.checked !== undefined || !!item.reserveCheckSpace)) {
+        metrics = menuRowMetrics(item, style)
+      }
+      this._metrics[index] = metrics
+      rows?.push(metrics)
+      if (!metrics) continue
+      preferredWidth = Math.max(preferredWidth, metrics.width)
+      if (popupStyle.material === 'elevated') {
+        leading = Math.max(leading, metrics.leading)
+        trailingContent = Math.max(trailingContent, metrics.width - metrics.leading)
+      }
+    }
+    preferredWidth = Math.max(preferredWidth, leading + trailingContent)
     const menuWidth = Math.min(preferredWidth, Math.max(0, bounds.width - insetX * 2))
     const totalHeight = Math.min(contentHeight, Math.max(0, bounds.height - insetY * 2))
     this._scrollOffset = Math.max(0, Math.min(this._scrollOffset, contentHeight - totalHeight))
@@ -534,6 +587,7 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
     }
 
     return {
+      leading,
       pos: { x, y },
       totalHeight,
       contentHeight,
@@ -574,7 +628,13 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
 
   private _selectableIndexByKey(key: string): number {
     if (!key) return -1
-    return this._selectableItems().findIndex(item => item.key === key)
+    let index = 0
+    for (const entry of this._items) {
+      if (!isContextMenuItem(entry) || entry.disabled) continue
+      if (entry.key === key) return index
+      index++
+    }
+    return -1
   }
 
   private _currentSelectableItem(): ContextMenuItem | null {
@@ -594,7 +654,7 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
     this._hoveredKey = selectable[nextIndex]!.key
     const current = selectable[nextIndex]!
     this._revealItem(current.key)
-    const branchChanged = hasContextSubmenu(current) ? this._openChild(current.key, current.items) : this._closeChild()
+    const branchChanged = !current.explicitKeyboardOpen && hasContextSubmenu(current) ? this._openChild(current.key, current.items) : this._closeChild()
     PopupManager.instance.requestPaint()
     if (branchChanged) PopupManager.instance.requestPaint()
   }

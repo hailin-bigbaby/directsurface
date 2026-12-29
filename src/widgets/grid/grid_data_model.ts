@@ -21,6 +21,7 @@ import type {
 } from './grid_types'
 import { defaultGridCellDisplayText } from './grid_display_resolver'
 import {
+  createGridSymbolFallback,
   gridFilterValueKey,
   gridFilterValueKeyForColumn,
   sameGridFilterValue,
@@ -108,6 +109,7 @@ const MAX_DISTINCT_FILTER_VALUES_CACHE_ENTRIES = 2
 const compareGridText = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 
 export class GridDataModel<T extends Record<string, any> = any> {
+  private readonly symbolFallback = createGridSymbolFallback()
   readonly lookupValues: GridLookupValueResolver<T>
   private _columns: GridColumnDef<T>[]
   private _rows: T[]
@@ -385,6 +387,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
   dispose(): void {
     if (this._disposed) return
     this._disposed = true
+    this.symbolFallback?.clear()
     this._distinctFilterValuesCache = []
     this._dataChangeListeners.clear()
     this.lookupValues.clear()
@@ -421,7 +424,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
       const rawValue = (row as any)[key]
       const blank = rawValue == null || rawValue === ''
       const value = blank ? null : rawValue
-      const valueKey = gridFilterValueKeyForColumn(value, column, blank)
+      const valueKey = gridFilterValueKeyForColumn(value, column, blank, this.symbolFallback)
       const existing = values.get(valueKey)
       if (existing) {
         existing.count += 1
@@ -452,19 +455,19 @@ export class GridDataModel<T extends Record<string, any> = any> {
     return protectedResult
   }
 
-  summaryCells(rows?: T[]): GridSummaryCellDebugState[] {
+  summaryCells(rows?: T[], forPaint = false): (GridSummaryCellDebugState & { compact?: string })[] {
     const sourceRows = rows ?? (this._summaryRowsCache ??= this.filteredRows())
     const aggregates = rows === undefined
       ? (this._summaryAggregateCache ??= this._summary.map(def => this.aggregateRows(sourceRows, def)))
       : this._summary.map(def => this.aggregateRows(sourceRows, def))
     return this._summary.map((def, index) => {
       const value = aggregates[index] ?? 0
-      return {
-        key: def.key,
-        aggregate: def.aggregate,
-        value,
-        text: def.formatter?.(value, sourceRows, def) ?? this.defaultSummaryText(value, def),
-      }
+      const custom = def.formatter?.(value, sourceRows, def)
+      const compact = custom == null ? (Number.isInteger(value) ? String(value) : value.toFixed(2)) : undefined
+      const text = custom ?? `${def.label ?? this.summaryAggregateLabel(def.aggregate)}: ${compact}`
+      const cell: GridSummaryCellDebugState & { compact?: string } = { key: def.key, aggregate: def.aggregate, value, text }
+      if (forPaint && compact !== undefined) cell.compact = compact
+      return cell
     })
   }
 
@@ -742,6 +745,24 @@ export class GridDataModel<T extends Record<string, any> = any> {
 
   private invalidateDistinctFilterValuesCache(): void {
     this._distinctFilterValuesCache = []
+    // Older engines cannot weakly key symbols. Retain only identities still
+    // referenced by the current grid or its active filters.
+    const ids = this.symbolFallback
+    if (!ids?.size) return
+    const stale = new Set(ids.keys())
+    for (const filter of this._filters) {
+      for (const v of [filter.value, filter.valueTo, ...filter.values ?? []]) {
+        if (typeof v === 'symbol') stale.delete(v)
+      }
+    }
+    for (const row of this._rows) {
+      if (!stale.size) break
+      for (const column of this._columns) {
+        const v = row[column.key]
+        if (typeof v === 'symbol') stale.delete(v)
+      }
+    }
+    for (const v of stale) ids.delete(v)
   }
 
   private protectDistinctFilterValues(result: GridDistinctFilterValues): GridDistinctFilterValues {
@@ -1192,12 +1213,6 @@ export class GridDataModel<T extends Record<string, any> = any> {
     return 0
   }
 
-  private defaultSummaryText(value: number, def: GridSummaryDef<T>): string {
-    const label = def.label ?? this.summaryAggregateLabel(def.aggregate)
-    const formatted = Number.isInteger(value) ? String(value) : value.toFixed(2)
-    return `${label}: ${formatted}`
-  }
-
   private groupSummaryText(rows: T[]): string {
     const cells = this.summaryCells(rows)
     if (cells.length === 0) return ''
@@ -1361,11 +1376,11 @@ export class GridDataModel<T extends Record<string, any> = any> {
     const compared = this.compareColumnValues(column, left, right)
     if (compared !== 0) return compared
     const leftKey = column
-      ? gridFilterValueKeyForColumn(left, column)
-      : gridFilterValueKey(left, false)
+      ? gridFilterValueKeyForColumn(left, column, undefined, this.symbolFallback)
+      : gridFilterValueKey(left, false, this.symbolFallback)
     const rightKey = column
-      ? gridFilterValueKeyForColumn(right, column)
-      : gridFilterValueKey(right, false)
+      ? gridFilterValueKeyForColumn(right, column, undefined, this.symbolFallback)
+      : gridFilterValueKey(right, false, this.symbolFallback)
     if (leftKey === rightKey) return 0
     return leftKey < rightKey ? -1 : 1
   }
@@ -1389,15 +1404,15 @@ export class GridDataModel<T extends Record<string, any> = any> {
   ): boolean {
     return column
       ? sameGridFilterValue(left, right, column)
-      : gridFilterValueKey(left, false) === gridFilterValueKey(right, false)
+      : gridFilterValueKey(left, false, this.symbolFallback) === gridFilterValueKey(right, false, this.symbolFallback)
   }
 
   private serializeGroupPath(parts: Array<{ key: string; value: unknown }>): string {
     return JSON.stringify(parts.map(part => {
       const column = this._columns.find(entry => entry.key === part.key)
       const valueKey = column
-        ? gridFilterValueKeyForColumn(part.value, column)
-        : gridFilterValueKey(part.value, false)
+        ? gridFilterValueKeyForColumn(part.value, column, undefined, this.symbolFallback)
+        : gridFilterValueKey(part.value, false, this.symbolFallback)
       return [part.key, valueKey]
     }))
   }

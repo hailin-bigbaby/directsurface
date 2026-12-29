@@ -3,7 +3,7 @@ import type { GridColumnDef } from './grid_types'
 import type { GridResolvedCellPresentation } from './grid_display_resolver'
 
 export function gridColumnAutoHeight(column: GridColumnDef<any>, enabled: boolean): boolean {
-  return column.type !== 'checkbox' && (column.autoRowHeight ?? enabled)
+  return !column.actions?.length && column.type !== 'checkbox' && (column.autoRowHeight ?? enabled)
 }
 
 export function gridColumnWraps(column: GridColumnDef<any>, enabled: boolean): boolean {

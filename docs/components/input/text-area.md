@@ -39,7 +39,6 @@ import { RenderTextArea, type FormFieldStatus } from 'directsurface'
 
 - 单行文本，使用 [TextBox](./text-box.md)。
 - 大文本、源码、JSON、日志和几十万行文本，使用 [PlainTextEditor](../visualization/plain-text-editor.md)。
-- Markdown 阅读，使用 [MarkdownViewer](../visualization/markdown-viewer.md)。
 - 结构化表单，优先拆成多个字段，不要把所有业务数据塞入一个 TextArea。
 
 ## 最小示例
@@ -255,6 +254,7 @@ TextArea 内部区分：
 
 - 未聚焦时，滚轮事件返回 `false`，让外层滚动容器处理。
 - 聚焦且内容可滚动时，滚轮滚动 TextArea 内部内容。
+- 聚焦且指针在输入区内时，空文本、短文本和刚好占满一屏的文本也会消费纵向滚轮。指针移出、控件禁用或只有水平增量时交给外层处理。
 - 聚焦且滚动到顶部或底部时，仍消费滚轮，避免滚动穿透到外层容器。
 - 失焦不会重置 `_scrollY`，用户滚动到的位置会保留。
 
@@ -378,7 +378,6 @@ TextArea 常用于批注、备注等成段输入。`onChange` 用于草稿和实
 
 - [TextBox](./text-box.md)：单行输入、密码输入和搜索输入。
 - [PlainTextEditor](../visualization/plain-text-editor.md)：大文本、代码、JSON、日志。
-- [MarkdownViewer](../visualization/markdown-viewer.md)：Markdown 文档阅读。
 - [Modal](../overlay/modal.md)：弹窗中承载 TextArea。
 - [GridPanel](../../layouts.md)：表单布局。
 - [ScrollView](../../layouts.md)：外层滚动容器。

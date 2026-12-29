@@ -1,3 +1,6 @@
+import { paintFocusOutline } from '../rendering/focus_ring'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { accentFinish } from '../rendering/surface_material'
 import type { Offset } from '../core/render_object'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
@@ -8,7 +11,6 @@ import {
   type PopupStyleTokens,
 } from '../theme/component_styles'
 import {
-  calendarDateInRange,
   calendarDaysInMonth,
   firstCalendarDayOfWeek,
   sameCalendarDate,
@@ -466,6 +468,7 @@ export class DateCalendarPanel {
         context,
         drawList,
         gridX,
+        (rect.width - style.padding * 2) / 7,
         bodyY,
         style,
         popupStyle,
@@ -591,7 +594,7 @@ export class DateCalendarPanel {
     const gridX = rect.x + style.padding
     const gridY = rect.y + style.headerHeight
     const cellWidth = (rect.width - style.padding * 2) / 4
-    const cellHeight = style.cellSize * 1.5
+    const cellHeight = style.cellSize * (style.periodRowRatio ?? 1.5)
     const col = Math.floor((point.x - gridX) / cellWidth)
     const row = Math.floor((point.y - gridY) / cellHeight)
     if (col < 0 || col > 3 || row < 0 || row > 2) return -1
@@ -616,7 +619,7 @@ export class DateCalendarPanel {
   ): CalendarDate | null {
     const gridX = rect.x + style.padding
     const gridY = rect.y + style.headerHeight + style.cellSize
-    const col = Math.floor((point.x - gridX) / style.cellSize)
+    const col = Math.floor((point.x - gridX) / ((rect.width - style.padding * 2) / 7))
     const row = Math.floor((point.y - gridY) / style.cellSize)
     if (col < 0 || col > 6 || row < 0 || row > 5) return null
     return dateForCell(this._viewYear, this._viewMonth, row, col)
@@ -656,6 +659,7 @@ export class DateCalendarPanel {
     context: PaintContext,
     drawList: DrawList,
     gridX: number,
+    columnWidth: number,
     bodyY: number,
     style: DatePickerStyleTokens,
     popupStyle: PopupStyleTokens,
@@ -665,9 +669,9 @@ export class DateCalendarPanel {
     for (let col = 0; col < 7; col++) {
       drawList.fillText(
         WEEK_LABELS[col]!,
-        gridX + col * cellSize + cellSize / 2,
+        gridX + (col + .5) * columnWidth,
         bodyY + cellSize / 2,
-        col === 0 || col === 6 ? style.weekendText : style.textDisabled,
+        col === 0 || col === 6 ? style.weekendText : style.weekdayText ?? style.textDisabled,
         style.weekLabelFontSize,
         style.fontFamily,
         'center',
@@ -677,63 +681,87 @@ export class DateCalendarPanel {
     }
 
     const gridY = bodyY + cellSize
+    // Short windows shrink row height before column width. Keep two digits
+    // inside the focus and selection surfaces without changing hit targets.
+    const dayHeight = Math.max(0, cellSize - (cellSize < style.fontSize * 1.7 ? 2 : 4))
+    const dayWidth = Math.max(0, Math.min(columnWidth - 2, Math.max(dayHeight, Math.ceil(style.fontSize * 1.7))))
+    const dayFont = Math.min(style.fontSize, dayWidth / 1.55, dayHeight * .75)
+    const policy = deriveComponentPolicy(context.theme)
+    const start = options.rangeStart, end = options.rangeEnd
+    const first = firstCalendarDayOfWeek(this._viewYear, this._viewMonth)
     const today = todayCalendarDate()
+    // One continuous band per week. Adjacent-month placeholders never duplicate it.
+    if (start && end) {
+      const month = this._viewYear * 12 + this._viewMonth
+      const a = start.year * 12 + start.month, b = end.year * 12 + end.month
+      const from = first + (a === month ? start.day - 1 : 0)
+      const to = first + (b === month ? end.day : calendarDaysInMonth(this._viewYear, this._viewMonth))
+      const h = Math.max(1, cellSize - 6)
+      if (a <= month && b >= month) {
+        for (let row = Math.floor(from / 7); row * 7 < to; row++) {
+          const left = Math.max(from - row * 7, 0) + (a === month && from >= row * 7 ? .5 : 0)
+          const right = Math.min(to - row * 7, 7) - (b === month && to <= row * 7 + 7 ? .5 : 0)
+          if (right > left) drawList.fillRect(gridX + left * columnWidth, gridY + row * cellSize + 3,
+            (right - left) * columnWidth, h, context.theme.selectionMuted, Math.min(5, h / 2))
+        }
+      }
+    }
     for (let row = 0; row < 6; row++) {
       for (let col = 0; col < 7; col++) {
-        const date = dateForCell(this._viewYear, this._viewMonth, row, col)
+        const date = dateForCell(this._viewYear, this._viewMonth, row, col, first)
         if (!date) continue
-        const cellX = gridX + col * cellSize
+        const cellX = gridX + col * columnWidth + (columnWidth - cellSize) / 2
         const cellY = gridY + row * cellSize
         const currentMonth = date.year === this._viewYear &&
           date.month === this._viewMonth
-        const selected = this._selected !== null &&
-          sameCalendarDate(date, this._selected)
+        const selected = start && end
+          ? currentMonth && (sameCalendarDate(date, start) || sameCalendarDate(date, end))
+          : this._selected !== null && sameCalendarDate(date, this._selected)
         const hovered = this._hoveredDate !== null &&
           sameCalendarDate(date, this._hoveredDate)
         const focused = options.active !== false &&
           sameCalendarDate(date, this._focusedDate)
-        const inRange = calendarDateInRange(
-          date,
-          options.rangeStart ?? null,
-          options.rangeEnd ?? null,
-        )
-        if (inRange && !selected) {
-          drawList.fillRect(
-            cellX,
-            cellY + Math.max(2, style.padding / 2),
-            cellSize,
-            cellSize - Math.max(4, style.padding),
-            context.theme.selectionMuted,
-          )
-        }
-        const cellRadius = popupStyle.borderRadius > 0 ? Math.min(popupStyle.borderRadius, 5) : 0
+        const circular = policy.calendarSelection === 'circle'
+        const cellRadius = circular && selected && popupStyle.borderRadius > 0
+          ? Math.min(Math.floor(Math.max(0, cellSize - 4) / 2), 9)
+          : Math.min(popupStyle.borderRadius, circular ? 6 : 5)
         const background = resolveBgColor(style.cellBg, {
           selected,
           hovered: !selected && currentMonth && hovered,
           focused: !selected && focused,
         })
+        const dayX = cellX + (cellSize - dayWidth) / 2
+        const dayY = cellY + (cellSize - dayHeight) / 2
         if (background.a > 0) {
-          drawList.fillRect(
-            cellX + 2,
-            cellY + 2,
-            Math.max(0, cellSize - 4),
-            Math.max(0, cellSize - 4),
-            background,
-            cellRadius,
-          )
+          if (selected && policy.selection === 'satin') {
+            drawList.fillAndStrokeRect(
+              dayX, dayY, dayWidth, dayHeight,
+              background,
+              undefined,
+              0,
+              cellRadius,
+              accentFinish,
+            )
+          } else {
+            drawList.fillRect(
+              dayX, dayY, dayWidth, dayHeight,
+              background,
+              cellRadius,
+            )
+          }
         }
         if (focused && !selected) {
-          drawList.strokeRect(
-            cellX + 2, cellY + 2, Math.max(0, cellSize - 4), Math.max(0, cellSize - 4),
-            context.theme.focusBorder, 1.5, cellRadius,
+          paintFocusOutline(drawList, context.theme,
+            dayX, dayY, dayWidth, dayHeight,
+            context.theme.focusBorder, cellRadius,
           )
         }
-        const isToday = sameCalendarDate(date, today)
-        if (isToday && !selected) {
+        const isToday = currentMonth && sameCalendarDate(date, today)
+        if (isToday && !selected && cellSize >= dayFont + 6) {
           drawList.fillCircle(
             cellX + cellSize / 2,
-            cellY + cellSize - 4,
-            2,
+            cellY + cellSize - 3,
+            Math.min(2, (cellSize - dayFont) / 5),
             style.accentText,
           )
         }
@@ -751,7 +779,7 @@ export class DateCalendarPanel {
           cellX + cellSize / 2,
           cellY + cellSize / 2,
           color,
-          style.fontSize,
+          dayFont,
           style.fontFamily,
           'center',
           'middle',
@@ -770,13 +798,14 @@ export class DateCalendarPanel {
     options: DateCalendarPanelPaintOptions,
   ): void {
     const cellWidth = (rect.width - style.padding * 2) / 4
-    const cellHeight = style.cellSize * 1.5
+    const cellHeight = style.cellSize * (style.periodRowRatio ?? 1.5)
     const gridX = rect.x + style.padding
     for (let index = 0; index < 12; index++) {
       const col = index % 4
       const row = Math.floor(index / 4)
       const x = gridX + col * cellWidth
       const y = bodyY + row * cellHeight
+      const inset = (style.periodRowRatio ?? 1.5) > 1.5 ? Math.max(2, (cellHeight - style.cellSize * 1.22) / 2) : 2
       const selected = this._selected?.month === index + 1 &&
         this._selected?.year === this._viewYear
       const focused = options.active !== false && this._viewMonth === index + 1
@@ -785,17 +814,17 @@ export class DateCalendarPanel {
       if (background.a > 0) {
         drawList.fillRect(
           x + 2,
-          y + 2,
+          y + inset,
           cellWidth - 4,
-          cellHeight - 4,
+          cellHeight - inset * 2,
           background,
           popupStyle.borderRadius,
         )
       }
       if (focused && !selected) {
-        drawList.strokeRect(
-          x + 3, y + 3, cellWidth - 6, cellHeight - 6,
-          context.theme.focusBorder, 2, popupStyle.borderRadius,
+        paintFocusOutline(drawList, context.theme,
+          x + 3, y + inset + 1, cellWidth - 6, cellHeight - inset * 2 - 2,
+          context.theme.focusBorder, popupStyle.borderRadius,
         )
       }
       drawList.fillText(
@@ -828,7 +857,7 @@ export class DateCalendarPanel {
     options: DateCalendarPanelPaintOptions,
   ): void {
     const cellWidth = (rect.width - style.padding * 2) / 4
-    const cellHeight = style.cellSize * 1.5
+    const cellHeight = style.cellSize * (style.periodRowRatio ?? 1.5)
     const gridX = rect.x + style.padding
     const today = todayCalendarDate()
     for (let index = 0; index < 12; index++) {
@@ -838,6 +867,7 @@ export class DateCalendarPanel {
       const row = Math.floor(index / 4)
       const x = gridX + col * cellWidth
       const y = bodyY + row * cellHeight
+      const inset = (style.periodRowRatio ?? 1.5) > 1.5 ? Math.max(2, (cellHeight - style.cellSize * 1.22) / 2) : 2
       const selected = this._selected?.year === year
       const focused = options.active !== false && this._viewYear === year
       const hovered = this._hoveredYear === year
@@ -845,17 +875,17 @@ export class DateCalendarPanel {
       if (background.a > 0) {
         drawList.fillRect(
           x + 2,
-          y + 2,
+          y + inset,
           cellWidth - 4,
-          cellHeight - 4,
+          cellHeight - inset * 2,
           background,
           popupStyle.borderRadius,
         )
       }
       if (focused && !selected) {
-        drawList.strokeRect(
-          x + 3, y + 3, cellWidth - 6, cellHeight - 6,
-          context.theme.focusBorder, 2, popupStyle.borderRadius,
+        paintFocusOutline(drawList, context.theme,
+          x + 3, y + inset + 1, cellWidth - 6, cellHeight - inset * 2 - 2,
+          context.theme.focusBorder, popupStyle.borderRadius,
         )
       }
       drawList.fillText(
@@ -884,8 +914,8 @@ function dateForCell(
   viewMonth: number,
   row: number,
   col: number,
+  firstDay = firstCalendarDayOfWeek(viewYear, viewMonth),
 ): CalendarDate | null {
-  const firstDay = firstCalendarDayOfWeek(viewYear, viewMonth)
   const day = row * 7 + col - firstDay + 1
   if (day < 1) {
     const previousMonth = viewMonth === 1 ? 12 : viewMonth - 1

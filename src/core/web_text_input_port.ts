@@ -106,8 +106,11 @@ export class WebTextInputPort implements TextInputPort {
       state: cloneTextInputSessionState(request.state),
     }
     this.sessions.set(handle.sessionId, session)
-    this.activeSessionId = handle.sessionId
-    this.applyState(session, undefined)
+    // A focus listener may have replaced the shared textarea session during begin().
+    if (InputComposer.instance.ownsSession(token)) {
+      this.activeSessionId = handle.sessionId
+      this.applyState(session, undefined)
+    }
     return handle
   }
 

@@ -80,7 +80,7 @@ export class GridRowMergeModel<T extends Record<string, any>> {
     this._runs = new Map()
     for (let colIndex = 0; colIndex < columns.length; colIndex++) {
       const column = columns[colIndex]!
-      if (!column.mergeRows) continue
+      if (!column.mergeRows || column.actions?.length) continue
       const runs: GridRowMergeRun[] = []
       let start = -1
       const flush = (end: number) => {

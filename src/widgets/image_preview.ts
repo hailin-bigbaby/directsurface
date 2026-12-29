@@ -41,6 +41,7 @@ export interface RenderImagePreviewOptions extends RenderBoxOptions {
   borderColor?: Color
   borderWidth?: number
   placeholderText?: string
+  placeholderColor?: Color
   placeholderIcon?: IconName
   crossOrigin?: string
 }
@@ -55,6 +56,7 @@ export class RenderImagePreview extends RenderBox {
   backgroundColor?: Color
   borderColor?: Color
   borderWidth: number
+  placeholderColor?: Color
   placeholderText?: string
   placeholderIcon?: IconName
   crossOrigin?: string
@@ -82,6 +84,7 @@ export class RenderImagePreview extends RenderBox {
     this.backgroundColor = options.backgroundColor
     this.borderColor = options.borderColor
     this.borderWidth = options.borderWidth ?? 0
+    this.placeholderColor = options.placeholderColor
     this.placeholderText = options.placeholderText
     this.placeholderIcon = options.placeholderIcon
     this.crossOrigin = options.crossOrigin
@@ -282,7 +285,7 @@ export class RenderImagePreview extends RenderBox {
         this.placeholderText.slice(0, 2).toUpperCase(),
         centerX,
         centerY,
-        context.theme.textSecondary,
+        this.placeholderColor ?? context.theme.textSecondary,
         Math.max(12, Math.min(this.size.width, this.size.height) * 0.36),
         textStyle.fontFamily,
         'center',

@@ -1,12 +1,16 @@
+import { paintControlFocus } from '../rendering/focus_ring'
+import { VerticalScrollTarget } from '../gestures/wheel_scroll'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { surfaceFinish } from '../rendering/surface_material'
 import type { Offset } from '../core/render_object'
-import type { PopupContext } from '../core/popup_manager'
+import type { Popup, PopupContext } from '../core/popup_manager'
 import { PopupManager } from '../core/popup_manager'
 import { TextMeasurer } from '../core/text_measurer'
 import { wrapMeasuredTextLines } from '../rendering/text_block_layout'
 import { paintSingleLineText } from '../rendering/text_painter'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { contrastRatio, deriveModalStyle, deriveScrollbarStyle, resolveBgColor, resolveContrastText, resolveTextColor } from '../theme/component_styles'
+import { deriveModalStyle, deriveScrollbarStyle, ensureContrastColor, resolveBgColor, resolveTextColor } from '../theme/component_styles'
 import { paintVBar, resolveScrollbarGeometryForState } from '../rendering/scrollbar'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
 import { pointerKey } from '../gestures/pointer_identity'
@@ -97,8 +101,10 @@ export class DialogScroller {
   set(value: number, layout: DialogLayout): void {
     this.offset = Math.max(0, Math.min(value, layout.maxScroll)); PopupManager.instance.requestPaint()
   }
-  wheel(event: WheelPointerEvent, layout: DialogLayout): void {
-    if (inDialogRect(event.position, layout.body)) this.set(layout.scrollOffset + event.deltaY, layout)
+  private readonly wheelTarget = new VerticalScrollTarget(() => this.offset, offset => { this.offset = offset })
+  wheel(event: WheelPointerEvent, layout: DialogLayout, popup: Popup, context: PopupContext): void {
+    if (!inDialogRect(event.position, layout.body)) return
+    PopupManager.instance.scrollChild(popup, this.wheelTarget.withLimit(layout.maxScroll), event, context)
   }
   key(event: KeyboardEvent, layout: DialogLayout): boolean {
     if (!['PageDown', 'PageUp'].includes(event.key)) return false
@@ -133,14 +139,16 @@ export function paintDialog(context: PaintContext, popup: PopupContext, layout: 
     context.ctx.globalAlpha *= alpha
     dl.fillRect(popup.viewport.x ?? 0, popup.viewport.y ?? 0, popup.viewport.width, popup.viewport.height, s.overlayBg)
     dl.outerShadow(x,y,w,h,s.shadowBlur,s.shadowColor,s.borderRadius,s.shadowOffsetX,s.shadowOffsetY)
-    dl.fillAndStrokeRect(x,y,w,h,s.panelBg,s.panelBorder,1,s.borderRadius,resolveControlSurfaceOptions(s.panelBg,s.panelBorder,{interactive:false}))
+    dl.fillAndStrokeRect(x,y,w,h,s.panelBg,s.panelBorder,1,s.borderRadius,surfaceFinish(context.theme, 'elevated') ?? resolveControlSurfaceOptions(s.panelBg,s.panelBorder,{ interactive: false, ...deriveComponentPolicy(context.theme).controlSurface }))
     dl.pushRoundedClip(x,y,w,h,s.borderRadius)
     dl.fillRect(x,y,w,layout.titleHeight,s.titleBg)
     dl.line(x, y + layout.titleHeight - 0.5, x + w, y + layout.titleHeight - 0.5, s.separator, 1)
     const icons: Record<DialogIntent, IconName> = { info: 'info-filled', warning: 'warning-filled', success: 'check-circle-filled', error: 'error-circle-filled' }
     const iconWidth = intent ? s.titleIconSize + Math.min(s.titleIconGap, layout.padding) : 0
     if (intent) {
-      paintIconGlyph(context, { name: icons[intent], x: x + layout.padding, y: y + (layout.titleHeight - s.titleIconSize) / 2, size: s.titleIconSize, color: s.titleIconColors[intent] })
+      const name = paintInput && intent === 'info' && deriveComponentPolicy(context.theme).panel === 'elevated'
+        ? 'edit' : icons[intent]
+      paintIconGlyph(context, { name, x: x + layout.padding, y: y + (layout.titleHeight - s.titleIconSize) / 2, size: s.titleIconSize, color: s.titleIconColors[intent] })
     }
     paintSingleLineText(dl,{text:title,x:x+layout.padding+iconWidth,y:y+layout.titleHeight/2,maxWidth:Math.max(0,w-layout.padding*2-iconWidth),color:s.titleText,fontSize:s.titleFontSize,fontFamily:s.fontFamily,fontWeight:s.titleFontWeight})
     dl.popClip()
@@ -151,6 +159,11 @@ export function paintDialog(context: PaintContext, popup: PopupContext, layout: 
     dl.popClip()
     if(layout.scrollAll) dl.pushClip(layout.body.x,layout.body.y,layout.body.w,layout.body.h)
     paintInput?.()
+    const firstButton = layout.buttons[0]
+    if (firstButton && !layout.scrollAll && deriveComponentPolicy(context.theme).panel === 'elevated') {
+      const dividerY = firstButton.y - s.sectionSpacing / 2
+      dl.line(x + layout.padding, dividerY, x + w - layout.padding, dividerY, s.separator, 1)
+    }
     for(const b of layout.buttons){
       const state=b.key===pressed?'pressed':b.key===hovered?'hovered':'normal'
       const bg=b.danger?s.dangerButtonBg:b.primary?s.primaryButtonBg:s.secondaryButtonBg
@@ -167,18 +180,21 @@ export function paintDialog(context: PaintContext, popup: PopupContext, layout: 
           borderWidth: accent ? 0 : 1,
           borderRadius: s.buttonRadius,
         },
-        { interactive: true, pressed: state === 'pressed', highContrast: context.theme.contrastMode === 'high' },
+        {
+          theme: context.theme, interactive: true,
+          role: b.danger ? 'danger' : b.primary ? 'primary' : 'secondary',
+          pressed: state === 'pressed', hoverProgress: state === 'hovered' ? 1 : 0,
+          ...deriveComponentPolicy(context.theme).controlSurface,
+        },
       )
-      if (b.key === focused) {
-        const focusColor = contrastRatio(context.theme.focusBorder, fillColor, s.panelBg) >= 3
-          ? context.theme.focusBorder
-          : resolveContrastText(context.theme, fillColor, resolveTextColor(fg, state), s.panelBg)
-        dl.focusHalo(b.x, b.y, b.w, b.h, focusColor, s.buttonRadius, {
-          inset: accent ? 1.5 : 0.5,
-          ringWidth: accent ? 2 : 1.5,
-          haloWidth: accent ? 3 : 3.5,
-          haloAlpha: accent ? 0.24 : 0.2,
-        })
+      if (b.key === focused && deriveComponentPolicy(context.theme).control === 'satin' &&
+          !layout.scrollAll && layout.padding >= 4 && s.buttonSpacing >= 6) {
+        // Measure contrast against the panel: the gap keeps the ring off the fill.
+        const ink = ensureContrastColor(context.theme.focusBorder, s.panelBg, 3, context.theme.surfacePanel)
+        paintControlFocus(dl, context.theme, ink, b.x - 3, b.y - 3, b.w + 6, b.h + 6,
+          s.buttonRadius + 3, undefined, true)
+      } else if (b.key === focused) {
+        paintControlFocus(dl, context.theme, context.theme.focusBorder, b.x, b.y, b.w, b.h, s.buttonRadius, fillColor)
       }
       b.lines.forEach((line,i)=>dl.fillText(line,b.x+b.w/2,b.y+(b.h-b.lines.length*layout.lineHeight)/2+(i+.5)*layout.lineHeight,resolveTextColor(fg,state),s.fontSize,s.fontFamily,'center','middle',500))
     }

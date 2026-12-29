@@ -1,5 +1,7 @@
 # DirectSurface documentation
 
+[Upgrade from 0.6 to 0.7](migration-0.7.md) · [Earlier 0.6 changes](migration-0.6.md)
+
 These pages describe the public `directsurface` package and the source repository that builds it.
 
 1. [Getting started](getting-started.md) — install, mount a Canvas, and run the component showcase.
@@ -9,7 +11,7 @@ These pages describe the public `directsurface` package and the source repositor
 5. [Common controls](controls.md) — text, button, input, and grid examples.
 6. [Component catalog](components.md) — render classes exported by the package entry.
 7. [DevTools](devtools.md) — inspection, responsive panes and diagnostic snapshots.
-8. [Detailed component guides](components/README.md) — 85 migrated component guides plus one foundation/diagnostics guide, covering the public render exports.
+8. [Detailed component guides](components/README.md) — 83 migrated component guides plus one foundation/diagnostics guide, covering the public render exports.
 9. [Document links and navigation](document-navigation.md) — restore a task or workspace tab, bind a query field and update document parameters.
 
 ## Browser utilities
@@ -17,7 +19,7 @@ These pages describe the public `directsurface` package and the source repositor
 Import the following APIs from `directsurface`. The same package includes their TypeScript declarations.
 
 - [Command dispatch](components/command/command-button.md) covers `CommandManager.executeFromUI()` and handling a rejected `execute()`.
-- [Property display](components/data/property-grid.md) explains `formatPropertyValue()`. [Markdown navigation](components/visualization/markdown-viewer.md) covers `normalizeMarkdownAnchor()`.
+- [Property display](components/data/property-grid.md) explains `formatPropertyValue()`.
 - [Text measurement](components/basic/text.md) covers `canvasTextMeasurer()`. [Image ownership](components/visualization/image-preview.md) covers `intrinsicImageSize`, `drawableImageBrand`, `isDrawableImage` and the `DrawableImage`, `ImageLoader`, `ImageLoadResult` and `ImageRequest` types.
 - [Lifecycle](lifecycle.md) covers file reads, context keys, `DisposableBag.register()`, `captureDocumentGuard()` and `DrawList.chevron()`.
 

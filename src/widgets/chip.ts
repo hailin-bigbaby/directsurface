@@ -1,3 +1,4 @@
+import { surfaceFinish } from '../rendering/surface_material'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
 import { DrawList } from '../rendering/draw_list'
@@ -7,12 +8,11 @@ import type { BoxConstraints, LayoutContext, Offset, Rect } from '../core/render
 import { RenderObject, constrainSize } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import {
-  deriveChipStyle,
+  deriveBadgeStyle, deriveChipStyle, ensureContrastColor,
   resolveBgColor,
   resolveTextColor,
-  type ChipStyleTokens,
 } from '../theme/component_styles'
-import type { ResolvedTheme } from '../theme/theme'
+import { lerpColor, type Color, type ResolvedTheme } from '../theme/theme'
 import { paintIconGlyph } from './icon'
 import { FocusableControl, paintFocusRing } from './focusable_control'
 import { FocusManager } from '../core/focus_manager'
@@ -28,7 +28,11 @@ export interface MeasureChipOptions {
   height?: number
 }
 
+export type ChipTone = 'neutral' | 'primary' | 'violet' | 'success' | 'warning' | 'danger'
+
 export interface PaintChipOptions {
+  tone?: ChipTone
+  backdrop?: Color
   label: string
   rect: Rect
   removable?: boolean
@@ -42,6 +46,15 @@ export interface PaintChipOptions {
   focused?: boolean
 }
 
+function removeTarget(theme: ResolvedTheme, width: number, height: number): Rect {
+  const { closeIconSize, paddingX, closeGap } = deriveChipStyle(theme)
+  const margin = Math.max(0, Math.min(3, closeGap, paddingX))
+  const w = Math.min(width, closeIconSize + 2 * margin)
+  const h = Math.min(height, closeIconSize + 2 * margin)
+  const x = Math.max(0, width - paddingX - closeIconSize - margin)
+  return { x, y: (height - h) / 2, width: w, height: h }
+}
+
 export function measureChipLayout(
   theme: ResolvedTheme,
   label: string,
@@ -52,14 +65,7 @@ export function measureChipLayout(
   const labelWidth = Math.ceil(TextMeasurer.measureWidth(label, style.fontSize, style.fontFamily))
   const removableWidth = options.removable ? style.closeGap + style.closeIconSize : 0
   const width = labelWidth + style.paddingX * 2 + removableWidth
-  const removeRect = options.removable
-    ? {
-        x: width - style.paddingX - style.closeIconSize,
-        y: (height - style.closeIconSize) / 2,
-        width: style.closeIconSize,
-        height: style.closeIconSize,
-      }
-    : null
+  const removeRect = options.removable ? removeTarget(theme, width, height) : null
   return { width, height, removeRect }
 }
 
@@ -67,8 +73,12 @@ export function paintChip(
   context: PaintContext,
   options: PaintChipOptions,
 ): { removeRect: Rect | null } {
+  return paintChipContent(context, options)
+}
+
+export function paintChipContent(context: PaintContext, options: PaintChipOptions, cell?: DrawList): { removeRect: Rect | null } {
   const style = deriveChipStyle(context.theme)
-  const dl = new DrawList(context)
+  const dl = cell ?? new DrawList(context)
   const pressed = options.removePressed || options.pressed
   const hovered = options.hovered || options.removeHovered
   const state = {
@@ -79,10 +89,20 @@ export function paintChip(
     focused: options.focused && FocusManager.keyboardFocusVisible,
   }
   const bgSet = options.selected ? style.selectedBg : style.defaultBg
-  const bg = resolveBgColor(bgSet, state)
-  const border = resolveBgColor(style.borderColor, state)
-  const textColor = resolveTextColor(style.textColor, state)
-  const radius = Math.min(style.radius, options.rect.height / 2)
+  const { theme } = context
+  const tone = options.tone
+  const semantic = !options.disabled && theme.contrastMode !== 'high' && tone && tone !== 'neutral' ? tone : undefined
+  const status = semantic && semantic !== 'violet' ? deriveBadgeStyle(theme).statuses[semantic] : undefined
+  const ink = semantic === 'violet' ? lerpColor(theme.textAccent, theme.accentDanger, 0.4) : status?.subtleText
+  const bg = !ink ? resolveBgColor(bgSet, state)
+    : !hovered && !pressed && status ? status.subtleBg
+    : lerpColor(status?.subtleBg ?? theme.surfacePanel, ink, pressed ? 0.23 : hovered ? 0.15 : 0.14)
+  const border = !ink ? resolveBgColor(style.borderColor, state)
+    : status && !hovered ? status.subtleBorder : { ...ink, a: hovered ? 0.62 : 0.32 }
+  const preferred = ink ?? resolveTextColor(style.textColor, state)
+  const textColor = (ink || options.backdrop || options.selected) && !options.disabled
+    ? ensureContrastColor(preferred, bg, 4.65, options.backdrop ?? theme.surfacePanel) : preferred
+  const radius = Math.min(ink ? theme.frameRounding : style.radius, options.rect.height / 2)
 
   dl.fillAndStrokeRect(
     options.rect.x,
@@ -93,19 +113,20 @@ export function paintChip(
     border,
     options.removePressed ? 1.5 : style.borderWidth,
     radius,
+    cell ? undefined : surfaceFinish(context.theme, pressed ? 'inset' : 'elevated', options.disabled),
   )
 
   const textX = options.centerLabel
     ? options.rect.x + options.rect.width / 2
     : options.rect.x + style.paddingX
-  const removeRect = options.removable
-    ? {
-        x: options.rect.x + Math.max(style.paddingX, options.rect.width - style.paddingX - style.closeIconSize),
-        y: options.rect.y + (options.rect.height - style.closeIconSize) / 2,
-        width: style.closeIconSize,
-        height: style.closeIconSize,
-      }
-    : null
+  const target = options.removable ? removeTarget(theme, options.rect.width, options.rect.height) : null
+  const icon = target ? Math.min(style.closeIconSize, target.width, target.height) : 0
+  const removeRect = target && icon > 0 ? {
+    x: options.rect.x + target.x + (target.width - icon) / 2,
+    y: options.rect.y + target.y + (target.height - icon) / 2,
+    width: icon,
+    height: icon,
+  } : null
   const removeReservedWidth = removeRect
     ? Math.max(0, options.rect.x + options.rect.width - (removeRect.x - style.closeGap))
     : 0
@@ -123,13 +144,19 @@ export function paintChip(
     align: options.centerLabel ? 'center' : 'left',
   })
 
-  if (options.removable) {
+  if (removeRect) {
+    const feedback = !options.disabled && theme.contrastMode !== 'high'
+    if (feedback && (options.removeHovered || options.removePressed)) {
+      const radius = Math.min(removeRect.width / 2 + 2, options.rect.height / 2 - 1)
+      if (radius > 0) dl.fillCircle(removeRect.x + removeRect.width / 2, removeRect.y + removeRect.height / 2,
+        radius, { ...textColor, a: options.removePressed ? 0.21 : 0.12 })
+    }
     paintIconGlyph(context, {
       name: 'close',
-      x: removeRect!.x,
-      y: removeRect!.y,
-      size: removeRect!.width,
-      color: options.removeHovered || options.removePressed ? border : textColor,
+      x: removeRect.x,
+      y: removeRect.y,
+      size: removeRect.width,
+      color: !feedback && !ink && (options.removeHovered || options.removePressed) ? border : textColor,
     })
   }
 
@@ -141,16 +168,18 @@ export function paintChip(
       options.rect.y,
       options.rect.width,
       options.rect.height,
-      Math.min(style.radius, options.rect.height / 2),
+      radius, bg,
     )
   }
 
-  return { removeRect }
+  if (!target || !removeRect) return { removeRect: null }
+  return { removeRect: { ...target, x: options.rect.x + target.x, y: options.rect.y + target.y } }
 }
 
 export class RenderChip extends FocusableControl implements InteractiveRenderObject {
   static override debugTypeName = 'RenderChip'
   label: string
+  readonly tone?: ChipTone
   selected: boolean
   removable: boolean
   onClick?: () => void
@@ -163,6 +192,7 @@ export class RenderChip extends FocusableControl implements InteractiveRenderObj
 
   constructor(options: {
     label: string
+    tone?: ChipTone
     selected?: boolean
     removable?: boolean
     disabled?: boolean
@@ -171,6 +201,7 @@ export class RenderChip extends FocusableControl implements InteractiveRenderObj
   }) {
     super({ disabled: options.disabled ?? false })
     this.label = options.label
+    this.tone = options.tone
     this.selected = options.selected ?? false
     this.removable = options.removable ?? false
     this.onClick = options.onClick
@@ -198,6 +229,7 @@ export class RenderChip extends FocusableControl implements InteractiveRenderObj
   performPaint(context: PaintContext, offset: Offset): void {
     paintChip(context, {
       label: this.label,
+      tone: this.tone,
       rect: { x: offset.x, y: offset.y, width: this.size.width, height: this.size.height },
       removable: this.removable,
       selected: this.selected,
@@ -286,17 +318,9 @@ export class RenderChip extends FocusableControl implements InteractiveRenderObj
 
   private _hitRemove(position: Offset): boolean {
     if (!this.removable) return false
-    const style = deriveChipStyle(this.currentTheme)
-    const global = this.globalOffset
-    const removeRect = {
-      x: global.x + Math.max(style.paddingX, this.size.width - style.paddingX - style.closeIconSize),
-      y: global.y + (this.size.height - style.closeIconSize) / 2,
-      width: style.closeIconSize,
-      height: style.closeIconSize,
-    }
-    return position.x >= removeRect.x &&
-      position.x <= removeRect.x + removeRect.width &&
-      position.y >= removeRect.y &&
-      position.y <= removeRect.y + removeRect.height
+    const target = removeTarget(this.currentTheme, this.size.width, this.size.height)
+    const x = position.x - this.globalOffset.x
+    const y = position.y - this.globalOffset.y
+    return x >= target.x && x <= target.x + target.width && y >= target.y && y <= target.y + target.height
   }
 }

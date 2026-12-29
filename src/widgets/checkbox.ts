@@ -1,3 +1,6 @@
+import { paintMarkFocus } from '../rendering/focus_ring'
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { deriveComponentPolicy } from '../theme/component_policy'
 // Checkbox: ImGui 风格复选框
 
 import { DrawList } from '../rendering/draw_list'
@@ -21,7 +24,8 @@ import {
   resolveTextColor,
 } from '../theme/component_styles'
 import { DefaultThemeMotion, resolveThemeMotion } from '../theme/theme'
-import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } from './focusable_control'
+import { FocusableControl, type ControlInteractionSnapshot } from './focusable_control'
+import { paintCheckboxBox, selectionPaintBounds } from './surface_appearance'
 import {
   ValueEditorEventEmitter,
   type ValueEditor,
@@ -64,12 +68,12 @@ export class RenderCheckbox extends FocusableControl implements
     this.label = opts.label
     this.onChange = opts.onChange
 
-    this._checkAnim = new AnimationController({
+    this._checkAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'normalDuration', {
       initialValue: (opts.checked || opts.indeterminate) ? 1 : 0,
       duration: DefaultThemeMotion.normalDuration,
       curve: Curves.easeOut,
     })
-    this._hoverAnim = new AnimationController({ duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
+    this._hoverAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'fastDuration', { duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
     this._checkAnim.addListener(() => this.markNeedsPaint())
     this._hoverAnim.addListener(() => this.markNeedsPaint())
   }
@@ -132,6 +136,10 @@ export class RenderCheckbox extends FocusableControl implements
     }
   }
 
+  override get paintBounds() {
+    return selectionPaintBounds(super.paintBounds)
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
     const motion = resolveThemeMotion(context.theme)
     this._checkAnim.duration = motion.normalDuration
@@ -156,9 +164,20 @@ export class RenderCheckbox extends FocusableControl implements
       ? rawBorder.a
       : rawBorder.a * Math.max(0, 1 - this._checkAnim.value)
     const borderColor = borderAlpha > 0.01 ? { ...rawBorder, a: borderAlpha } : undefined
-    dl.fillAndStrokeRect(x, y, boxSize, boxSize, bg, borderColor, 1, s.borderRadius)
-    if (this.isFocused && !this.isDisabled) {
-      paintFocusRing(dl, context.theme.focusBorder, x, y, boxSize, boxSize, s.borderRadius)
+    paintCheckboxBox(
+      dl,
+      { x, y, width: boxSize, height: boxSize },
+      { background: bg, border: borderColor, borderWidth: 1, borderRadius: s.borderRadius },
+      {
+        checkedProgress: this._checkAnim.value,
+        uncheckedBackground: uncheckedBg,
+        disabled: this.isDisabled,
+        ...deriveComponentPolicy(context.theme).controlSurface,
+        glow: true,
+      },
+    )
+    if (this.isFocusVisible && !this.isDisabled) {
+      paintMarkFocus(dl, context.theme, x, y, boxSize, boxSize, s.borderRadius)
     }
     if (this._checkAnim.value > 0) {
       const markColor = {

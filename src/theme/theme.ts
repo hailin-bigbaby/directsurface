@@ -1,5 +1,6 @@
 // Theme: ImGui 风格颜色表 + 几何参数
 
+import { deriveComponentPolicy, validateComponentPolicy, type ComponentPolicy } from './component_policy'
 import { isCompiledTheme, markThemeAsCompiled } from './theme_registry'
 
 export interface Color {
@@ -135,6 +136,8 @@ export function lerpColor(a: Color, b: Color, t: number): Color {
 export type ThemeContrastMode = 'normal' | 'high'
 
 interface ResolvedThemeShape {
+  readonly components?: ComponentPolicy
+  readonly surfaceTreatment?: 'standard' | 'polished'
   // Rendering policy
   contrastMode: ThemeContrastMode
 
@@ -254,6 +257,10 @@ interface ResolvedThemeShape {
   editor: ThemeEditorTokens
   chart: ThemeChartTokens
   syntax: ThemeSyntaxTokens
+}
+
+export function usesPolishedSurfaces(theme: ResolvedTheme, disabled = false): boolean {
+  return theme.surfaceTreatment === 'polished' && theme.contrastMode !== 'high' && !disabled
 }
 
 export type ResolvedTheme = Readonly<Omit<ResolvedThemeShape,
@@ -592,8 +599,10 @@ export function resolveThemeRadius(theme: ResolvedTheme): ThemeRadiusTokens {
   return theme.radius
 }
 
+const noMotion = Object.freeze({ fastDuration: 0, normalDuration: 0, slowDuration: 0 })
+
 export function resolveThemeMotion(theme: ResolvedTheme): ThemeMotionTokens {
-  return theme.motion
+  return theme.components?.motion === 'none' ? noMotion : theme.motion
 }
 
 export function resolveThemeElevation(theme: ResolvedTheme): ThemeElevationTokens {
@@ -653,7 +662,11 @@ export function themeMetricSignature(theme: ResolvedTheme): string {
     : undefined
   if (cached) return cached
   const metrics = Object.fromEntries(ThemeMetricKeys.map(key => [key, theme[key]]))
-  const signature = stableThemeValue({ metrics, typography: theme.typography, radius: theme.radius })
+  const components = deriveComponentPolicy(theme).metrics
+  // Preserve the existing signature for the default layout, including equivalent explicit overrides.
+  const defaults = components.slider === 'standard' && components.treeCheckbox === 'after' && components.treeWeight === 400
+    && components.badgeDotSize === Math.max(8, theme.framePadding + 4)
+  const signature = stableThemeValue({ metrics, ...(defaults ? {} : { components }), typography: theme.typography, radius: theme.radius })
   if (isCompiledTheme(theme)) frozenThemeMetricSignatures.set(theme, signature)
   return signature
 }
@@ -764,6 +777,10 @@ function assertResolvedThemeStructure(theme: ResolvedTheme): void {
   assertColorTokenGroup<ResolvedThemeShape>(theme, '', rootColorTokens)
   assertPrimitiveTokenGroup<ResolvedThemeShape, number>(theme, '', rootNumberTokens, 'number')
   assertPrimitiveTokenGroup<ResolvedThemeShape, string>(theme, '', rootStringTokens, 'string')
+  if (theme.components !== undefined) validateComponentPolicy(theme.components)
+  if (theme.surfaceTreatment !== undefined && theme.surfaceTreatment !== 'standard' && theme.surfaceTreatment !== 'polished') {
+    throw new TypeError('Invalid theme surface treatment')
+  }
   if (theme.contrastMode !== 'normal' && theme.contrastMode !== 'high') {
     throw new TypeError('Theme token "contrastMode" must be "normal" or "high".')
   }
@@ -879,13 +896,17 @@ export function compileTheme(
     ...withoutUndefined(definition.radius ?? {}),
   }
   const rootDefinition = withoutUndefined(definition)
+  if (definition.components !== undefined) validateComponentPolicy(definition.components)
   const composed: ResolvedTheme = {
     ...base,
     ...rootDefinition,
+    ...(definition.components !== undefined
+      ? { components: { ...base.components, ...withoutUndefined(definition.components) } }
+      : {}),
     typography,
     radius,
     motion: {
-      ...resolveThemeMotion(base),
+      ...base.motion,
       ...withoutUndefined(definition.motion ?? {}),
     },
     elevation: {

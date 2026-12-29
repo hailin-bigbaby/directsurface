@@ -1,3 +1,4 @@
+import { textMatcher, normalizeSearchTextWithOffsets, originalRangeForNormalizedMatch, normalizedOffsetAtOrAfter } from './text_matcher'
 import { isGraphemeBoundary, nextGraphemeBoundary, previousGraphemeBoundary } from '../core/grapheme'
 import {
   LineArrayTextDocument,
@@ -584,29 +585,11 @@ export class PlainTextEditorController {
     if (query.length === 0) return []
     const lineIndex = Math.max(0, Math.min(this.document.lineCount - 1, Math.floor(line)))
     const text = this.document.getLine(lineIndex)
-    const needle = normalizeSearchTextWithOffsets(query, options.caseSensitive).value
-    const visibleStart = Math.max(0, Math.min(text.length, Math.floor(options.startColumn ?? 0)))
-    const visibleEnd = Math.max(visibleStart, Math.min(text.length, Math.ceil(options.endColumn ?? text.length)))
-    const source = normalizeSearchTextWithOffsets(text, options.caseSensitive)
-    const matches: PlainTextSearchMatch[] = []
-    let start = 0
-    let lastRangeKey = ''
-    while (start <= source.value.length - needle.length) {
-      const localColumn = source.value.indexOf(needle, start)
-      if (localColumn < 0) break
-      start = localColumn + Math.max(1, needle.length)
-      const range = originalRangeForNormalizedMatch(source, localColumn, needle.length)
-      if (!range || range.end <= visibleStart || range.start >= visibleEnd) continue
-      const rangeKey = `${range.start}:${range.end}`
-      if (rangeKey === lastRangeKey) continue
-      lastRangeKey = rangeKey
-      matches.push({
-        start: { line: lineIndex, column: range.start },
-        end: { line: lineIndex, column: range.end },
-        text: text.slice(range.start, range.end),
-      })
-    }
-    return matches
+    return textMatcher(query, options.caseSensitive)(text, options).map(range => ({
+      start: { line: lineIndex, column: range.start },
+      end: { line: lineIndex, column: range.end },
+      text: text.slice(range.start, range.end),
+    }))
   }
 
   private _invalidateAfterEdit(firstChangedLine: number): void {
@@ -838,61 +821,6 @@ function positionInReplacement(startLine: number, text: string, offset: number):
     }
   }
   return { line, column }
-}
-
-interface NormalizedSearchText {
-  value: string
-  originalStarts: number[]
-  originalEnds: number[]
-}
-
-function normalizeSearchTextWithOffsets(text: string, caseSensitive?: boolean): NormalizedSearchText {
-  const parts: string[] = []
-  const originalStarts: number[] = []
-  const originalEnds: number[] = []
-  let offset = 0
-  while (offset < text.length) {
-    const codePoint = text.codePointAt(offset)!
-    const character = String.fromCodePoint(codePoint)
-    const end = offset + character.length
-    const normalized = caseSensitive ? character : foldSearchCharacter(character)
-    parts.push(normalized)
-    for (let index = 0; index < normalized.length; index += 1) {
-      originalStarts.push(offset)
-      originalEnds.push(end)
-    }
-    offset = end
-  }
-
-  return { value: parts.join(''), originalStarts, originalEnds }
-}
-
-function foldSearchCharacter(character: string): string {
-  return character.toLowerCase().replace(/\u03c2/g, '\u03c3')
-}
-
-function normalizedOffsetAtOrAfter(source: NormalizedSearchText, originalOffset: number): number {
-  let low = 0
-  let high = source.originalStarts.length
-  while (low < high) {
-    const middle = (low + high) >>> 1
-    if (source.originalStarts[middle]! < originalOffset) low = middle + 1
-    else high = middle
-  }
-  return low
-}
-
-function originalRangeForNormalizedMatch(
-  source: NormalizedSearchText,
-  normalizedStart: number,
-  normalizedLength: number,
-): { start: number; end: number } | null {
-  if (normalizedLength <= 0 || normalizedStart < 0) return null
-  const normalizedEnd = normalizedStart + normalizedLength - 1
-  const start = source.originalStarts[normalizedStart]
-  const end = source.originalEnds[normalizedEnd]
-  if (start === undefined || end === undefined) return null
-  return { start, end }
 }
 
 function leadingSpacesToRemove(text: string, size: number): number {

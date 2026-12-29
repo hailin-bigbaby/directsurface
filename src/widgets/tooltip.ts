@@ -1,9 +1,14 @@
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { hintBackground, drawPopupPanel } from '../rendering/popup_painter'
+import { derivePopupStyle } from '../theme/component_styles'
+import type { ResolvedTheme, Color } from '../theme/theme'
 // Tooltip: 全局悬浮提示管理器
 // 任何组件 hover 时调用 TooltipManager.show()，绘制到 tooltip 层
 // 支持延迟显示、自动避边、淡入动画
 
 import { insetRect, intersectRects, rectsStrictlyIntersect } from '../core/geometry'
 import { DrawList } from '../rendering/draw_list'
+import { wrapMeasuredTextLines } from '../rendering/text_block_layout'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
 import type { PaintContext } from '../rendering/paint_context'
@@ -166,7 +171,7 @@ export class TooltipManager extends PopupShell {
 
   constructor() {
     super()
-    this._fadeAnim = new AnimationController({ duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
+    this._fadeAnim = createInteractionTransition(() => PopupManager.instance.contextFor(this), 'fastDuration', { duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
     this._fadeAnim.addListener(() => OverlayInvalidator.instance.requestPaint())
     this._disposables.addDisposable(this._fadeAnim)
   }
@@ -370,61 +375,60 @@ export class TooltipManager extends PopupShell {
     }
   }
 
+  private _pointerRect(context: PopupContext, width: number, height: number): Rect {
+    const viewport = popupViewportRect(context)
+    const point = this._targetPos
+    const target = this._pointerTarget as Partial<RenderObject> | undefined
+    const offset = target?.globalOffset
+    const size = target?.size
+    const anchored = offset && size && point.y >= offset.y && point.y <= offset.y + size.height
+    const below = anchored ? offset.y + size.height + 6 : point.y + 14
+    const above = (anchored ? offset.y - 6 : point.y - 4) - height
+    const bottom = viewport.y + viewport.height - 4
+    const y = below + height <= bottom ? below : above >= viewport.y + 4 ? above
+      : point.y + 14 + height <= bottom ? point.y + 14 : point.y - 4 - height
+    const x = point.x + 14 + width <= viewport.x + viewport.width - 4 ? point.x + 14 : point.x - width - 4
+    return clampRectToPopupViewport({ x, y, width, height }, context, 4)
+  }
+
   private _paintTextTooltip(context: PaintContext, alpha: number): void {
     if (typeof this._content !== 'string') return
 
     const popupContext = PopupManager.instance.context
     const dl = new DrawList(context)
     const t = popupContext.theme
-    const elevation = resolveThemeElevation(t)
     const padding = t.framePadding
     const fontSize = t.fontSize * 0.9
 
-    const lines = this._content.split(/\r\n?|\n/)
-    const lineGap = lines.length > 1 ? Math.max(2, fontSize * 0.35) : 0
-    const textBlockH = fontSize * lines.length + lineGap * (lines.length - 1)
-
-    // 测量文字宽度
+    const maxTextW = popupContext.viewport.width - 8 - padding * 2
+    const maxBoxH = popupContext.viewport.height - 8
+    if (maxTextW <= 0 || maxBoxH <= 0) return
     const ctx = context.ctx
     ctx.save()
     ctx.font = `${fontSize}px ${t.fontFamily}`
-    const textW = Math.max(...lines.map(line => ctx.measureText(line).width), 0)
+    let lines = this._content.split(/\r\n?|\n/)
+    const measure = (line: string) => ctx.measureText(line).width
+    let textW = lines.reduce((w, line) => Math.max(w, measure(line)), 0)
+    if (textW > maxTextW) {
+      lines = wrapMeasuredTextLines(this._content, maxTextW, measure)
+      textW = maxTextW
+    }
     ctx.restore()
 
+    const lineGap = lines.length > 1 ? Math.max(2, fontSize * 0.35) : 0
+    const textBlockH = fontSize * lines.length + lineGap * (lines.length - 1)
     const boxW = textW + padding * 2
-    const boxH = textBlockH + padding * 2
+    const boxH = Math.min(maxBoxH, textBlockH + padding * 2)
 
-    // 计算位置（鼠标右下方，避免超出边界）
-    const offset = 14
-    let bx = this._targetPos.x + offset
-    let by = this._targetPos.y + offset
+    const { x: bx, y: by } = this._pointerRect(popupContext, boxW, boxH)
 
-    if (bx + boxW > (popupContext.viewport.x ?? 0) + popupContext.viewport.width - 4) bx = this._targetPos.x - boxW - 4
-    if (by + boxH > (popupContext.viewport.y ?? 0) + popupContext.viewport.height - 4) by = this._targetPos.y - boxH - 4
-    const textRect = clampRectToPopupViewport({ x: bx, y: by, width: boxW, height: boxH }, popupContext, 4)
-    bx = textRect.x
-    by = textRect.y
-
-    dl.outerShadow(
-      bx,
-      by,
-      boxW,
-      boxH,
-      elevation.popupShadowBlur,
-      { ...elevation.popupShadowColor, a: elevation.popupShadowColor.a * alpha },
-      t.frameRounding,
-      elevation.popupShadowOffsetX,
-      elevation.popupShadowOffsetY,
-    )
-
-    // 背景
-    const bg = { ...t.surfacePopup, a: t.surfacePopup.a * alpha }
-    dl.fillRect(bx, by, boxW, boxH, bg, t.frameRounding)
-    dl.strokeRect(bx, by, boxW, boxH, { ...t.borderPanel, a: t.borderPanel.a * alpha }, 1, t.frameRounding)
+    paintTooltipPanel(dl, t, alpha, bx, by, boxW, boxH)
 
     // 文字
     const firstLineY = by + padding + fontSize / 2
+    dl.pushClip(bx, by, boxW, boxH)
     for (let index = 0; index < lines.length; index += 1) {
+      if (firstLineY + index * (fontSize + lineGap) >= by + boxH) break
       dl.fillText(
         lines[index] ?? '',
         bx + padding,
@@ -436,6 +440,7 @@ export class TooltipManager extends PopupShell {
         'middle',
       )
     }
+    dl.popClip()
   }
 
   private _paintRichTooltip(context: PaintContext, alpha: number): void {
@@ -443,14 +448,14 @@ export class TooltipManager extends PopupShell {
     const popupContext = PopupManager.instance.context
     const dl = new DrawList(context)
     const t = popupContext.theme
-    const elevation = resolveThemeElevation(t)
     const padding = t.framePadding * 1.5
     const viewportPadding = 4
-    const maxBoxW = Math.max(120, Math.min(360, popupContext.viewport.width - viewportPadding * 2))
-    const maxBoxH = Math.max(40, popupContext.viewport.height - viewportPadding * 2)
+    const maxBoxW = Math.min(360, popupContext.viewport.width - viewportPadding * 2)
+    const maxBoxH = popupContext.viewport.height - viewportPadding * 2
+    if (Math.min(maxBoxW, maxBoxH) <= padding * 2) return
     const content = this._ensureRichContent()
-    const maxContentW = Math.max(80, maxBoxW - padding * 2)
-    const maxContentH = Math.max(20, maxBoxH - padding * 2)
+    const maxContentW = maxBoxW - padding * 2
+    const maxContentH = maxBoxH - padding * 2
 
     content.layout({
       minWidth: 0,
@@ -461,29 +466,9 @@ export class TooltipManager extends PopupShell {
 
     const boxW = Math.min(maxBoxW, content.size.width + padding * 2)
     const boxH = Math.min(maxBoxH, content.size.height + padding * 2)
-    const offset = 14
-    let bx = this._targetPos.x + offset
-    let by = this._targetPos.y + offset
+    const { x: bx, y: by } = this._pointerRect(popupContext, boxW, boxH)
 
-    if (bx + boxW > (popupContext.viewport.x ?? 0) + popupContext.viewport.width - viewportPadding) bx = this._targetPos.x - boxW - viewportPadding
-    if (by + boxH > (popupContext.viewport.y ?? 0) + popupContext.viewport.height - viewportPadding) by = this._targetPos.y - boxH - viewportPadding
-    const richRect = clampRectToPopupViewport({ x: bx, y: by, width: boxW, height: boxH }, popupContext, viewportPadding)
-    bx = richRect.x
-    by = richRect.y
-
-    dl.outerShadow(
-      bx,
-      by,
-      boxW,
-      boxH,
-      elevation.popupShadowBlur,
-      { ...elevation.popupShadowColor, a: elevation.popupShadowColor.a * alpha },
-      t.frameRounding,
-      elevation.popupShadowOffsetX,
-      elevation.popupShadowOffsetY,
-    )
-    dl.fillRect(bx, by, boxW, boxH, { ...t.surfacePopup, a: t.surfacePopup.a * alpha }, t.frameRounding)
-    dl.strokeRect(bx, by, boxW, boxH, { ...t.borderPanel, a: t.borderPanel.a * alpha }, 1, t.frameRounding)
+    paintTooltipPanel(dl, t, alpha, bx, by, boxW, boxH)
     context.ctx.save()
     const previousAlpha = typeof context.ctx.globalAlpha === 'number' ? context.ctx.globalAlpha : 1
     context.ctx.globalAlpha = previousAlpha * alpha
@@ -589,19 +574,7 @@ export class TooltipManager extends PopupShell {
       placement: resolved.placement,
     }
     const dl = new DrawList(context)
-    dl.outerShadow(
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height,
-      elevation.popupShadowBlur,
-      { ...elevation.popupShadowColor, a: elevation.popupShadowColor.a * alpha },
-      t.frameRounding,
-      elevation.popupShadowOffsetX,
-      elevation.popupShadowOffsetY,
-    )
-    dl.fillRect(rect.x, rect.y, rect.width, rect.height, { ...t.surfacePopup, a: t.surfacePopup.a * alpha }, t.frameRounding)
-    dl.strokeRect(rect.x, rect.y, rect.width, rect.height, { ...t.borderPanel, a: t.borderPanel.a * alpha }, 1, t.frameRounding)
+    paintTooltipPanel(dl, t, alpha, rect.x, rect.y, rect.width, rect.height)
     context.ctx.save()
     const previousAlpha = typeof context.ctx.globalAlpha === 'number' ? context.ctx.globalAlpha : 1
     context.ctx.globalAlpha = previousAlpha * alpha
@@ -813,4 +786,21 @@ export class TooltipTarget {
   }
 
   set text(v: TooltipContent) { this._content = v }
+}
+
+function paintTooltipPanel(
+  dl: DrawList, theme: ResolvedTheme, alpha: number, x: number, y: number, w: number, h: number,
+): void {
+  const popup = derivePopupStyle(theme)
+  const fade = (color: Color) => ({ ...color, a: color.a * alpha })
+  drawPopupPanel(dl, x, y, w, h, {
+    ...popup,
+    borderRadius: theme.frameRounding,
+    bgColor: fade(hintBackground(theme)),
+    borderColor: fade(popup.borderColor),
+    shadowBlur: popup.material === 'elevated' ? Math.min(popup.shadowBlur, 10) : popup.shadowBlur,
+    shadowOffsetY: popup.material === 'elevated' ? Math.min(popup.shadowOffsetY, 3) : popup.shadowOffsetY,
+    shadowColor: fade(popup.shadowColor),
+    topHighlightColor: popup.topHighlightColor && fade(popup.topHighlightColor),
+  })
 }

@@ -10,6 +10,8 @@ import { RenderObject } from './render_object'
 import { ClipboardController, isCopyShortcut, isCopyableSelection } from './clipboard'
 
 export interface Focusable {
+  /** Composite editors can keep the pointer target stationary while taking focus. */
+  readonly revealOnPointerFocus?: boolean
   focusIn(): void
   focusOut(): void
   readonly isFocused: boolean
@@ -802,7 +804,8 @@ export class FocusManager {
       }
     }
     scope.setFocus(widget)
-    if (scope.current === widget && widget instanceof RenderObject) {
+    const reveal = this._inputModality !== 'pointer' || widget.revealOnPointerFocus !== false
+    if (reveal && scope.current === widget && widget instanceof RenderObject) {
       // Scroll containers own their reveal geometry; focus only requests visibility.
       let ancestor = widget.parent
       while (ancestor) {

@@ -1,3 +1,6 @@
+import { paintFocusOutline } from '../rendering/focus_ring'
+import { isImeCompositionKey } from '../core/keyboard_event'
+import { colorPickerLayout } from './color_picker_layout'
 import { colorToHex, parseHexColor } from '../rendering/paint_color'
 import { pointInRect } from '../core/geometry'
 import type { RenderBoxOptions } from '../layout/render_box'
@@ -8,6 +11,7 @@ import type { RenderBoxOptions } from '../layout/render_box'
 
 import { DrawList, prepareCircleShadow } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
+import { paintFormFieldShell } from './form_field_shell'
 import { rgba, type ResolvedTheme, type Color } from '../theme/theme'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
@@ -15,7 +19,7 @@ import { RenderObject } from '../core/render_object'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
-import { PopupManager, clampXToPopupViewport, clampYToPopupViewport, type Popup, type PopupContext } from '../core/popup_manager'
+import { PopupManager, type Popup, type PopupContext } from '../core/popup_manager'
 import { PopupRenderNode } from '../core/popup_render_surface'
 import { TextMeasurer } from '../core/text_measurer'
 import { PopupSurfaceShell } from '../core/popup_shell'
@@ -29,19 +33,16 @@ import {
 } from '../core/popup_anchor'
 import {
   deriveColorPickerStyle,
-  derivePopupStyle,
   deriveTextInputStyle,
   resolveBgColor,
   resolveContrastText,
-  resolveTextColor,
   type ColorPickerStyleTokens,
-  type PopupStyleTokens,
   type TextInputStyleTokens,
 } from '../theme/component_styles'
-import { drawPopupPanel } from '../rendering/popup_painter'
+import { drawPopupPanel, paintPickerFooterButtons } from '../rendering/popup_painter'
 import { FocusableControl, type ControlInteractionSnapshot } from './focusable_control'
 import { formFieldPaintContext, type FormFieldStatus } from './form_field_shell'
-import { paintTriggerFieldShell } from './trigger_field_shell'
+import { paintTriggerFieldShell, triggerPaintBounds } from './trigger_field_shell'
 import {
   ValueEditorEventEmitter,
   type ValueEditor,
@@ -51,6 +52,18 @@ import {
 // ---- HSV 工具函数 ----
 
 interface HSV { h: number; s: number; v: number; a: number }
+
+// Called inside the swatch/track clip. Keep cells square at every aspect ratio.
+function paintTransparency(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  if (w <= 0 || h <= 0) return
+  const cell = h / 2
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(x, y, w, h)
+  ctx.fillStyle = '#aaa'
+  for (let column = 0; column < Math.ceil(w / cell); column++) {
+    ctx.fillRect(x + column * cell, y + (column % 2) * cell, cell, cell)
+  }
+}
 
 function sameColor(left: Color, right: Color): boolean {
   return left.r === right.r &&
@@ -72,6 +85,9 @@ function hsvToRgb(h: number, s: number, v: number): { r: number; g: number; b: n
   const rgb = lut[i]!
   return { r: Math.round(rgb[0] * 255), g: Math.round(rgb[1] * 255), b: Math.round(rgb[2] * 255) }
 }
+
+// The hue rail is independent of theme, selection, DPI and the drawing context.
+const hueStops = ['#ff0000', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff', '#ff0000'] as const
 
 function rgbToHsv(r: number, g: number, b: number): { h: number; s: number; v: number } {
   r /= 255; g /= 255; b /= 255
@@ -110,6 +126,7 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
   private _focusZone: FocusZone = 'sv'
   private _hexValue = '#FFFFFFFF'
   private _hexCursor = 1
+  private _selectHex = false
 
   private _onConfirm?: (color: Color) => boolean | void
   private _onCancel?: () => void
@@ -187,6 +204,11 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
   }
 
   private _confirm(tabDirection?: 1 | -1): boolean {
+    if (this._hexValue.length !== 9) {
+      this._setFocusZone('hex')
+      this.requestPopupPaint()
+      return false
+    }
     if (this._onConfirm?.(this._currentColor()) === false) {
       this.requestPopupPaint()
       return false
@@ -212,14 +234,14 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
   }
 
   onEscape(e: KeyboardEvent): boolean {
-    if (!this.visible) return false
+    if (!this.visible || isImeCompositionKey(e)) return false
     e.preventDefault()
     this._cancel()
     return true
   }
 
   onKeyDown(e: KeyboardEvent): boolean {
-    if (!this.visible) return false
+    if (!this.visible || isImeCompositionKey(e)) return false
     if (e.key === 'Tab') {
       if (this._onTab) {
         e.preventDefault()
@@ -254,6 +276,7 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
   }
 
   private _syncHexInput(): void {
+    this._selectHex = false
     this._hexValue = colorToHex(this._currentColor(), true).toUpperCase()
     this._hexCursor = Math.max(1, Math.min(this._hexCursor, this._hexValue.length - 1))
   }
@@ -274,6 +297,7 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     const zones: FocusZone[] = ['sv', 'hue', 'alpha', 'hex']
     const currentIndex = zones.indexOf(this._focusZone)
     const nextIndex = (currentIndex + delta + zones.length) % zones.length
+    this._selectHex = false
     this._focusZone = zones[nextIndex]!
     PopupManager.instance.requestPaint()
   }
@@ -299,6 +323,40 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
   }
 
   private _handleHexKey(e: KeyboardEvent): boolean {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault()
+      this._selectHex = true
+      this.requestPopupPaint()
+      return true
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return false
+    const digit = /^[0-9a-fA-F]$/.test(e.key)
+    const erase = e.key === 'Backspace' || e.key === 'Delete'
+    if (e.key === '#' || (this._selectHex && (digit || erase))) {
+      this._hexValue = '#'
+      this._hexCursor = 1
+    }
+    this._selectHex = false
+    if (this._hexValue.length < 9) {
+      if (digit || erase || e.key === '#') {
+        e.preventDefault()
+        const pos = this._hexCursor
+        if (digit) {
+          this._hexValue = this._hexValue.slice(0, pos) + e.key.toUpperCase() + this._hexValue.slice(pos)
+          this._hexCursor = Math.min(8, pos + 1)
+          if (this._hexValue.length === 9) this._applyColor(parseHexColor(this._hexValue)!)
+        } else if (erase) {
+          const at = e.key === 'Backspace' ? pos - 1 : pos
+          if (at >= 1) {
+            this._hexValue = this._hexValue.slice(0, at) + this._hexValue.slice(at + 1)
+            this._hexCursor = at
+          }
+        }
+        this.requestPopupPaint()
+        return true
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); return true }
+    }
     if (e.key === 'ArrowLeft') {
       e.preventDefault()
       this._hexCursor = Math.max(1, this._hexCursor - 1)
@@ -307,7 +365,7 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     }
     if (e.key === 'ArrowRight') {
       e.preventDefault()
-      this._hexCursor = Math.min(8, this._hexCursor + 1)
+      this._hexCursor = Math.min(8, this._hexValue.length, this._hexCursor + 1)
       PopupManager.instance.requestPaint()
       return true
     }
@@ -329,7 +387,7 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     }
     if (e.key === 'End') {
       e.preventDefault()
-      this._hexCursor = 8
+      this._hexCursor = Math.min(8, this._hexValue.length)
       PopupManager.instance.requestPaint()
       return true
     }
@@ -372,82 +430,17 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     PopupManager.instance.requestPaint()
   }
 
-  // 计算各区域 Y 坐标（单一来源，避免高度/位置不一致）
-  private _layout(popupContext: PopupContext = PopupManager.instance.context): {
-    style: ColorPickerStyleTokens
-    popupStyle: PopupStyleTokens
-    inputStyle: TextInputStyleTokens
-    svX: number; svY: number
-    hueY: number; alphaY: number; previewY: number; hexY: number; btnY: number
-    popH: number; popX: number; popY: number
-  } {
-    const style = deriveColorPickerStyle(popupContext.theme)
-    const popupStyle = derivePopupStyle(popupContext.theme)
-    const inputStyle = deriveTextInputStyle(popupContext.theme)
-    const pad = style.padding
-    const svSize = style.svSize
-    const barH = style.barHeight
-    const previewH = style.previewHeight
-    const inputH = inputStyle.height
-    const btnH = style.buttonHeight
-    const anchor = resolvePopupAnchorRect(this._anchor)
-    const w = style.popupWidth
-
-    // 高度先算出来，再决定弹出方向
-    const innerH = pad + svSize
-      + style.itemSpacing + barH
-      + style.itemSpacing + barH
-      + style.itemSpacing + previewH
-      + style.itemSpacing + inputH
-      + style.itemSpacing + btnH
-      + pad
-    const popH = innerH
-
-    // 水平
-    const popX = clampXToPopupViewport(anchor.x, w, popupContext, 4)
-
-    // 垂直
-    const yDown = anchor.y + anchor.h + 2
-    const yUp = anchor.y - popH - 2
-    const viewportY = popupContext.viewport.y ?? 0
-    const rawPopY = yDown + popH > viewportY + popupContext.viewport.height - 4 && yUp >= viewportY + 4 ? yUp : yDown
-    const popY = clampYToPopupViewport(rawPopY, popH, popupContext, 4)
-
-    const svX = popX + pad
-    const svY = popY + pad
-    const hueY = svY + svSize + style.itemSpacing
-    const alphaY = hueY + barH + style.itemSpacing
-    const previewY = alphaY + barH + style.itemSpacing
-    const hexY = previewY + previewH + style.itemSpacing
-    const btnY = hexY + inputH + style.itemSpacing
-    return { style, popupStyle, inputStyle, svX, svY, hueY, alphaY, previewY, hexY, btnY, popH, popX, popY }
+  private _layout(context: PopupContext = PopupManager.instance.context) {
+    return colorPickerLayout(context, resolvePopupAnchorRect(this._anchor), this._clearable)
   }
 
-  private _popupRect(popupContext: PopupContext = PopupManager.instance.context): { x: number; y: number; w: number; h: number } {
-    const { popX, popY, popH, style } = this._layout(popupContext)
-    return { x: popX, y: popY, w: style.popupWidth, h: popH }
+  private _popupRect(context: PopupContext = PopupManager.instance.context) {
+    const { popX: x, popY: y, popW: w, popH: h } = this._layout(context)
+    return { x, y, w, h }
   }
 
-  // 按钮区域
-  private _btnRects(popupContext: PopupContext = PopupManager.instance.context): {
-    ok: { x: number; y: number; w: number; h: number }
-    cancel: { x: number; y: number; w: number; h: number }
-    clear?: { x: number; y: number; w: number; h: number }
-  } {
-    const { style, svX, btnY } = this._layout(popupContext)
-    const btnH = style.buttonHeight
-    const count = this._clearable ? 3 : 2
-    const btnW = (style.svSize - style.itemSpacing * (count - 1)) / count
-    return {
-      clear: this._clearable ? { x: svX, y: btnY, w: btnW, h: btnH } : undefined,
-      cancel: { x: svX + (this._clearable ? btnW + style.itemSpacing : 0), y: btnY, w: btnW, h: btnH },
-      ok: { x: svX + (count - 1) * (btnW + style.itemSpacing), y: btnY, w: btnW, h: btnH },
-    }
-  }
-
-  private _hexRect(popupContext: PopupContext = PopupManager.instance.context): { x: number; y: number; w: number; h: number } {
-    const { style, inputStyle, svX, hexY } = this._layout(popupContext)
-    return { x: svX, y: hexY, w: style.svSize, h: inputStyle.height }
+  private _btnRects(context: PopupContext = PopupManager.instance.context) {
+    return this._layout(context).buttons
   }
 
   // ---- Interceptor 接口 ----
@@ -455,23 +448,25 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
   private _handleSurfacePointerDown(event: PopupPointerEvent, popupContext: PopupContext = PopupManager.instance.context): void {
     const point = event.position
     // 检查按钮
-    const btns = this._btnRects(popupContext)
+    const layout = this._layout(popupContext)
+    const { buttons: btns, hex } = layout
     if (pointInRect(point, btns.ok)) { this._confirm(); return }
     if (pointInRect(point, btns.cancel)) { this._cancel(); return }
     if (btns.clear && pointInRect(point, btns.clear)) { this._clear(); return }
 
-    if (pointInRect(point, this._hexRect(popupContext))) {
+    if (pointInRect(point, hex)) {
       this._setFocusZone('hex')
-      this._hexCursor = this._hexCursorAt(point, popupContext)
+      this._selectHex = false
+      this._hexCursor = this._hexCursorAt(point, layout)
       PopupManager.instance.requestPaint()
       return
     }
 
     // 拖拽色板/条
-    this._dragging = this._targetAt(point, popupContext)
+    this._dragging = this._targetAt(point, layout)
     if (this._dragging) {
       this._setFocusZone(this._dragging)
-      this._applyDrag(point, popupContext)
+      this._applyDrag(point, popupContext, layout)
     }
   }
 
@@ -534,13 +529,12 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
       point.y >= rect.y && point.y <= rect.y + rect.h
   }
 
-  private _targetAt(point: Offset, popupContext: PopupContext = PopupManager.instance.context): DragTarget {
-    const { style, svX, svY, hueY, alphaY } = this._layout(popupContext)
-    const svSize = style.svSize
+  private _targetAt(point: Offset, layout = this._layout()): DragTarget {
+    const { style, svX, svY, hueY, alphaY, svSize, svHeight } = layout
     const barH = style.barHeight
 
     if (point.x >= svX && point.x <= svX + svSize &&
-        point.y >= svY && point.y <= svY + svSize) return 'sv'
+        point.y >= svY && point.y <= svY + svHeight) return 'sv'
 
     if (point.y >= hueY && point.y <= hueY + barH &&
         point.x >= svX && point.x <= svX + svSize) return 'hue'
@@ -551,22 +545,24 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     return null
   }
 
-  private _hexCursorAt(point: Offset, popupContext: PopupContext = PopupManager.instance.context): number {
-    const rect = this._hexRect(popupContext)
-    const input = this._layout(popupContext).inputStyle
-    const charWidth = input.fontSize * 0.62
-    const localX = Math.max(0, point.x - rect.x - input.padding)
-    const index = Math.floor(localX / charWidth)
-    return Math.max(1, Math.min(8, index))
+  private _hexCursorAt(point: Offset, { hex, inputStyle }: ReturnType<typeof colorPickerLayout>): number {
+    const x = point.x - hex.x - inputStyle.padding
+    for (let i = 1; i < this._hexValue.length; i++) {
+      if (x < this._hexAdvance(i + 1, inputStyle)) return i
+    }
+    return Math.min(8, this._hexValue.length)
   }
 
-  private _applyDrag(point: Offset, popupContext: PopupContext = PopupManager.instance.context): void {
-    const { style, svX, svY } = this._layout(popupContext)
-    const svSize = style.svSize
+  private _hexAdvance(index: number, input: TextInputStyleTokens): number {
+    return TextMeasurer.measureWidth(this._hexValue.slice(0, index), input.fontSize, input.fontFamily)
+  }
+
+  private _applyDrag(point: Offset, popupContext: PopupContext = PopupManager.instance.context, layout = this._layout(popupContext)): void {
+    const { svX, svY, svSize, svHeight } = layout
 
     if (this._dragging === 'sv') {
       const s = clamp01((point.x - svX) / svSize)
-      const v = clamp01(1 - (point.y - svY) / svSize)
+      const v = clamp01(1 - (point.y - svY) / svHeight)
       this._hsv = { ...this._hsv, s, v }
     } else if (this._dragging === 'hue') {
       const h = clamp01((point.x - svX) / svSize) * 360
@@ -590,9 +586,10 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
 
   private _paintSurface(context: PaintContext, offset: Offset): void {
     const popupContext = PopupManager.instance.context
-    const { style: s, popupStyle, inputStyle, svX, svY, hueY, alphaY, previewY, hexY } = this._layout(popupContext)
-    const r = { x: offset.x, y: offset.y, w: this._popupRect(popupContext).w, h: this._popupRect(popupContext).h }
-    const svSize = s.svSize
+    const layout = this._layout(popupContext)
+    const { style: s, popupStyle, inputStyle, svX, svY, svSize, svHeight, hueY, alphaY, previewY,
+      detailX, detailW, split, hex: hexRect, buttons: btns } = layout
+    const r = { x: offset.x, y: offset.y, w: layout.popW, h: layout.popH }
     const barH = s.barHeight
     const ctx = context.ctx
     const dl = new DrawList(context)
@@ -604,29 +601,29 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     const { r: hr, g: hg, b: hb } = hsvToRgb(this._hsv.h, 1, 1)
     ctx.save()
     ctx.beginPath()
-    ctx.roundRect(svX, svY, svSize, svSize, s.borderRadius)
+    ctx.roundRect(svX, svY, svSize, svHeight, s.borderRadius)
     ctx.clip()
     ctx.fillStyle = `rgb(${hr},${hg},${hb})`
-    ctx.fillRect(svX, svY, svSize, svSize)
+    ctx.fillRect(svX, svY, svSize, svHeight)
     const gradW = ctx.createLinearGradient(svX, svY, svX + svSize, svY)
     gradW.addColorStop(0, 'rgba(255,255,255,1)')
     gradW.addColorStop(1, 'rgba(255,255,255,0)')
     ctx.fillStyle = gradW
-    ctx.fillRect(svX, svY, svSize, svSize)
-    const gradB = ctx.createLinearGradient(svX, svY, svX, svY + svSize)
+    ctx.fillRect(svX, svY, svSize, svHeight)
+    const gradB = ctx.createLinearGradient(svX, svY, svX, svY + svHeight)
     gradB.addColorStop(0, 'rgba(0,0,0,0)')
     gradB.addColorStop(1, 'rgba(0,0,0,1)')
     ctx.fillStyle = gradB
-    ctx.fillRect(svX, svY, svSize, svSize)
+    ctx.fillRect(svX, svY, svSize, svHeight)
     ctx.restore()
-    dl.strokeRect(svX, svY, svSize, svSize, context.theme.borderSubtle, 1, s.borderRadius)
+    dl.strokeRect(svX, svY, svSize, svHeight, context.theme.borderSubtle, 1, s.borderRadius)
 
     // SV 光标
     const cursorX = svX + this._hsv.s * svSize
-    const cursorY = svY + (1 - this._hsv.v) * svSize
+    const cursorY = svY + (1 - this._hsv.v) * svHeight
     const cursorR = s.fontSize * 0.4
     ctx.save()
-    prepareCircleShadow(ctx, cursorX, cursorY, cursorR, rgba(0, 0, 0, 0.45), 3)
+    if (context.theme.contrastMode !== 'high') prepareCircleShadow(ctx, cursorX, cursorY, cursorR, rgba(0, 0, 0, 0.45), 3)
     ctx.strokeStyle = 'rgba(0,0,0,0.45)'
     ctx.lineWidth = 3
     ctx.beginPath()
@@ -639,7 +636,7 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     ctx.stroke()
     ctx.restore()
     if (this._focusZone === 'sv') {
-      dl.strokeRect(svX - 1, svY - 1, svSize + 2, svSize + 2, focusBorder, 1.5, s.borderRadius)
+      paintFocusOutline(dl, context.theme, svX - 1, svY - 1, svSize + 2, svHeight + 2, focusBorder, s.borderRadius)
     }
 
     // ---- 色相条 ----
@@ -648,16 +645,13 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     ctx.roundRect(svX, hueY, svSize, barH, barH / 2)
     ctx.clip()
     const hueGrad = ctx.createLinearGradient(svX, hueY, svX + svSize, hueY)
-    for (let i = 0; i <= 6; i++) {
-      const { r: rr, g: gg, b: bb } = hsvToRgb(i * 60, 1, 1)
-      hueGrad.addColorStop(i / 6, `rgb(${rr},${gg},${bb})`)
-    }
+    for (let i = 0; i < hueStops.length; i++) hueGrad.addColorStop(i / 6, hueStops[i]!)
     ctx.fillStyle = hueGrad
     ctx.fillRect(svX, hueY, svSize, barH)
     ctx.restore()
-    this._paintBarThumb(ctx, s, svX + (this._hsv.h / 360) * svSize, hueY + barH / 2, barH)
+    this._paintBarThumb(ctx, s, svX + (this._hsv.h / 360) * svSize, hueY + barH / 2, context.theme)
     if (this._focusZone === 'hue') {
-      dl.strokeRect(svX - 1, hueY - 1, svSize + 2, barH + 2, focusBorder, 1.5, barH / 2)
+      paintFocusOutline(dl, context.theme, svX - 1, hueY - 1, svSize + 2, barH + 2, focusBorder, barH / 2)
     }
 
     // ---- 透明度条 ----
@@ -665,77 +659,88 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     ctx.beginPath()
     ctx.roundRect(svX, alphaY, svSize, barH, barH / 2)
     ctx.clip()
-    const cellSize = barH * 0.6
-    for (let ix = 0; ix < Math.ceil(svSize / cellSize); ix++) {
-      for (let iy = 0; iy < 2; iy++) {
-        ctx.fillStyle = (ix + iy) % 2 === 0 ? '#aaa' : '#fff'
-        ctx.fillRect(svX + ix * cellSize, alphaY + iy * cellSize, cellSize, cellSize)
-      }
-    }
-    const { r: cr, g: cg, b: cb } = hsvToRgb(this._hsv.h, this._hsv.s, this._hsv.v)
+    paintTransparency(ctx, svX, alphaY, svSize, barH)
+    const color = this._currentColor()
+    const { r: cr, g: cg, b: cb } = color
     const alphaGrad = ctx.createLinearGradient(svX, alphaY, svX + svSize, alphaY)
     alphaGrad.addColorStop(0, `rgba(${cr},${cg},${cb},0)`)
     alphaGrad.addColorStop(1, `rgba(${cr},${cg},${cb},1)`)
     ctx.fillStyle = alphaGrad
     ctx.fillRect(svX, alphaY, svSize, barH)
     ctx.restore()
-    this._paintBarThumb(ctx, s, svX + this._hsv.a * svSize, alphaY + barH / 2, barH)
+    this._paintBarThumb(ctx, s, svX + this._hsv.a * svSize, alphaY + barH / 2, context.theme)
     if (this._focusZone === 'alpha') {
-      dl.strokeRect(svX - 1, alphaY - 1, svSize + 2, barH + 2, focusBorder, 1.5, barH / 2)
+      paintFocusOutline(dl, context.theme, svX - 1, alphaY - 1, svSize + 2, barH + 2, focusBorder, barH / 2)
     }
 
     // ---- 预览行：原色 + 新色 ----
-    const previewH = s.previewHeight
-    const previewW = s.previewWidth
-    const color = this._currentColor()
-    const origColor = (() => {
-      const { r, g, b } = hsvToRgb(this._originalHsv.h, this._originalHsv.s, this._originalHsv.v)
-      return { r, g, b, a: this._originalHsv.a }
-    })()
-    this._paintSwatch(ctx, dl, svX, previewY, previewW, previewH, origColor, s)
-    this._paintSwatch(ctx, dl, svX + previewW + s.itemSpacing, previewY, previewW, previewH, color, s)
-    const origTextColor = resolveContrastText(context.theme, origColor, rgba(255, 255, 255), popupStyle.bgColor)
-    const currentTextColor = resolveContrastText(context.theme, color, rgba(255, 255, 255), popupStyle.bgColor)
-    dl.fillText('原色', svX + previewW / 2, previewY + previewH / 2,
-      origTextColor, s.previewLabelFontSize, s.fontFamily, 'center', 'middle', 500)
-    dl.fillText('当前', svX + previewW + s.itemSpacing + previewW / 2, previewY + previewH / 2,
-      currentTextColor, s.previewLabelFontSize, s.fontFamily, 'center', 'middle', 500)
+    const previewH = layout.previewHeight
+    const original = this._originalHsv
+    const origColor = { ...hsvToRgb(original.h, original.s, original.v), a: original.a }
+    if (split) dl.line(detailX - layout.pad, svY, detailX - layout.pad, layout.btnY - layout.gap, context.theme.borderSubtle, 1)
+    const external = detailW >= s.fontSize * 8
+    const labelW = external ? Math.ceil(s.fontSize * 2.5) : 0
+    const swatchGap = Math.min(2, layout.gap)
+    const previewW = split ? detailW - labelW
+      : Math.max(1, (detailW - 2 * labelW - swatchGap) / 2)
+    for (const index of [0, 1] as const) {
+      const swatch = index ? color : origColor
+      const x = detailX + labelW + (split ? 0 : index * (previewW + swatchGap))
+      const y = previewY + (split ? index * (previewH + layout.gap) : 0)
+      this._paintSwatch(ctx, dl, x, y, previewW, previewH, swatch, s)
+      const ink = external ? s.text : resolveContrastText(context.theme, swatch, rgba(255, 255, 255), popupStyle.bgColor)
+      const right = !split && index === 1
+      dl.fillText(index ? '当前' : '原色', external ? (right ? detailX + detailW : detailX) : x + previewW / 2,
+        y + previewH / 2, ink, s.previewLabelFontSize, s.fontFamily, external ? (right ? 'right' : 'left') : 'center', 'middle', 500)
+    }
 
-    // ---- Hex 输入框 ----
-    const hexRect = this._hexRect(popupContext)
-    const hexState = this._focusZone === 'hex' ? 'focused' : 'normal'
-    dl.fillRect(hexRect.x, hexRect.y, hexRect.w, hexRect.h, resolveBgColor(inputStyle.inputBg, hexState), inputStyle.borderRadius)
-    dl.strokeRect(
-      hexRect.x,
-      hexRect.y,
-      hexRect.w,
-      hexRect.h,
-      resolveBgColor(inputStyle.inputBorder, hexState),
-      this._focusZone === 'hex' ? 1.5 : Math.max(1, inputStyle.borderWidth),
-      inputStyle.borderRadius,
-    )
+    const incomplete = this._hexValue.length !== 9
+    if (hexRect.x > detailX) dl.fillText('HEX', detailX, hexRect.y + hexRect.h / 2, s.text,
+      s.previewLabelFontSize, s.fontFamily, 'left', 'middle')
+    paintFormFieldShell(context, { x: hexRect.x, y: hexRect.y }, hexRect.w, hexRect.h, {
+      focused: this._focusZone === 'hex',
+      status: incomplete ? 'error' : 'default',
+    })
+    dl.pushClip(hexRect.x + 1, hexRect.y + 1, Math.max(0, hexRect.w - 2), hexRect.h - 2)
+    if (this._selectHex && this._focusZone === 'hex') {
+      dl.fillRect(hexRect.x + inputStyle.padding, hexRect.y + 4,
+        this._hexAdvance(this._hexValue.length, inputStyle), hexRect.h - 8, inputStyle.selectionBg, 3)
+    }
     dl.fillText(
       this._hexValue,
       hexRect.x + inputStyle.padding,
       hexRect.y + hexRect.h / 2,
-      this._focusZone === 'hex' ? inputStyle.text : s.textDisabled,
+      inputStyle.text,
       inputStyle.fontSize,
       inputStyle.fontFamily,
       'left',
       'middle',
     )
-    if (this._focusZone === 'hex') {
-      const charWidth = inputStyle.fontSize * 0.62
-      const cursorX = hexRect.x + inputStyle.padding + charWidth * this._hexCursor
+    if (this._focusZone === 'hex' && !this._selectHex) {
+      const cursorX = hexRect.x + inputStyle.padding + this._hexAdvance(this._hexCursor, inputStyle)
       dl.line(cursorX, hexRect.y + 4, cursorX, hexRect.y + hexRect.h - 4, focusBorder, 1.5)
     }
 
+    dl.popClip()
+    if (incomplete) {
+      const room = btns.clear?.x ?? btns.cancel.x
+      const width = room - svX - layout.gap
+      if (width > s.fontSize) paintSingleLineText(dl, {
+        text: width >= s.fontSize * 5.1 ? '颜色值不完整' : '需8位', x: svX,
+        y: layout.btnY + btns.ok.h / 2, maxWidth: width, color: inputStyle.errorBorder,
+        fontSize: s.previewLabelFontSize, fontFamily: s.fontFamily })
+    }
+
     // ---- 确认/取消按钮 ----
-    const btns = this._btnRects(popupContext)
-    const highContrast = context.theme.contrastMode === 'high'
-    if (btns.clear) this._paintBtn(dl, s, btns.clear, '清空', false, this._hoveredBtn === 'clear', highContrast)
-    this._paintBtn(dl, s, btns.cancel, '取消', false, this._hoveredBtn === 'cancel', highContrast)
-    this._paintBtn(dl, s, btns.ok, '确认', true, this._hoveredBtn === 'ok', highContrast)
+    paintPickerFooterButtons(dl, context.theme,
+      { x: r.x, y: layout.btnY, width: r.w, height: btns.ok.h },
+      { padding: layout.pad, separator: context.theme.borderSubtle, footerButtonBg: s.cancelButtonBg,
+        borderRadius: s.borderRadius, fontSize: s.fontSize, fontFamily: s.fontFamily, text: s.text,
+        textDisabled: s.textDisabled, hoveredKey: this._hoveredBtn, buttons: [
+          ...(btns.clear ? [{ key: 'clear' as const, label: '清空', slot: btns.clear }] : []),
+          { key: 'cancel', label: '取消', slot: btns.cancel },
+          { key: 'ok', label: '确定', enabled: !incomplete, slot: btns.ok },
+        ] })
   }
 
   private _paintSwatch(
@@ -744,48 +749,22 @@ export class ColorPickerPopup extends PopupSurfaceShell implements Popup {
     color: Color,
     style: ColorPickerStyleTokens,
   ): void {
-    ctx.save()
-    ctx.beginPath()
-    ctx.roundRect(x, y, w, h, style.borderRadius)
-    ctx.clip()
-    const cs = h / 2
-    ctx.fillStyle = '#aaa'; ctx.fillRect(x, y, cs, cs)
-    ctx.fillStyle = '#fff'; ctx.fillRect(x + cs, y, w - cs, cs)
-    ctx.fillStyle = '#fff'; ctx.fillRect(x, y + cs, cs, h - cs)
-    ctx.fillStyle = '#aaa'; ctx.fillRect(x + cs, y + cs, w - cs, h - cs)
-    ctx.restore()
+    if (color.a < 1) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.roundRect(x, y, w, h, style.borderRadius)
+      ctx.clip()
+      paintTransparency(ctx, x, y, w, h)
+      ctx.restore()
+    }
     dl.fillRect(x, y, w, h, color, style.borderRadius)
     dl.strokeRect(x, y, w, h, style.borderColor, 1, style.borderRadius)
   }
 
-  private _paintBtn(
-    dl: DrawList,
-    style: ColorPickerStyleTokens,
-    rect: { x: number; y: number; w: number; h: number },
-    label: string, primary: boolean, hovered: boolean, highContrast: boolean,
-  ): void {
-    const state = hovered ? 'hovered' : 'normal'
-    const bg = resolveBgColor(primary ? style.confirmButtonBg : style.cancelButtonBg, state)
-    const text = resolveTextColor(primary ? style.confirmButtonText : style.cancelButtonText, state)
-    dl.fillAndStrokeRect(
-      rect.x,
-      rect.y,
-      rect.w,
-      rect.h,
-      bg,
-      !primary || highContrast ? style.borderColor : undefined,
-      1,
-      style.borderRadius,
-      { hairline: true },
-    )
-    dl.fillText(label, rect.x + rect.w / 2, rect.y + rect.h / 2,
-      text, style.fontSize, style.fontFamily, 'center', 'middle')
-  }
-
-  private _paintBarThumb(ctx: CanvasRenderingContext2D, style: ColorPickerStyleTokens, x: number, y: number, _barH: number): void {
+  private _paintBarThumb(ctx: CanvasRenderingContext2D, style: ColorPickerStyleTokens, x: number, y: number, theme: ResolvedTheme): void {
     const rr = style.barThumbRadius
     ctx.save()
-    prepareCircleShadow(ctx, x, y, rr, rgba(0, 0, 0, 0.4), 3)
+    if (theme.contrastMode !== 'high') prepareCircleShadow(ctx, x, y, rr, rgba(0, 0, 0, 0.4), 3)
     ctx.beginPath()
     ctx.arc(x, y, rr, 0, Math.PI * 2)
     ctx.fillStyle = '#fff'
@@ -809,6 +788,7 @@ export type ColorPickerValueChangeReason = 'confirm'
 export class RenderColorPicker extends FocusableControl implements
   InteractiveRenderObject,
   ValueEditor<Color, ColorPickerValueChangeReason, undefined> {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   static override debugTypeName = 'RenderColorPicker'
   color: Color
   label: string
@@ -950,6 +930,8 @@ export class RenderColorPicker extends FocusableControl implements
     }
   }
 
+  override getMinLayoutWidthHint(): number { return 128 }
+
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const input = this._inputTokens(context.theme)
     const s = this._styleTokens(context.theme)
@@ -982,6 +964,8 @@ export class RenderColorPicker extends FocusableControl implements
     const s = this._styleTokens(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, this.size.width, {
+      editable: true,
+      readonly: readonlyVisual,
       height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this.isFocused,
       hovered: readonlyVisual ? false : this._interaction.isHovered,
@@ -1018,17 +1002,15 @@ export class RenderColorPicker extends FocusableControl implements
     const innerY = swatchRect.y + pad
     const innerW = Math.max(0, swatchRect.w - pad * 2)
     const innerH = Math.max(0, swatchRect.h - pad * 2)
-    ctx.save()
-    ctx.beginPath()
-    ctx.roundRect(innerX, innerY, innerW, innerH, s.innerBorderRadius)
-    ctx.clip()
-    const cs = innerH / 2
-    ctx.fillStyle = '#aaa'; ctx.fillRect(innerX, innerY, cs, cs)
-    ctx.fillStyle = '#fff'; ctx.fillRect(innerX + cs, innerY, innerW - cs, cs)
-    ctx.fillStyle = '#fff'; ctx.fillRect(innerX, innerY + cs, cs, innerH - cs)
-    ctx.fillStyle = '#aaa'; ctx.fillRect(innerX + cs, innerY + cs, innerW - cs, innerH - cs)
-    ctx.restore()
     const color = this.disabled || readonlyVisual ? { ...this.color, a: Math.max(0.34, this.color.a * 0.58) } : this.color
+    if (this.valueState !== 'value' || color.a < 1) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.roundRect(innerX, innerY, innerW, innerH, s.innerBorderRadius)
+      ctx.clip()
+      paintTransparency(ctx, innerX, innerY, innerW, innerH)
+      ctx.restore()
+    }
     if (this.valueState === 'value') dl.fillRect(innerX, innerY, innerW, innerH, color, s.innerBorderRadius)
     dl.strokeRect(innerX, innerY, innerW, innerH, s.borderColor, 1, s.innerBorderRadius)
   }
@@ -1086,7 +1068,7 @@ export class RenderColorPicker extends FocusableControl implements
   onPointerUp(_e: PointerEvent): void {}
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (this.isDisabled) return false
+    if (this.isDisabled || isImeCompositionKey(event)) return false
     if (this.readonly) {
       if (event.key === 'Escape' && this._popup.visible) {
         event.preventDefault()

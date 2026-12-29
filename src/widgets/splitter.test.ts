@@ -1,3 +1,4 @@
+import { PopupManager } from '../core/popup_manager'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RenderObject, PipelineOwner, type BoxConstraints } from '../core/render_object'
 import { EventDispatcher } from '../gestures/recognizers'
@@ -448,4 +449,144 @@ describe('Splitter bounded geometry', () => {
       splitter.dispose()
     }
   })
+})
+
+describe('Subtle and collapsible splitter', () => {
+  it.each(['horizontal', 'vertical'] as const)('removes either pane from %s layout without losing the ratio', direction => {
+    const first = new RenderStackPanel({ orientation: 'vertical' })
+    const second = new RenderStackPanel({ orientation: 'vertical' })
+    const split = new RenderSplitter({ first, second, direction, variant: 'subtle', ratio: .4 })
+    split.layout(constraints)
+    const original = { ...second.offset }
+    for (const side of ['first', 'second'] as const) {
+      split.collapsed = side
+      split.layout(constraints)
+      const visible = side === 'first' ? second : first
+      expect(visible.offset).toEqual({ x: 0, y: 0 })
+      expect(visible.size).toEqual(split.size)
+      const visit = vi.fn()
+      split.visitContentChildren(visit)
+      expect(visit).toHaveBeenCalledOnce()
+      expect(visit).toHaveBeenCalledWith(visible)
+      expect(split.isFocusChildActive(split[side])).toBe(false)
+      expect(paintSplitter(split).fillStyles).toEqual([])
+      split.collapsed = null
+      split.layout(constraints)
+      expect(second.offset).toEqual(original)
+      expect(split.ratio).toBe(.4)
+    }
+    split.dispose()
+  })
+
+  it('keeps a seven pixel hit target and releases capture on collapse', () => {
+    const split = new RenderSplitter({ first: new RenderSpacer(), second: new RenderSpacer(), variant: 'subtle' })
+    split.layout(constraints)
+    const hit = (x: number) => (split as any)._inSplitter({ x, y: 60 })
+    expect([116, 117, 120, 123, 124].map(hit)).toEqual([false, true, true, true, false])
+    const position = { x: 117, y: 60 }
+    const release = vi.fn()
+    const line = (width: number) => {
+      const ctx = createPaintContext(ImGuiLightTheme)
+      split.paint(ctx, { x: 0, y: 0 })
+      expect(ctx.ctx.fillRect).toHaveBeenCalledWith(expect.any(Number), 0, width, 120)
+      expect(ctx.ctx.arc).not.toHaveBeenCalled()
+    }
+    line(1)
+    split.onPointerMove({ type: 'move', pointerId: 1, position })
+    line(2)
+    split.onPointerDown({ type: 'down', pointerId: 1, position, setPointerCapture: vi.fn(), releasePointerCapture: release })
+    line(3)
+    split.collapsed = 'first'
+    expect(release).toHaveBeenCalledOnce()
+    expect(hit(120)).toBe(false)
+    split.disabled = true
+    split.collapsed = null
+    expect(hit(120)).toBe(false)
+    split.disabled = false
+    expect(hit(120)).toBe(true)
+    split.dispose()
+  })
+
+  it('retains the standard bar at zero ratio', () => {
+    const split = new RenderSplitter({ first: new RenderSpacer(), second: new RenderSpacer(), minRatio: 0, ratio: 0 })
+    split.layout(constraints)
+    expect(split.second.offset.x).toBe(5)
+    split.dispose()
+  })
+})
+
+describe('Splitter gesture lifetime', () => {
+  it.each([true, false])('cancels a hidden nested press (capture %s) without forwarding its release', capture => {
+    const dispatcher = new EventDispatcher(document.createElement('canvas'))
+    const child = createSplitter()
+    const split = new RenderSplitter({ first: child, second: new RenderSpacer() })
+    const cancel = vi.spyOn(child, 'onPointerCancel')
+    const up = vi.spyOn(child, 'onPointerUp')
+    const down = vi.spyOn(child, 'onPointerDownCapture').mockImplementation(e => {
+      if (capture) e.setPointerCapture?.()
+      e.stopPropagation?.()
+    })
+    split.attach(new PipelineOwner({ cancelPointersForSubtree: node => dispatcher.cancelPointersForRoot(node) }))
+    dispatcher.addRoot(split)
+    split.layout(constraints)
+    const event = { pointerId: 1, position: { x: 56, y: 8 } }
+    try {
+      dispatcher['_handlePointerDown']({ ...event, type: 'down' })
+      expect(down).toHaveBeenCalledOnce()
+      expect(dispatcher.hasPointerCapture(1)).toBe(capture)
+      split.collapsed = 'first'
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(dispatcher.hasPointerCapture(1)).toBe(false)
+      dispatcher['_handlePointerUp']({ ...event, type: 'up' })
+      expect(up).not.toHaveBeenCalled()
+    } finally {
+      dispatcher.dispose()
+      split.dispose()
+    }
+  })
+
+  it('clears capture and cursor on detach even without a dispatcher', () => {
+    const setCursor = vi.fn(), release = vi.fn(), onChange = vi.fn()
+    const split = new RenderSplitter({ first: new RenderSpacer(), second: new RenderSpacer(), variant: 'subtle', onChange })
+    split.attach(new PipelineOwner({ setCursor }))
+    split.layout(constraints)
+    const event = { pointerId: 1, position: { x: 120, y: 10 } }
+    split.onPointerMove({ ...event, type: 'move' })
+    split.onPointerDown({ ...event, type: 'down', releasePointerCapture: release })
+    split.detach()
+    expect(release).toHaveBeenCalledOnce()
+    expect(setCursor).toHaveBeenLastCalledWith('default')
+    split.onPointerMove({ ...event, type: 'move', position: { x: 185, y: 10 } })
+    expect(onChange).not.toHaveBeenCalled()
+    split.dispose()
+  })
+
+  it('retains keyboard adjustment across collapse and ignores keys while hidden', () => {
+    const split = createSplitter()
+    const key = { key: 'ArrowRight', preventDefault: vi.fn() } as unknown as KeyboardEvent
+    expect(split.onKeyDown(key)).toBe(true)
+    split.collapsed = 'first'
+    expect(split.onKeyDown(key)).toBe(false)
+    split.collapsed = null
+    expect(split.ratio).toBeCloseTo(.52)
+    split.dispose()
+  })
+})
+
+it('closes a nested popup and clears keyboard focus when its pane collapses', () => {
+  const child = createSplitter()
+  const split = new RenderSplitter({ first: child, second: new RenderSpacer() })
+  const popup = { hitTest: () => false, close: vi.fn() }
+  split.attach(new PipelineOwner())
+  split.layout(constraints)
+  try {
+    expect(child.requestFocus()).toBe(true)
+    PopupManager.instance.open(popup, { owner: child.first })
+    split.collapsed = 'first'
+    expect(child.isFocused).toBe(false)
+    expect(popup.close).toHaveBeenCalledOnce()
+  } finally {
+    PopupManager.instance.closeOwnedBy(child.first)
+    split.dispose()
+  }
 })

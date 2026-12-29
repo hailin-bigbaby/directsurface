@@ -55,9 +55,15 @@ export interface TabbedDocumentContextAware {
 }
 
 export interface TabbedDocumentLifecycle {
+  /** Optional focus handoff when a user clicks the document tab. */
+  focusFromTab?(): boolean
   beforeDocumentClose?(): boolean | Promise<boolean>
   onDocumentActivated?(): void
   onDocumentDeactivated?(): void
+}
+
+export function focusActivatedDocument(record: { tabId: string; content: RenderBox } | undefined, key: string) {
+  return record?.tabId === key && (record.content as RenderBox & TabbedDocumentLifecycle).focusFromTab?.() === true
 }
 
 export interface TabbedDocumentRecord {
@@ -385,6 +391,7 @@ export class RenderTabbedWorkspace extends RenderBox {
     this.tabs = new RenderTabs({
       tabs: [],
       activeKey: '',
+      onTabPointerFocus: key => focusActivatedDocument(this.manager.activeDocument, key),
       onTabChange: key => {
         this.manager.activateDocument(key)
       },

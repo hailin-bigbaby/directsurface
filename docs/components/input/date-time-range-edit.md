@@ -37,7 +37,9 @@ interface DateTimeRangeValue {
 
 ## popup 交互
 
-popup 左右分别对应开始和结束端点。每一侧提供“日期 / 时间”页签：
+宽窗左右分别对应开始和结束端点，窄窗可通过顶部起止栏切换。每个端点提供“日期 / 时间”页签。
+
+- F6 切换当前端点的日期和时间页签。Ctrl+Enter 或 Cmd+Enter 确认整个范围，Escape 取消。
 
 - 日期页签复用 `DatePicker` 的日、月、年三级日历面板。
 - 时间页签复用 `TimePicker` 的多列时间面板。

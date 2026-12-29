@@ -1,3 +1,4 @@
+import { RenderScrollBox } from '../layout/render_scroll_box'
 import { isImeCompositionKey } from '../core/keyboard_event'
 import { unionRect } from '../core/geometry'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
@@ -6,7 +7,6 @@ import { TextEditSession, type TextEditSessionApi } from '../core/text_edit_sess
 import { TextInputController } from '../core/text_input_controller'
 import { TextMeasurer } from '../core/text_measurer'
 import type { BoxConstraints, LayoutContext, Offset, Rect, RenderObject } from '../core/render_object'
-import { RenderBox } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { resolveWordSelectionRange } from '../core/text_selection'
@@ -18,7 +18,7 @@ import {
   resolveScrollbarViewport,
   type ScrollbarGeometry,
 } from '../rendering/scrollbar'
-import { compositeColor, deriveScrollbarStyle, resolveContrastText } from '../theme/component_styles'
+import { compositeColor, deriveScrollbarStyle, deriveSemanticTextStyle, resolveContrastText } from '../theme/component_styles'
 import { nextGraphemeBoundary, previousGraphemeBoundary } from '../core/grapheme'
 import {
   resolveThemeEditor,
@@ -135,7 +135,7 @@ interface ColumnRange {
   includesLineBreak: boolean
 }
 
-export class RenderPlainTextEditor extends RenderBox implements InteractiveRenderObject, Focusable, CopyableSelection {
+export class RenderPlainTextEditor extends RenderScrollBox implements InteractiveRenderObject, Focusable, CopyableSelection {
   static override debugTypeName = 'RenderPlainTextEditor'
   readonly controller: PlainTextEditorController
   readonly ownsController: boolean
@@ -647,6 +647,14 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     }
   }
 
+  override cursorAt(position: Offset) {
+    if (this._inVBar(position) || this._inHBar(position)) return 'default'
+    if (position.x < this.globalOffset.x + this._gutterWidth() + this._foldLaneWidth()) {
+      return super.cursorAt(position)
+    }
+    return 'text'
+  }
+
   onPointerMove(event: PointerEvent): void {
     const wasHovered = this._hovered
     this._hovered = this.hitTest(event.position)
@@ -794,19 +802,24 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     return changed
   }
 
-  onWheel(event: WheelPointerEvent): boolean {
+  protected override legacyWheelStep(): number { return this._lineHeight() * 3 }
+
+  override onWheel(event: WheelPointerEvent): boolean {
     if (!this.hitTest(event.position)) return false
     if (event.deltaX === 0 && event.deltaY === 0) return false
+    return this.scrollByWheel(event)
+  }
+
+  applyScroll(event: WheelPointerEvent): boolean {
     const beforeX = this._scrollX
     const beforeY = this._scrollY
-    const lineHeight = this._lineHeight()
     const horizontal = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
     if (horizontal) {
-      this._scrollX = clampScrollOffset(this._scrollX + Math.sign(event.deltaX || event.deltaY) * lineHeight * 3, this._viewW, this._contentW)
+      this._scrollX = clampScrollOffset(this._scrollX + (event.deltaX || event.deltaY), this._viewW, this._contentW)
     } else {
-      this._scrollY = clampScrollOffset(this._scrollY + Math.sign(event.deltaY) * lineHeight * 3, this._viewH, this._contentH)
+      this._scrollY = clampScrollOffset(this._scrollY + event.deltaY, this._viewH, this._contentH)
     }
-    if (this._scrollX === beforeX && this._scrollY === beforeY) return horizontal ? this._showHBar : this._showVBar
+    if (this._scrollX === beforeX && this._scrollY === beforeY) return this._focused || (horizontal ? this._showHBar : this._showVBar)
     this.markNeedsPaint()
     return true
   }
@@ -1235,7 +1248,19 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
         this._runComposerMutation(() => {
           const scrollToCursor = this._isCursorVisibleInViewport()
           this.textInput.syncSelectionFromComposer({ ignoreComposing: true })
-          this.controller.replaceCurrentLine(lineValue, this.textInput.cursorPos)
+          // A multiline selection cannot be represented in the single-line
+          // composer. Direct insertions may arrive without keydown or paste.
+          const { line, column } = this.controller.cursor
+          const selection = this.controller.selection
+          const end = this.textInput.cursorPos
+          const original = this.controller.document.getLine(line)
+          if (!this.singleLine && selection.start.line !== selection.end.line && end > column &&
+              lineValue.slice(0, column) === original.slice(0, column) &&
+              lineValue.slice(end) === original.slice(column)) {
+            this.controller.insertText(lineValue.slice(column, end))
+          } else {
+            this.controller.replaceCurrentLine(lineValue, end)
+          }
           this._afterDocumentChanged()
           session.refresh({ syncComposer: true, scrollToCursor })
         })
@@ -2042,11 +2067,12 @@ export class RenderPlainTextEditor extends RenderBox implements InteractiveRende
     if (type === 'operator') return theme.textSecondary
     if (type === 'punctuation') return theme.textSecondary
     if (type === 'field') return theme.textAccent
-    if (type === 'action') return theme.accentDanger
+    if (type === 'action' || type === 'log-error') {
+      return deriveSemanticTextStyle(theme).danger
+    }
     if (type === 'dataset') return theme.accentSuccess
     if (type === 'rule') return theme.accentWarning
     if (type === 'quantity') return theme.accentWarning
-    if (type === 'log-error') return theme.accentDanger
     if (type === 'log-warn') return theme.accentWarning
     if (type === 'log-info') return theme.textAccent
     if (type === 'log-debug') return theme.textSecondary

@@ -1,3 +1,7 @@
+import { paintMarkFocus, markFocusOutset } from '../rendering/focus_ring'
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { accentFinish, indicatorSurface, blendFinish, paintLensCircle, surfaceFinish } from '../rendering/surface_material'
 // Switch: 开关组件
 // AnimationController 驱动滑块位移和背景色过渡
 
@@ -6,7 +10,7 @@ import { paintSingleLineText } from '../rendering/text_painter'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
 import { TextMeasurer } from '../core/text_measurer'
-import { lerpColor, resolveThemeMotion } from '../theme/theme'
+import { colorToCSS, lerpColor, resolveThemeMotion } from '../theme/theme'
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject } from '../core/render_object'
@@ -24,7 +28,7 @@ import {
   resolveContrastText,
   resolveTextColor,
 } from '../theme/component_styles'
-import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } from './focusable_control'
+import { FocusableControl, type ControlInteractionSnapshot } from './focusable_control'
 import {
   ValueEditorEventEmitter,
   type ValueEditor,
@@ -68,12 +72,12 @@ export class RenderSwitch extends FocusableControl implements
     this._disabled = opts.disabled ?? false
     this.onChange = opts.onChange
 
-    this._toggleAnim = new AnimationController({
+    this._toggleAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'normalDuration', {
       initialValue: this.checked ? 1 : 0,
       duration: 180,
       curve: Curves.easeInOut,
     })
-    this._hoverAnim = new AnimationController({ duration: 120, curve: Curves.easeOut })
+    this._hoverAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'fastDuration', { duration: 120, curve: Curves.easeOut })
 
     this._toggleAnim.addListener(() => this.markNeedsPaint())
     this._hoverAnim.addListener(() => this.markNeedsPaint())
@@ -102,6 +106,12 @@ export class RenderSwitch extends FocusableControl implements
 
   subscribeBlur(listener: () => void): DisposeFn {
     return this._valueEditorEvents.subscribeBlur(listener)
+  }
+
+  override get paintBounds() {
+    const { x, y, width, height } = super.paintBounds
+    const pad = markFocusOutset
+    return { x: x - pad, y: y - pad, width: width + pad * 2, height: height + pad * 2 }
   }
 
   visitChildren(_visitor: (child: RenderObject) => void): void {}
@@ -141,18 +151,21 @@ export class RenderSwitch extends FocusableControl implements
     const onColor = this.isDisabled
       ? resolveBgColor(s.onTrackBg, 'disabled')
       : interpolateBgColor(s.onTrackBg, 'normal', 'hovered', hv)
-    const trackColor = this.isDisabled ? offColor : lerpColor(offColor, onColor, tv)
+    const trackColor = lerpColor(offColor, onColor, tv)
 
     const rawBorder = this.isDisabled
       ? resolveBgColor(s.trackBorder, 'disabled')
       : interpolateBgColor(s.trackBorder, 'normal', 'hovered', hv)
     const borderAlpha = context.theme.contrastMode === 'high'
       ? rawBorder.a
-      : rawBorder.a * Math.max(0, 1 - tv) * 0.45
+      : rawBorder.a * Math.max(0, 1 - tv)
     const trackBorderColor = borderAlpha > 0.01 ? { ...rawBorder, a: borderAlpha } : undefined
-    dl.fillAndStrokeRect(trackX, trackY, trackW, trackH, trackColor, trackBorderColor, 1, trackH / 2)
-    if (this.isFocused && !this.isDisabled) {
-      paintFocusRing(dl, context.theme.focusBorder, x, y, w, h, trackH / 2)
+    const lens = deriveComponentPolicy(context.theme).thumb === 'lens' && !this.isDisabled
+    const inset = surfaceFinish(context.theme, 'track', this.isDisabled)
+    const trackFinish = inset ? blendFinish(inset, indicatorSurface(context.theme, accentFinish), tv) : undefined
+    dl.fillAndStrokeRect(trackX, trackY, trackW, trackH, trackColor, trackBorderColor, 1, trackH / 2, trackFinish ?? { hairline: true })
+    if (this.isFocusVisible && !this.isDisabled) {
+      paintMarkFocus(dl, context.theme, trackX, trackY, trackW, trackH, trackH / 2)
     }
     const thumbInset = Math.max(2, (trackH - thumbR * 2) / 2)
     const thumbTravel = Math.max(0, trackW - thumbR * 2 - thumbInset * 2)
@@ -160,22 +173,26 @@ export class RenderSwitch extends FocusableControl implements
     const thumbY = trackY + trackH / 2
 
     const ctx = context.ctx
-    ctx.save()
-    prepareCircleShadow(ctx, thumbX, thumbY, thumbR, s.thumbShadowColor, 3, 1)
-    ctx.beginPath()
-    ctx.arc(thumbX, thumbY, thumbR, 0, Math.PI * 2)
     const offThumbColor = resolveBgColor(s.thumbBg, state)
     const onThumbColor = resolveBgColor(s.onThumbBg, state)
-    let thumbColor = this.isDisabled ? offThumbColor : lerpColor(offThumbColor, onThumbColor, tv)
+    let thumbColor = lerpColor(offThumbColor, onThumbColor, tv)
     const effectiveTrack = compositeColor(trackColor, context.theme.surfacePanel)
     const highContrast = context.theme.contrastMode === 'high'
     const minThumbContrast = highContrast ? 3 : tv > 0.05 ? 2 : 0
-    if (!this.isDisabled && minThumbContrast > 0 && contrastRatio(thumbColor, effectiveTrack, context.theme.surfacePanel) < minThumbContrast) {
+    if (!lens && (!this.isDisabled || highContrast) && minThumbContrast > 0 && contrastRatio(thumbColor, effectiveTrack, context.theme.surfacePanel) < minThumbContrast) {
       thumbColor = resolveContrastText(context.theme, effectiveTrack, thumbColor, context.theme.surfacePanel)
     }
-    ctx.fillStyle = `rgba(${thumbColor.r},${thumbColor.g},${thumbColor.b},${thumbColor.a})`
-    ctx.fill()
-    ctx.restore()
+    if (lens) {
+      paintLensCircle(ctx, thumbX, thumbY, thumbR, thumbColor, 'thumb', s.thumbShadowColor, 3, 1)
+    } else {
+      ctx.save()
+      if (!this.isDisabled && !highContrast) prepareCircleShadow(ctx, thumbX, thumbY, thumbR, s.thumbShadowColor, 3, 1)
+      ctx.beginPath()
+      ctx.arc(thumbX, thumbY, thumbR, 0, Math.PI * 2)
+      ctx.fillStyle = colorToCSS(thumbColor)
+      ctx.fill()
+      ctx.restore()
+    }
     if (highContrast) {
       const dynamicBorder = contrastRatio(s.thumbBorder, effectiveTrack, context.theme.surfacePanel) >= 3
         ? s.thumbBorder

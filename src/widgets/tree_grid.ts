@@ -1,41 +1,50 @@
+import { runCleanupSteps } from '../core/disposable'
+import { focusStrokeWidth } from '../theme/focus_style'
+import { RenderScrollBox } from '../layout/render_scroll_box'
+import { paintGridBoundaries } from './grid/grid_boundaries'
+import { paintSelectionBand } from '../rendering/selection_painter'
+import { paintChromeStrip, paintHeaderState } from '../rendering/surface_material'
 import { isImeCompositionKey } from '../core/keyboard_event'
 import { pointInRect } from '../core/geometry'
 import { gridBodyBorderSegments, gridColumnBorderEdges } from './grid/grid_border_geometry'
-import { pushSurfaceInnerClip, type SurfaceAppearance } from './surface_appearance'
+import { paintCheckboxBox, pushSurfaceInnerClip, type SurfaceAppearance } from './surface_appearance'
 import { FocusManager, type Focusable } from '../core/focus_manager'
 import type { CopyableSelection } from '../core/clipboard'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import { TextMeasurer } from '../core/text_measurer'
 import { ellipsizeText } from '../core/text_overflow'
 import { constrainSize, type BoxConstraints, type LayoutContext, type Offset, type RenderObject } from '../core/render_object'
-import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
+import { type RenderBoxOptions } from '../layout/render_box'
 import type { InteractiveRenderObject, PointerEvent, WheelPointerEvent } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
 import { pointerKey, type PointerKey } from '../gestures/pointer_identity'
-import { DrawList, paintTreeExpander } from '../rendering/draw_list'
+import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { paintHBar, paintVBar } from '../rendering/scrollbar'
 import { paintSingleLineEditableText } from '../rendering/single_line_text_renderer'
-import { paintSingleLineText } from '../rendering/text_painter'
 import {
   deriveCheckboxStyle,
   deriveGridCellStyle,
   deriveScrollbarStyle,
   deriveTreeStyle,
   resolveBgColor,
-  resolveMutedSortArrowColor,
   resolveTextColor,
-  type CheckboxStyleTokens,
   type GridCellStyleTokens,
   type ScrollbarStyleTokens,
 } from '../theme/component_styles'
-import type { Color, ResolvedTheme } from '../theme/theme'
+import { paintTreeFolder, paintTreeHierarchy, TreeMotion, treeNodeSlots } from './tree_surface'
+import { paintGridHeaderTitle, paintGridSortIndicator, resolveGridHeaderActionLayout } from './grid/grid_header_actions'
+import { deriveSelectionSurface } from '../theme/selection_style'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { type Color, type ResolvedTheme } from '../theme/theme'
 import { GridViewport } from './grid/grid_viewport'
-import { defaultGridCellDisplayText } from './grid/grid_display_resolver'
+import { gridLabelWidth, paintGridCheckbox, paintGridContent } from './grid/grid_cell_content'
+import { defaultGridCellDisplayText, type GridResolvedCellPresentation } from './grid/grid_display_resolver'
 import { gridFilterComparableValue } from './grid/grid_filter_condition'
 import { GridLookupValueResolver } from './grid/lookup_value_index'
 import { GridCellPopupEditors } from './grid/grid_cell_popup_editors'
 import { GridEditingController } from './grid/grid_editing_controller'
+import { releaseGridPointerCapture } from './grid/grid_pointer_controller'
 import { isGridPopupEditor, resolveGridColumnEditorKind } from './grid/grid_column_editor'
 import type {
   GridCellStyleOverride,
@@ -131,6 +140,9 @@ interface FilteredTreeGridNode<T extends Record<string, any> = any> {
 export interface TreeGridVisibleNodeItem<T extends Record<string, any> = any> {
   kind: 'data'
   depth: number
+  isLast?: boolean
+  continuations?: readonly boolean[]
+  reserveIcon?: boolean
   pathKey: string
   parentPathKey: string | null
   row: T
@@ -174,6 +186,7 @@ export interface TreeGridOptions<T extends Record<string, any>> extends RenderBo
 interface TreeGridRowPresentation<T extends Record<string, any> = any> {
   args: TreeGridRowStyleArgs<T>
   override: GridRowStyleOverride | null
+  material?: ReturnType<typeof deriveSelectionSurface>
   backgroundColor: { r: number; g: number; b: number; a: number } | null
   textColor: { r: number; g: number; b: number; a: number }
   borderColor: { r: number; g: number; b: number; a: number } | null
@@ -181,15 +194,8 @@ interface TreeGridRowPresentation<T extends Record<string, any> = any> {
   fontFamily: string
 }
 
-interface TreeGridCellPresentation<T extends Record<string, any> = any> {
+interface TreeGridCellPresentation<T extends Record<string, any>> extends GridResolvedCellPresentation<T> {
   args: TreeGridCellStyleArgs<T>
-  displayText: string
-  backgroundColor: { r: number; g: number; b: number; a: number } | null
-  textColor: { r: number; g: number; b: number; a: number }
-  borderColor: { r: number; g: number; b: number; a: number } | null
-  fontSize: number
-  fontFamily: string
-  align: 'left' | 'center' | 'right'
 }
 
 interface TreeCellLayout {
@@ -200,11 +206,17 @@ interface TreeCellLayout {
   textX: number
 }
 
+function hitsExpander(layout: TreeCellLayout, point: Offset): boolean {
+  const rect = layout.arrowHitRect
+  return !!rect && point.x < rect.x + rect.w && pointInRect(point, rect)
+}
+
 type TreeGridPointerOwnerMode = 'drag' | 'number-stepper'
 
 export class RenderTreeGrid<T extends Record<string, any> = any>
-  extends RenderBox implements InteractiveRenderObject, Focusable, CopyableSelection {
+  extends RenderScrollBox implements InteractiveRenderObject, Focusable, CopyableSelection {
   static override debugTypeName = 'RenderTreeGrid'
+  readonly revealOnPointerFocus = false
   editable: boolean
   onCellChange?: (node: TreeGridNode<T>, key: keyof T & string, value: any) => void
   onSelect?: (node: TreeGridNode<T>) => void
@@ -227,6 +239,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   private _checkedLeafKeys = new Set<string>()
   private _fullyCheckedKeys = new Set<string>()
   private _halfCheckedKeys = new Set<string>()
+  private readonly _treeMotion = new TreeMotion(() => this.markNeedsPaint(), () => this.owner?.animationClock)
   private _expanded = new Set<string>()
   private _visibleItems: TreeGridVisibleNodeItem<T>[] = []
   private _visibleIndexByKey = new Map<string, number>()
@@ -266,6 +279,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       rowHeight: options.rowHeight,
       headerHeight: options.headerHeight,
       reserveScrollbars: options.reserveScrollbars,
+      autoHorizontalGutter: options.reserveScrollbars === undefined,
     })
     this._sortable = options.sortable ?? true
     this._resizableColumns = options.resizableColumns ?? true
@@ -743,8 +757,9 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       })
       return
     }
+    const keepEnd = this.isFocused && this._viewport.focusedEndVisible(this._visibleItems.length, this._focusedItemIndex)
     this.size = this._viewport.performLayout(constraints, context.theme, this._columns)
-    this._viewport.clampScrollOffsets(this._columns, this._visibleItems.length)
+    this._viewport.clampScrollOffsets(this._columns, this._visibleItems.length, keepEnd)
     this._syncEditingViewportState()
     if (this._revealKeyOnNextLayout) {
       this.revealNode(this._revealKeyOnNextLayout)
@@ -777,12 +792,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this._paintRows(context, dl, offset.x, bodyY, viewWidth, context.theme, tokens)
     dl.popClip()
     dl.line(offset.x, bodyY, offset.x + viewWidth, bodyY, tokens.separator, 1)
-    if (this._viewport.scrollableContentWidth(this._columns) > 0 && this._viewport.scrollableViewWidth(this._columns) > 0) {
-      const left = this._viewport.fixedRegionWidth(this._columns)
-      const right = this._viewport.rightFixedRegionWidth(this._columns)
-      if (left > 0 && left < viewWidth) dl.line(offset.x + left, offset.y, offset.x + left, bodyY + bodyHeight, tokens.separator, 1)
-      if (right > 0 && right < viewWidth) dl.line(offset.x + viewWidth - right, offset.y, offset.x + viewWidth - right, bodyY + bodyHeight, tokens.separator, 1)
-    }
+    paintGridBoundaries(dl, context.theme, this._viewport, this._columns, this._visibleItems.length, offset.x, offset.y, viewWidth)
     this._paintScrollbars(dl, offset.x, offset.y, bodyY, bodyHeight, scrollbarWidth, scrollbarTokens)
     dl.popClip()
     if (!flush) {
@@ -821,14 +831,9 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   private _releasePointerOwner(
     event?: PointerEvent,
     expectedMode?: TreeGridPointerOwnerMode,
+    key = event && pointerKey(event),
   ): boolean {
-    if (
-      event &&
-      this._dragPointerKey !== undefined &&
-      this._dragPointerKey !== pointerKey(event)
-    ) {
-      return false
-    }
+    if (key !== undefined && this._dragPointerKey !== undefined && this._dragPointerKey !== key) return false
     if (
       expectedMode !== undefined &&
       this._dragPointerKey !== undefined &&
@@ -843,23 +848,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this._releasePointerCapture = undefined
     if (hadOwner) {
       this._pointerOwnerRevision += 1
-      let firstError: unknown
-      let hasError = false
-      try {
-        event?.stopPropagation?.()
-      } catch (error) {
-        firstError = error
-        hasError = true
-      }
-      try {
-        releasePointerCapture?.()
-      } catch (error) {
-        if (!hasError) {
-          firstError = error
-          hasError = true
-        }
-      }
-      if (hasError) throw firstError
+      releaseGridPointerCapture(event, releasePointerCapture)
     }
     return hadOwner
   }
@@ -930,7 +919,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         return
       }
       if (verticalResult.scrollOffset !== undefined) {
-        this._viewport.setScrollY(this._visibleItems.length, verticalResult.scrollOffset)
+        this._scrollVertically(verticalResult.scrollOffset)
       }
       this.markNeedsPaint()
       return
@@ -971,7 +960,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       if (this._columns[col]?.key === this._treeColumnKey) {
         const cell = this._viewport.cellGlobalRect(this._columns, globalOffset, rowIndex, col)
         const layout = this._treeCellLayout(item, cell.x, cell.y, contextTheme(this.currentTheme), tokensFromTheme(this.currentTheme))
-        if (layout.arrowHitRect && pointInRect(event.position, layout.arrowHitRect)) {
+        if (hitsExpander(layout, event.position)) {
           this._toggleExpanded(item.node)
           return
         }
@@ -1003,29 +992,12 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       if (numberStepper) {
         if (!this._captureNumberStepper(event)) return
         let handled = false
-        let firstError: unknown
-        let hasError = false
-        try {
-          handled = this.editing.handlePointerDownInEditingCell(
-            event.position.x,
-            event.position.y,
-            event,
-          )
-        } catch (error) {
-          firstError = error
-          hasError = true
-        }
-        if (!handled) {
-          try {
-            this._releasePointerOwner(event, 'number-stepper')
-          } catch (error) {
-            if (!hasError) {
-              firstError = error
-              hasError = true
-            }
-          }
-        }
-        if (hasError) throw firstError
+        runCleanupSteps([
+          () => {
+            handled = this.editing.handlePointerDownInEditingCell(event.position.x, event.position.y, event)
+          },
+          () => { if (!handled) this._releasePointerOwner(event, 'number-stepper') },
+        ])
         if (handled) return
       } else if (
         this.editing.handlePointerDownInEditingCell(
@@ -1048,7 +1020,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     if (column.key === this._treeColumnKey) {
       const cellRect = this._viewport.cellGlobalRect(this._columns, globalOffset, rowIndex, colIndex)
       const layout = this._treeCellLayout(item, cellRect.x, cellRect.y, contextTheme(this.currentTheme), tokensFromTheme(this.currentTheme))
-      if (layout.arrowHitRect && pointInRect(event.position, layout.arrowHitRect)) {
+      if (hitsExpander(layout, event.position)) {
         this._toggleExpanded(item.node)
         return
       }
@@ -1100,7 +1072,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       )
       if (!result.handled) return
       event.stopPropagation?.()
-      this._viewport.setScrollY(this._visibleItems.length, result.scrollOffset ?? this._viewport.scrollY)
+      this._scrollVertically(result.scrollOffset ?? this._viewport.scrollY)
       this.markNeedsPaint()
       return
     }
@@ -1126,11 +1098,19 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       this._viewport.hScrollbarGeometry(globalOffset, this._columns),
     )
     if (verticalHoverChanged || horizontalHoverChanged) this.markNeedsPaint()
+    const header = this._viewport.inHeader(event.position, globalOffset)
+      ? this._viewport.colAtX(event.position.x, globalOffset, this._columns) : -1
+    if (header !== this._viewport.hoveredHeaderCol) {
+      this._viewport.hoveredHeaderCol = header
+      this.markNeedsPaint()
+    }
     const hoveredRow = this.hitTest(event.position)
       ? this._viewport.rowAtY(event.position.y, globalOffset, this._visibleItems.length)
       : -1
     if (hoveredRow !== this._hoveredItemIndex) {
       this._hoveredItemIndex = hoveredRow
+      const key = this._visibleItems[hoveredRow]?.node.key
+      if (key) this._treeMotion.enter(key, this.currentTheme)
       this.markNeedsPaint()
     }
     this._syncOverflowTooltip(event.position)
@@ -1138,104 +1118,70 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
   onPointerUp(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
-    if (
-      this._dragPointerKey !== undefined &&
-      this._dragPointerKey !== pointerKey(event)
-    ) {
-      return
-    }
+    const key = pointerKey(event)
+    if (this._dragPointerKey !== undefined && this._dragPointerKey !== key) return
     const pointerOwnerMode = this._pointerOwnerMode
     const resizedCol = this._viewport.resizingCol
     let resizedWidth: number | null = null
-    let firstError: unknown
-    let hasError = false
-    const attempt = (callback: () => void): void => {
-      try {
-        callback()
-      } catch (error) {
-        if (!hasError) {
-          firstError = error
-          hasError = true
-        }
+    try {
+      if (resizedCol >= 0) resizedWidth = this._resizedColumnWidth(resizedCol, event.position.x)
+      // Release the pointer before persisting width or notifying layout.
+      this._viewport.resizingCol = -1
+      this._viewport.resizeCurrentX = 0
+      this._viewport.vScrollbarController.endPointer(
+        event.position,
+        this._viewport.vScrollbarGeometry(this.globalOffset, this._visibleItems.length),
+        key,
+      )
+      this._viewport.hScrollbarController.endPointer(
+        event.position,
+        this._viewport.hScrollbarGeometry(this.globalOffset, this._columns),
+        key,
+      )
+    } catch (error) {
+      // Invalid geometry aborts the action. Cancellation still releases capture and drag state.
+      try { this.onPointerCancel(event) } catch { /* Preserve the preparation error. */ }
+      if (resizedCol >= 0) {
+        try { this.markNeedsPaint() } catch { /* Preserve the preparation error. */ }
       }
+      throw error
     }
-
-    attempt(() => {
-      resizedWidth = resizedCol >= 0
-        ? this._resizedColumnWidth(resizedCol, event.position.x)
-        : null
-    })
-
-    // End the pointer sequence before persisting or notifying layout. Neither
-    // a consumer callback nor a render-pipeline failure may strand a resize.
-    this._viewport.resizingCol = -1
-    this._viewport.resizeCurrentX = 0
-    const key = pointerKey(event)
-    this._viewport.vScrollbarController.endPointer(
-      event.position,
-      this._viewport.vScrollbarGeometry(this.globalOffset, this._visibleItems.length),
-      key,
-    )
-    this._viewport.hScrollbarController.endPointer(
-      event.position,
-      this._viewport.hScrollbarGeometry(this.globalOffset, this._columns),
-      key,
-    )
-    attempt(() => this._releasePointerOwner(event))
-    if (pointerOwnerMode === 'number-stepper') {
-      attempt(() => {
-        this.editing.finishNumberStepperPress(
-          event.position.x,
-          event.position.y,
-          true,
-          event,
-        )
-      })
+    let released = false
+    runCleanupSteps([
+      () => {
+        this._releasePointerOwner(event, undefined, key)
+        released = true
+      },
+      () => {
+        if (pointerOwnerMode !== 'number-stepper') return
+        if (released) this.editing.finishNumberStepperPress(event.position.x, event.position.y, true, event)
+        else this.editing.cancelNumberStepperPress(true, event)
+      },
+      () => this.editing.stopDrag(),
+      () => { if (!released && resizedCol >= 0) this.markNeedsPaint() },
+    ])
+    if (resizedWidth !== null) {
+      this._persistResizedColumnWidth(resizedCol, resizedWidth)
+      this.markNeedsLayout()
     }
-    attempt(() => this.editing.stopDrag())
-
-    if (resizedCol >= 0 && resizedWidth !== null) {
-      const width = resizedWidth
-      attempt(() => this._persistResizedColumnWidth(resizedCol, width))
-      attempt(() => this.markNeedsLayout())
-    }
-    if (hasError) throw firstError
   }
 
   onPointerCancel(event: PointerEvent): void {
-    if (
-      this._dragPointerKey !== undefined &&
-      this._dragPointerKey !== pointerKey(event)
-    ) {
-      return
-    }
+    const key = pointerKey(event)
+    if (this._dragPointerKey !== undefined && this._dragPointerKey !== key) return
     const pointerOwnerMode = this._pointerOwnerMode
-    let firstError: unknown
-    let hasError = false
-    const attempt = (callback: () => void): void => {
-      try {
-        callback()
-      } catch (error) {
-        if (!hasError) {
-          firstError = error
-          hasError = true
-        }
-      }
-    }
-
     this._viewport.resizingCol = -1
     this._viewport.resizeCurrentX = 0
-    const key = pointerKey(event)
     this._viewport.vScrollbarController.cancelPointer(key)
     this._viewport.hScrollbarController.cancelPointer(key)
     this._hoveredItemIndex = -1
+    this._viewport.hoveredHeaderCol = -1
     this.tooltip = undefined
-    attempt(() => this._releasePointerOwner(event))
-    if (pointerOwnerMode === 'number-stepper') {
-      attempt(() => this.editing.cancelNumberStepperPress(true, event))
-    }
-    attempt(() => this.editing.stopDrag())
-    if (hasError) throw firstError
+    runCleanupSteps([
+      () => this._releasePointerOwner(event, undefined, key),
+      () => { if (pointerOwnerMode === 'number-stepper') this.editing.cancelNumberStepperPress(true, event) },
+      () => this.editing.stopDrag(),
+    ])
   }
 
   onPointerLeave(event: PointerEvent): void {
@@ -1247,8 +1193,9 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
     const verticalHoverChanged = this._viewport.vScrollbarController.clearHover()
     const horizontalHoverChanged = this._viewport.hScrollbarController.clearHover()
-    const hadHover = this._hoveredItemIndex >= 0 || verticalHoverChanged || horizontalHoverChanged
+    const hadHover = this._hoveredItemIndex >= 0 || this._viewport.hoveredHeaderCol >= 0 || verticalHoverChanged || horizontalHoverChanged
     this._hoveredItemIndex = -1
+    this._viewport.hoveredHeaderCol = -1
     this.tooltip = undefined
     if (hadHover) this.markNeedsPaint()
   }
@@ -1264,7 +1211,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     if (column?.key === this._treeColumnKey) {
       const cellRect = this._viewport.cellGlobalRect(this._columns, globalOffset, rowIndex, colIndex)
       const layout = this._treeCellLayout(item, cellRect.x, cellRect.y, contextTheme(this.currentTheme), tokensFromTheme(this.currentTheme))
-      if (layout.arrowHitRect && pointInRect(position, layout.arrowHitRect)) return
+      if (hitsExpander(layout, position)) return
     }
     if (item.node.selectable === false && item.hasChildren) {
       this._toggleExpanded(item.node)
@@ -1291,22 +1238,26 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this.markNeedsPaint()
   }
 
-  onWheel(event: WheelPointerEvent): boolean {
+  override onWheel(event: WheelPointerEvent): boolean {
     if (!this.hitTest(event.position)) return false
     this.tooltip = undefined
-    const canScrollX = this._viewport.canScrollX(this._columns)
-    const canScrollY = this._viewport.canScrollY(this._visibleItems.length)
-    const beforeX = this._viewport.scrollX
-    const beforeY = this._viewport.scrollY
-    if (event.deltaX !== 0) {
-      this._viewport.setScrollX(this._columns, this._viewport.scrollX + (event.deltaX > 0 ? 60 : -60))
-    }
-    if (event.deltaY !== 0) {
-      this._viewport.setScrollY(this._visibleItems.length, this._viewport.scrollY + (event.deltaY > 0 ? 60 : -60))
-    }
-    if (beforeX === this._viewport.scrollX && beforeY === this._viewport.scrollY) {
-      return (event.deltaX !== 0 && canScrollX) || (event.deltaY !== 0 && canScrollY)
-    }
+    return this.scrollByWheel(event)
+  }
+
+  private _scrollVertically(offset: number): void {
+    const before = this._viewport.scrollY
+    this._viewport.setScrollY(this._visibleItems.length, offset)
+    if (this._focusMode === 'self' && this._viewport.scrollY !== before) this._revealKeyOnNextLayout = null
+  }
+
+  applyScroll(event: WheelPointerEvent): boolean {
+    const before = this._viewport.scrollY
+    const result = this._viewport.scrollByWheel(
+      this._columns, this._visibleItems.length, event.deltaX, event.deltaY,
+    )
+    if (result !== 'moved') return result === 'contained'
+    // An earlier selection must not override a subsequent manual scroll on relayout.
+    if (this._focusMode === 'self' && this._viewport.scrollY !== before) this._revealKeyOnNextLayout = null
     this.markNeedsPaint()
     return true
   }
@@ -1566,6 +1517,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this._viewport.vScrollbarController.reset()
     this._viewport.hScrollbarController.reset()
     this._hoveredItemIndex = -1
+    this._viewport.hoveredHeaderCol = -1
     this.tooltip = undefined
   }
 
@@ -1576,17 +1528,38 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
   }
 
+  override detach(): void {
+    runCleanupSteps([
+      () => this._treeMotion.dispose(),
+      () => super.detach(),
+    ])
+  }
+
   override dispose(): void {
     if (this._disposed) return
     this._disposed = true
-    if (this._focusMode === 'owner') this._resetOwnerInteractionState()
-    this._ownerNavigationActive = false
-    this._releasePointerOwner()
-    this.editing.dispose()
-    this._cellPopupEditors.dispose()
-    this._lookupValues.clear()
-    FocusManager.instance.unregister(this)
-    super.dispose()
+    runCleanupSteps([
+      () => this._treeMotion.dispose(),
+      () => { if (this._focusMode === 'owner') this._resetOwnerInteractionState() },
+      () => { this._ownerNavigationActive = false },
+      () => this._releasePointerOwner(),
+      () => this.editing.dispose(),
+      () => this._cellPopupEditors.dispose(),
+      () => this._lookupValues.clear(),
+      () => FocusManager.instance.unregister(this),
+      () => super.dispose(),
+    ])
+  }
+
+  private _headerActions(index: number, x: number, y: number, tokens: GridCellStyleTokens) {
+    const column = this._columns[index]!
+    return resolveGridHeaderActionLayout({
+      columnX: this._viewport.cellX(this._columns, x, index), columnWidth: this._viewport.colWidths[index]!,
+      headerY: y, headerHeight: this._viewport.headerHeight, paddingH: tokens.paddingH,
+      fontSize: tokens.fontSize, metrics: tokens.headerAction, title: column.title,
+      showSort: column.sortable ?? this._sortable, activeSort: this._sortState.key === column.key && !!this._sortState.order,
+      showFilter: false, groupIndex: -1,
+    })
   }
 
   private _paintHeader(
@@ -1597,12 +1570,10 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     theme: ResolvedTheme,
     tokens: GridCellStyleTokens,
   ): void {
-    dl.fillRect(x, y, viewWidth, this._viewport.headerHeight, resolveBgColor(tokens.headerBgState, 'normal'), 0)
+    paintChromeStrip(dl, theme, x, y, viewWidth, this._viewport.headerHeight, resolveBgColor(tokens.headerBgState, 'normal'), false, 'grid')
 
     for (let colIndex = 0; colIndex < this._columns.length; colIndex++) {
       const column = this._columns[colIndex]!
-      const columnWidth = this._viewport.colWidths[colIndex] ?? 0
-      const columnX = this._viewport.cellX(this._columns, x, colIndex)
       const visibleCell = this._viewport.visibleCellRect(this._columns, x, colIndex)
       const sortable = column.sortable ?? this._sortable
       const showActive = this._sortState.key === column.key && !!this._sortState.order
@@ -1610,38 +1581,18 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       const clipX = visibleCell.x
       const clipW = visibleCell.w
       dl.pushClip(clipX, y, clipW, this._viewport.headerHeight)
-      if (showActive) dl.fillRect(clipX, y, clipW, this._viewport.headerHeight, resolveBgColor(tokens.headerBgState, 'selected'), 0)
+      const state = showActive ? 'selected' : this._viewport.hoveredHeaderCol === colIndex ? 'hovered' : 'normal'
+      if (state !== 'normal') paintHeaderState(dl, theme, clipX, y, clipW, this._viewport.headerHeight,
+        resolveBgColor(tokens.headerBgState, state), showActive)
 
-      const textRightInset = sortable ? 18 : tokens.paddingH
-      const textClipW = Math.max(0, columnWidth - tokens.paddingH - textRightInset)
-      if (textClipW > 0) {
-        dl.pushClip(columnX + tokens.paddingH, y, textClipW, this._viewport.headerHeight)
-        paintSingleLineText(dl, {
-          text: column.title,
-          x: columnX + tokens.paddingH,
-          y: y + this._viewport.headerHeight / 2,
-          maxWidth: textClipW,
-          color: resolveTextColor(tokens.headerTextState, showActive ? 'selected' : 'normal'),
-          fontSize: tokens.fontSize,
-          fontFamily: tokens.fontFamily,
-          fontWeight: 600,
-        })
-        dl.popClip()
-      }
+      const actions = this._headerActions(colIndex, x, y, tokens)
+      paintGridHeaderTitle(dl, theme, column, actions, y, this._viewport.headerHeight, tokens,
+        resolveTextColor(tokens.headerTextState, state))
 
-      if (sortable) {
-        const arrowX = columnX + columnWidth - tokens.paddingH - 6
-        const arrowY = y + this._viewport.headerHeight / 2
-        const color = resolveTextColor(tokens.headerArrowText, showActive ? 'selected' : 'normal')
-        if (this._sortState.key === column.key) {
-          if (this._sortState.order === 'asc') dl.chevron(arrowX, arrowY, 'up', color)
-          else if (this._sortState.order === 'desc') dl.chevron(arrowX, arrowY, 'down', color)
-        } else {
-          const headerBg = resolveBgColor(tokens.headerBgState, showActive ? 'selected' : 'normal')
-          const mutedColor = resolveMutedSortArrowColor(theme, color, headerBg)
-          dl.chevron(arrowX, arrowY - 2.6, 'up', mutedColor)
-          dl.chevron(arrowX, arrowY + 2.6, 'down', mutedColor)
-        }
+      if (sortable && actions.sortRect) {
+        paintGridSortIndicator(dl, theme, actions.sortRect,
+          this._sortState.key === column.key ? this._sortState.order : null,
+          resolveTextColor(tokens.headerArrowText, state), resolveBgColor(tokens.headerBgState, state))
       }
       dl.popClip()
     }
@@ -1672,6 +1623,8 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     const overlays: Array<() => void> = []
     const treeTokens = deriveTreeStyle(theme)
     const checkboxTokens = deriveCheckboxStyle(theme)
+    const policy = deriveComponentPolicy(theme)
+    const visibleColumns = this._viewport.visibleColumnClips(this._columns, x)
 
     for (let itemIndex = virtualRange.startIndex; itemIndex <= virtualRange.endIndex; itemIndex++) {
       const item = this._visibleItems[itemIndex]!
@@ -1681,21 +1634,18 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       const isFocused = (this._focused || this._ownerNavigationActive) && this._focusedItemIndex === itemIndex
       const isEditingRow = this.editing.state?.row === item.dataRowIndex
       const rowPresentation = this._resolveRowPresentation(itemIndex, item, isSelected, isHovered, isFocused, isEditingRow, tokens)
-      if (rowPresentation.backgroundColor) dl.fillRect(x, rowY, viewWidth, this._viewport.rowHeight, rowPresentation.backgroundColor, 0)
+      if (rowPresentation.material) {
+        paintSelectionBand(dl, x, rowY, viewWidth, this._viewport.rowHeight, rowPresentation.material, 0,
+          isSelected && !rowPresentation.borderColor ? rowPresentation.material.edge : null)
+      } else if (rowPresentation.backgroundColor) dl.fillRect(x, rowY, viewWidth, this._viewport.rowHeight, rowPresentation.backgroundColor, 0)
       if (rowPresentation.borderColor) {
         const color = rowPresentation.borderColor
         overlays.push(() => dl.strokeRect(x + 1, rowY + 1, viewWidth - 2, this._viewport.rowHeight - 2, color, 1, 0))
       }
 
-      for (let colIndex = 0; colIndex < this._columns.length; colIndex++) {
+      for (const { colIndex, columnX, clipX, clipW } of visibleColumns) {
         const column = this._columns[colIndex]!
-        const columnWidth = this._viewport.colWidths[colIndex] ?? 0
-        const columnX = this._viewport.cellX(this._columns, x, colIndex)
-        const visibleCell = this._viewport.visibleCellRect(this._columns, x, colIndex)
-        if (visibleCell.w <= 0) continue
-
-        const clipX = visibleCell.x
-        const clipW = visibleCell.w
+        const columnWidth = this._viewport.colWidths[colIndex]!
         const isEditingCell = this.editing.state?.row === item.dataRowIndex && this.editing.state?.col === colIndex
         const isFocusedCell = isFocused && this._focusedColIndex === colIndex
         const cellPresentation = this._resolveCellPresentation(itemIndex, item, colIndex, rowPresentation, isEditingCell, tokens)
@@ -1705,13 +1655,23 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
           overlays.push(() => this._paintCellOutline(dl, clipX, rowY, clipW, color, 1))
         }
 
-        dl.pushClip(clipX, rowY, clipW, this._viewport.rowHeight)
+        // Plain text can intersect the padded and pinned regions in a single clip.
+        const treeCell = column.key === this._treeColumnKey
+        const plainText = !isEditingCell && !treeCell && column.type !== 'checkbox' && !cellPresentation.content
+        const left = plainText ? Math.max(clipX, columnX + tokens.paddingH) : clipX
+        const right = plainText ? Math.min(clipX + clipW, columnX + columnWidth - tokens.paddingH) : clipX + clipW
+        dl.pushClip(left, rowY, Math.max(0, right - left), this._viewport.rowHeight)
         if (isEditingCell) {
           this._paintEditingCell(context, dl, item, rowY, colIndex, columnX, columnWidth, cellPresentation, tokens)
-        } else if (column.key === this._treeColumnKey) {
-          const layout = this._treeCellLayout(item, columnX, rowY, theme, tokens)
+        } else if (treeCell) {
+          const layout = this._treeCellLayout(item, columnX, rowY, theme, tokens, treeTokens, policy)
+          paintTreeHierarchy(dl, item, rowY, this._viewport.rowHeight,
+            treeTokens.indentWidth, layout.arrowCenterX, treeTokens, policy.tree.gridLines)
           if (item.hasChildren) {
-            paintTreeExpander(dl, layout.arrowCenterX, rowY + this._viewport.rowHeight / 2, item.expanded, treeTokens.fontSize, resolveTextColor(treeTokens.arrowText, 'normal'))
+            const arrowColor = rowPresentation.material?.text ?? resolveTextColor(treeTokens.arrowText,
+              { selected: isSelected, hovered: isHovered })
+            this._treeMotion.expander(context, dl, item.node.key, layout.arrowCenterX,
+              rowY + this._viewport.rowHeight / 2, item.expanded, treeTokens.fontSize, arrowColor)
           }
           if (layout.checkboxRect && this._selectionMode === 'check') {
             const fullyChecked = this._fullyCheckedKeys.has(item.node.key)
@@ -1724,15 +1684,24 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
             const border = !isChecked || theme.contrastMode === 'high'
               ? resolveBgColor(checkboxTokens.boxBorder, checkboxState)
               : undefined
-            dl.fillAndStrokeRect(
-              layout.checkboxRect.x,
-              layout.checkboxRect.y,
-              layout.checkboxRect.w,
-              layout.checkboxRect.h,
-              bg,
-              border,
-              1,
-              checkboxTokens.borderRadius,
+            paintCheckboxBox(
+              dl,
+              {
+                x: layout.checkboxRect.x,
+                y: layout.checkboxRect.y,
+                width: layout.checkboxRect.w,
+                height: layout.checkboxRect.h,
+              },
+              {
+                background: bg,
+                border,
+                borderWidth: 1,
+                borderRadius: checkboxTokens.borderRadius,
+              },
+              {
+                inCell: true, checkedProgress: isChecked ? 1 : 0,
+                ...policy.controlSurface,
+              },
             )
             if (fullyChecked) {
               dl.drawCheckmark(
@@ -1755,7 +1724,9 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
               )
             }
           }
-          if (item.node.icon) {
+          if (item.node.icon === 'folder' && policy.tree.icons === 'file') {
+            paintTreeFolder(dl, theme, layout.iconX, rowY + this._viewport.rowHeight / 2, treeTokens.fontSize)
+          } else if (item.node.icon) {
             this._paintNodeIcon(
               context,
               dl,
@@ -1787,12 +1758,18 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
             'middle',
           )
           dl.popClip()
+        } else if (column.type === 'checkbox' || cellPresentation.content?.kind === 'rowSelection') {
+          paintGridCheckbox(dl, theme, columnX + columnWidth / 2, rowY + this._viewport.rowHeight / 2,
+            Math.min(columnWidth, this._viewport.rowHeight),
+            cellPresentation.content?.kind === 'rowSelection' ? isSelected : !!cellPresentation.args.value, false)
+        } else if (cellPresentation.content) {
+          paintGridContent(context, dl, cellPresentation, columnX, rowY, columnWidth, this._viewport.rowHeight,
+            tokens.paddingH, false, cellPresentation.args.backgroundColor)
         } else {
           const align = cellPresentation.align
           let textX = columnX + tokens.paddingH
           if (align === 'center') textX = columnX + columnWidth / 2
           else if (align === 'right') textX = columnX + columnWidth - tokens.paddingH
-          const clipInnerX = columnX + tokens.paddingH
           const clipInnerW = Math.max(0, columnWidth - tokens.paddingH * 2)
           const paintText = this._resolvePaintText(
             cellPresentation.displayText,
@@ -1801,7 +1778,6 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
             cellPresentation.fontSize,
             cellPresentation.fontFamily,
           )
-          dl.pushClip(clipInnerX, rowY, clipInnerW, this._viewport.rowHeight)
           dl.fillText(
             paintText,
             textX,
@@ -1812,17 +1788,16 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
             align,
             'middle',
           )
-          dl.popClip()
         }
         dl.popClip()
         if (isFocusedCell && !isEditingCell && this._focusMode === 'self') {
-          overlays.push(() => this._paintCellOutline(dl, clipX, rowY, clipW, tokens.focusedRowBorder, 1.5))
+          overlays.push(() => this._paintCellOutline(dl, clipX, rowY, clipW, tokens.focusedRowBorder, focusStrokeWidth(theme)))
         }
       }
     }
     if (this._focusMode === 'owner' && this._ownerNavigationActive) {
       const rowY = bodyY + this._focusedItemIndex * this._viewport.rowHeight - this._viewport.scrollY
-      overlays.push(() => dl.strokeRect(x + 1, rowY + 1, Math.max(0, viewWidth - 2), this._viewport.rowHeight - 2, tokens.focusedRowBorder, 1.5))
+      overlays.push(() => dl.strokeRect(x + 1, rowY + 1, Math.max(0, viewWidth - 2), this._viewport.rowHeight - 2, tokens.focusedRowBorder, focusStrokeWidth(theme)))
     }
     const borders = gridBodyBorderSegments({ viewport: this._viewport, columns: this._columns,
       items: this._visibleItems, x, bodyY, footer: false })
@@ -1888,8 +1863,11 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     editing: boolean,
     tokens: GridCellStyleTokens,
   ): TreeGridRowPresentation<T> {
+    const material = (selected || hovered) && !editing
+      ? deriveSelectionSurface(this.currentTheme, selected, this._focused || this._focusMode === 'owner', hovered, this._treeMotion.hoverAmount(item.node.key)) : undefined
     let backgroundColor: TreeGridRowPresentation<T>['backgroundColor'] = null
-    if (selected || hovered) {
+    if (material) backgroundColor = material.fill
+    else if (selected || hovered) {
       backgroundColor = resolveBgColor(tokens.rowBgState, {
         selected,
         hovered,
@@ -1920,7 +1898,8 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       args,
       override,
       backgroundColor: resolvedBackgroundColor,
-      textColor: override?.textColor ?? resolveTextColor(tokens.cellTextState, {
+      material: override?.backgroundColor ? undefined : material,
+      textColor: override?.textColor ?? (!override?.backgroundColor ? material?.text : undefined) ?? resolveTextColor(tokens.cellTextState, {
         selected,
         hovered,
         focused,
@@ -1964,13 +1943,14 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }) ?? defaultDisplayText
     const override = this._resolveCellStyle?.(baseArgs) ?? null
     const backgroundColor = override?.backgroundColor ?? (editing ? resolveBgColor(tokens.editBgState, 'focused') : null)
-    const args: TreeGridCellStyleArgs<T> = {
-      ...baseArgs,
-      backgroundColor: backgroundColor ?? rowPresentation.backgroundColor ?? tokens.windowBg,
-    }
+    const args = backgroundColor && backgroundColor !== baseCellBackground
+      ? { ...baseArgs, backgroundColor } : baseArgs
     return {
       args,
       displayText,
+      // In check mode the tree slot already owns tri-state selection and hit testing.
+      content: column.action || (this._selectionMode === 'check' && override?.content?.kind === 'rowSelection')
+        ? undefined : override?.content,
       backgroundColor,
       textColor: override?.textColor ??
         (column.type === 'custom' && column.renderColor && rowPresentation.override?.textColor === undefined
@@ -1998,29 +1978,19 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     rowY: number,
     theme: ResolvedTheme,
     tokens: GridCellStyleTokens,
+    treeTokens = deriveTreeStyle(theme),
+    policy = deriveComponentPolicy(theme),
   ): TreeCellLayout {
-    const treeTokens = deriveTreeStyle(theme)
-    const checkboxTokens = deriveCheckboxStyle(theme)
-    const indentWidth = treeTokens.fontSize + 4
+    const indentWidth = treeTokens.indentWidth
     const baseX = columnX + tokens.paddingH + item.depth * indentWidth
-    const arrowCenterX = baseX + 6
+    const { arrowX: arrowCenterX, arrowLeft, checkboxRect, iconX } = treeNodeSlots(
+      baseX, rowY, this._viewport.rowHeight, indentWidth,
+      this._selectionMode === 'check' ? treeTokens.checkSize : 0, treeTokens.checkGap,
+      policy.metrics.treeCheckbox === 'before', item.node.checkable !== false)
     const arrowHitRect = item.hasChildren
-      ? { x: baseX, y: rowY, w: indentWidth, h: this._viewport.rowHeight }
+      ? { x: arrowLeft, y: rowY, w: indentWidth, h: this._viewport.rowHeight }
       : null
-    let cursorX = baseX + (item.hasChildren ? indentWidth : indentWidth * 0.5)
-    let checkboxRect: TreeCellLayout['checkboxRect'] = null
-    if (this._selectionMode === 'check' && item.node.checkable !== false) {
-      const checkboxSize = Math.min(checkboxTokens.boxSize, this._viewport.rowHeight - 6)
-      checkboxRect = {
-        x: cursorX,
-        y: rowY + (this._viewport.rowHeight - checkboxSize) / 2,
-        w: checkboxSize,
-        h: checkboxSize,
-      }
-      cursorX += checkboxSize + Math.max(4, Math.round(treeTokens.paddingH * 0.75))
-    }
-    const iconX = cursorX
-    const textX = item.node.icon ? iconX + treeTokens.fontSize + 4 : cursorX
+    const textX = item.reserveIcon ? iconX + treeTokens.fontSize + 4 : iconX
     return {
       arrowCenterX,
       arrowHitRect,
@@ -2043,6 +2013,14 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
   private _syncOverflowTooltip(position: Offset): void {
     this.tooltip = undefined
+    if (this._viewport.inHeader(position, this.globalOffset)) {
+      const index = this._viewport.colAtX(position.x, this.globalOffset, this._columns)
+      if (this._columns[index]) {
+        const actions = this._headerActions(index, this.globalOffset.x, this.globalOffset.y, deriveGridCellStyle(this.currentTheme))
+        if (actions.titleTruncated && position.x <= actions.titleRight) this.tooltip = this._columns[index]!.title
+      }
+      return
+    }
     const itemIndex = this._viewport.rowAtY(position.y, this.globalOffset, this._visibleItems.length)
     if (itemIndex < 0) return
     const item = this._visibleItems[itemIndex]
@@ -2076,7 +2054,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     const columnWidth = this._viewport.colWidths[colIndex] ?? column.width ?? 0
     const availableWidth = column.key === this._treeColumnKey
       ? Math.max(0, columnWidth - (this._treeCellLayout(item, columnX, 0, this.currentTheme, tokens).textX - columnX) - tokens.paddingH)
-      : Math.max(0, columnWidth - tokens.paddingH * 2)
+      : gridLabelWidth(cellPresentation, Math.max(0, columnWidth - tokens.paddingH * 2), this._viewport.rowHeight)
     if (TextMeasurer.measureWidth(text, cellPresentation.fontSize, cellPresentation.fontFamily) > availableWidth) {
       this.tooltip = text
     }
@@ -2229,6 +2207,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   private _toggleExpanded(node: TreeGridNode<T>): void {
+    this._treeMotion.expand(node.key, this.currentTheme)
     if (this._expanded.has(node.key)) this._expanded.delete(node.key)
     else this._expanded.add(node.key)
     this._syncVisibleItems()
@@ -2361,12 +2340,16 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       nodes: readonly FilteredTreeGridNode<T>[],
       depth: number,
       parentPathKey: string | null,
+      continuations: readonly boolean[] = [],
     ): void => {
+      const reserveIcon = nodes.some(child => !!child.node.icon)
       for (const filtered of nodes) {
         const sourceIndex = this._sourceIndexByKey.get(filtered.node.key) ?? nextVisible.length
         const item: TreeGridVisibleNodeItem<T> = {
           kind: 'data',
           depth,
+          continuations, reserveIcon,
+          isLast: filtered === nodes[nodes.length - 1],
           pathKey: filtered.node.key,
           parentPathKey,
           row: filtered.node.row,
@@ -2378,7 +2361,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         }
         this._visibleIndexByKey.set(filtered.node.key, item.dataRowIndex)
         nextVisible.push(item)
-        if (filtered.children.length > 0 && item.expanded) flatten(filtered.children, depth + 1, filtered.node.key)
+        if (filtered.children.length > 0 && item.expanded) flatten(filtered.children, depth + 1, filtered.node.key, [...continuations, !item.isLast])
       }
     }
     flatten(filteredRoots, 0, null)

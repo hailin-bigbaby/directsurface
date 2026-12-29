@@ -1,3 +1,8 @@
+import { fitSingleLineText } from '../rendering/text_painter'
+import { truncateGraphemes } from '../core/text_overflow'
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { paintChromeStrip, surfaceFinish } from '../rendering/surface_material'
 // Tabs: 多标签页组件
 // 支持标签切换、关闭按钮、焦点和键盘导航
 
@@ -48,6 +53,8 @@ interface MeasuredTabRect {
   closeW: number
   contentStartX: number
   compact?: boolean
+  fittedLabel?: string
+  compactLabel?: string
 }
 
 interface VisibleTabLayout {
@@ -61,6 +68,8 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   readonly preservesCurrentFocusOnPointerDown = true
   tabs: TabItem[]
   onTabChange?: (key: string) => void
+  /** Return true when the active content takes focus on pointer release. */
+  onTabPointerFocus?: (key: string) => boolean
   /** Return false to reject, or 'defer' when the owner will publish activeKey later. */
   onTabActivateRequest?: (key: string) => boolean | 'defer'
   onTabClose?: (key: string) => void
@@ -71,6 +80,9 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   onTabDragEnd?: TabDragHandler
   onTabDragCancel?: TabDragHandler
   overflowMode: TabOverflowMode
+  /** The selected document stays visible when focus moves to another dock pane. */
+  paneActive = true
+  embeddedStrip = false
 
   private _activeKey: string
   private _disabled: boolean
@@ -95,6 +107,14 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   private _underlineTo = 0
   private _underlineFromW = 0
   private _underlineToW = 0
+  private _lastSwitch = -Infinity
+  private readonly _dock: boolean
+  private readonly _itemPadding?: number
+  private _naturalTabs?: {
+    style: ReturnType<typeof deriveTabsStyle>
+    revision: number
+    rects: (MeasuredTabRect & { label: string })[]
+  }
   private _overflowPopup: MenuPopup | null = null
   private _overflowMatches?: (layout: VisibleTabLayout) => boolean
 
@@ -103,6 +123,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     activeKey: string
     disabled?: boolean
     onTabChange?: (key: string) => void
+    onTabPointerFocus?: (key: string) => boolean
     onTabActivateRequest?: (key: string) => boolean | 'defer'
     onTabClose?: (key: string) => void
     onTabReorder?: (key: string, targetIndex: number) => void
@@ -112,12 +133,19 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     onTabDragEnd?: TabDragHandler
     onTabDragCancel?: TabDragHandler
     overflowMode?: TabOverflowMode
+    /** Preferred horizontal inset on each side of a tab. */
+    itemPadding?: number
+    /** Pane tabs share Dock chrome and reserve an inset for the selected surface. */
+    dock?: boolean
   }) {
     super({ disabled: opts.disabled ?? false })
+    this._dock = opts.dock ?? false
+    this._itemPadding = Number.isFinite(opts.itemPadding) ? opts.itemPadding : undefined
     this.tabs = opts.tabs
     this._activeKey = opts.activeKey
     this._disabled = opts.disabled ?? false
     this.onTabChange = opts.onTabChange
+    this.onTabPointerFocus = opts.onTabPointerFocus
     this.onTabActivateRequest = opts.onTabActivateRequest
     this.onTabClose = opts.onTabClose
     this.onTabReorder = opts.onTabReorder
@@ -129,15 +157,32 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     this.overflowMode = opts.overflowMode ?? 'menu'
     this._tabBarHeight = deriveTabsStyle(ImGuiDarkTheme).height
 
-    this._underlineAnim = new AnimationController({ duration: DefaultThemeMotion.normalDuration, curve: Curves.easeInOut })
-    this._underlineAnim.addListener(() => this.markNeedsPaint())
+    this._underlineAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'normalDuration', { duration: DefaultThemeMotion.normalDuration, curve: Curves.easeInOut })
+    this._underlineAnim.addListener(() => {
+      // A key change invalidates the full strip. Subsequent ticks move only the accent.
+      const s = deriveTabsStyle(this.themeForLayoutMetrics())
+      const offset = this.globalOffset
+      const left = Math.min(this._underlineFrom, this._underlineTo)
+      const right = Math.max(this._underlineFrom + this._underlineFromW, this._underlineTo + this._underlineToW)
+      const bottom = deriveComponentPolicy(this.currentTheme).tabIndicator === 'bottom'
+      this.markNeedsPaint({ x: offset.x + left - 1, width: right - left + 2,
+        y: offset.y + (bottom ? this.size.height - s.indicatorHeight : s.tabTopInset) - 1,
+        height: s.indicatorHeight + 2 })
+    })
   }
 
   get activeKey(): string { return this._activeKey }
   set activeKey(value: string) {
     if (value === this._activeKey) return
     if (this._overflowPopup) this._dismissOverflowMenu()
-    this._syncUnderline(value, true)
+    const now = globalThis.performance?.now?.() ?? Date.now()
+    const interval = now - this._lastSwitch
+    this._lastSwitch = now
+    // During key repeat or rapid pointer switching the next activation replaces
+    // the target before the transition can settle. Snap instead of restarting it.
+    const animate = !this.isDisabled && this.paneActive && this.visible &&
+      (interval < 0 || interval >= resolveThemeMotion(this.currentTheme).fastDuration)
+    this._syncUnderline(value, animate)
     this._activeKey = value
     this.markNeedsPaint()
   }
@@ -153,7 +198,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const s = deriveTabsStyle(context.theme)
-    this._tabBarHeight = s.height
+    this._tabBarHeight = this._dock ? Math.min(constraints.maxHeight, s.height + Math.ceil(s.itemSpacing / 2)) : s.height
     this.size = {
       width: constraints.maxWidth === Infinity ? 400 : constraints.maxWidth,
       height: this._tabBarHeight,
@@ -172,17 +217,27 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
   }
 
   private _tabRects(s: ReturnType<typeof deriveTabsStyle>): MeasuredTabRect[] {
-    const rects: MeasuredTabRect[] = []
+    const cached = this._naturalTabs
+    // Callers may mutate the tabs in place. Only geometry may be reused;
+    // active, hover and overflow state are resolved for every request.
+    if (cached?.style === s && cached.revision === TextMeasurer.revision &&
+        cached.rects.length === this.tabs.length && this.tabs.every((tab, i) => {
+          const r = cached.rects[i]!
+          return r.label === tab.label && !!r.iconSize === !!tab.icon &&
+            !!r.dirtySize === !!tab.dirty && !!r.closeW === !!tab.closable
+        })) return cached.rects
+    const rects: (MeasuredTabRect & { label: string })[] = []
+    const padding = Math.max(s.padding, this._itemPadding ?? 0) + (this._dock ? 2 : 0)
     let x = s.stripStartInset
     for (const tab of this.tabs) {
       const textW = TextMeasurer.measureWidth(tab.label, s.fontSize, s.fontFamily, s.activeFontWeight)
-      const iconSize = tab.icon ? s.fontSize : 0
+      const iconSize = tab.icon ? s.fontSize + (this._dock ? 3 : 0) : 0
       const iconGap = tab.icon ? Math.max(4, Math.round(s.itemSpacing * 0.5)) : 0
       const dirtySize = tab.dirty ? Math.max(6, Math.round(s.fontSize * 0.4)) : 0
       const dirtyGap = tab.dirty ? Math.max(4, Math.round(s.itemSpacing * 0.5)) : 0
-      const closeW = tab.closable ? s.closeButtonSize : 0
+      const closeW = tab.closable ? s.closeButtonSize + (this._dock ? 2 : 0) : 0
       const w = textW +
-        s.padding * 2 +
+        padding * 2 +
         iconSize +
         iconGap +
         dirtySize +
@@ -190,6 +245,8 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
         closeW +
         (tab.closable ? s.itemSpacing : 0)
       rects.push({
+        label: tab.label,
+        compactLabel: tab.icon ? undefined : truncateGraphemes(tab.label.trim(), 2, ''),
         x,
         w,
         iconSize,
@@ -197,15 +254,33 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
         dirtySize,
         dirtyGap,
         closeW,
-        contentStartX: s.padding,
+        contentStartX: padding,
       })
       x += w
     }
+    this._naturalTabs = { style: s, revision: TextMeasurer.revision, rects }
     return rects
+  }
+
+  /** Strip width required to show every tab, using the same metrics as overflow layout. */
+  naturalWidth(context: LayoutContext): number {
+    const style = deriveTabsStyle(context.theme)
+    const last = this._tabRects(style).at(-1)
+    return Math.ceil(last ? last.x + last.w : style.stripStartInset)
   }
 
   private _overflowButtonWidth(s: ReturnType<typeof deriveTabsStyle>): number {
     return Math.max(30, s.closeButtonSize + s.padding * 2)
+  }
+
+  private _fitTab(rect: MeasuredTabRect, index: number, naturalWidth: number, s: ReturnType<typeof deriveTabsStyle>): void {
+    if (rect.w >= naturalWidth) return
+    const tab = this.tabs[index]!
+    rect.contentStartX = Math.min(rect.contentStartX, s.padding)
+    const available = rect.w - rect.contentStartX - rect.dirtySize - rect.dirtyGap -
+      rect.iconSize - rect.iconGap - (tab.closable ? rect.closeW + s.itemSpacing : s.padding)
+    // Only shortened tabs need fitting. The shared cache tracks font revisions.
+    rect.fittedLabel = fitSingleLineText(tab.label, available, s.fontSize, s.fontFamily, s.activeFontWeight).text
   }
 
   private _visibleTabLayout(s: ReturnType<typeof deriveTabsStyle>, activeKey = this.activeKey): VisibleTabLayout {
@@ -244,6 +319,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
             x: cursor,
             w: width,
           }
+          this._fitTab(rects[i]!, i, activeNaturalWidth, s)
           cursor += width
           continue
         }
@@ -304,6 +380,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       if (!visibleIndexes.has(i)) continue
       const width = visibleWidths.get(i) ?? natural[i]!.w
       rects[i] = { ...natural[i]!, x: cursor, w: width }
+      this._fitTab(rects[i]!, i, natural[i]!.w, s)
       cursor += width
     }
 
@@ -337,7 +414,13 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     const tabH = Math.max(0, h - s.tabTopInset)
     const inactiveTabH = Math.max(0, tabH - 1)
 
-    dl.fillRect(x, y, w, h, colors.barBg, 0)
+    const policy = deriveComponentPolicy(context.theme)
+    const raised = policy.chrome === 'glass' && !this.isDisabled
+    const bottom = policy.tabIndicator === 'bottom'
+    const finish = surfaceFinish(context.theme, 'satin', this.isDisabled)
+    if (!this.embeddedStrip || (!raised && !this._dock)) {
+      paintChromeStrip(dl, context.theme, x, y, w, h, colors.barBg, this.isDisabled, this._dock ? 'grid' : 'chrome')
+    }
 
     const paintTab = (i: number): void => {
       const tab = this.tabs[i]!
@@ -355,14 +438,46 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       }
       const tabBg = resolveBgColor(colors.tabBg, state)
       const paintHeight = isActive ? tabH : inactiveTabH
+      const inset = raised && rect.w > 8 ? 1 : 0
 
-      if (tabBg.a > 0 && paintHeight > 0) {
-        dl.fillTopRoundedRect(tabX, tabY, rect.w, paintHeight, tabBg, s.tabRadius)
+      const prominent = this._dock && isActive && this.paneActive && !this.isDisabled
+      const theme = context.theme
+      const high = theme.contrastMode === 'high'
+      if (this._dock && !high) {
+        if ((isActive || isHovered) && rect.w > 6 && h > 10) {
+          const left = tabX + 2
+          const width = rect.w - 4
+          const radius = Math.min(s.tabRadius, width / 2, (h - 8) / 2)
+          const surface = isActive && !this.isDisabled ? surfaceFinish(theme, 'elevated') : undefined
+          const fill = state.pressed ? theme.statePressedOverlay : isHovered ? theme.stateHoverOverlay : undefined
+          if (surface) dl.fillRect(left, y + 5, width, h - 8, theme.borderSubtle, radius)
+          if (isActive) dl.fillAndStrokeRect(left, y + 4, width, h - 8,
+            prominent ? theme.selectionMuted : theme.surfacePanel,
+            prominent ? { ...theme.focusBorder, a: 0.4 } : theme.borderControl, 1, radius, surface)
+          if (fill) dl.fillRect(left, y + 4, width, h - 8, fill, radius)
+        }
+      } else if (tabBg.a > 0 && paintHeight > 0) {
+        dl.fillTopRoundedRect(tabX + inset, tabY, rect.w - inset * 2, paintHeight, tabBg, s.tabRadius,
+          isActive ? finish?.sheen : undefined)
+        if (isActive && finish && rect.w > 6 && paintHeight > 4) {
+          const rim = context.theme.borderDataStrong
+          dl.pushClip(tabX, tabY, rect.w, paintHeight)
+          dl.strokeRect(tabX + inset, tabY, rect.w - 2 * inset, paintHeight + s.tabRadius, rim, 1, s.tabRadius)
+          dl.popClip()
+        }
       }
-      if (isActive && s.indicatorHeight > 0 && rect.w > 0 && paintHeight > 0) {
-        const indicatorInset = s.tabRadius > 0 ? Math.min(Math.floor(rect.w / 4), Math.max(4, s.tabRadius)) : 0
+      if (isActive && ((!raised && !this._dock) || this.paneActive) && !this.isDisabled && s.indicatorHeight > 0 && rect.w > 0 && paintHeight > 0) {
+        const motion = this._underlineAnim.isAnimating && this._underlineTo === rect.x && this._underlineToW === rect.w
+        const remaining = motion ? 1 - this._underlineAnim.value : 0
+        const lineX = Math.max(0, rect.x + (this._underlineFrom - rect.x) * remaining)
+        const lineW = Math.min(w - lineX, rect.w + (this._underlineFromW - rect.w) * remaining)
+        const indicatorInset = this._dock ? Math.min(12, lineW / 4) : s.tabRadius > 0
+          ? bottom
+            ? Math.min(3, Math.floor(lineW / 4))
+            : Math.min(Math.floor(lineW / 4), Math.max(4, s.tabRadius))
+          : 0
         const ctx = context.ctx
-        const clipToTabCorner = s.tabRadius > 0 && typeof ctx.roundRect === 'function' && typeof ctx.clip === 'function'
+        const clipToTabCorner = !motion && !bottom && s.tabRadius > 0 && typeof ctx.roundRect === 'function' && typeof ctx.clip === 'function'
         if (clipToTabCorner) {
           ctx.save()
           ctx.beginPath()
@@ -371,23 +486,26 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
           ctx.clip()
         }
         dl.fillRect(
-          tabX + indicatorInset,
-          tabY,
-          Math.max(0, rect.w - indicatorInset * 2),
-          s.indicatorHeight,
+          x + lineX + indicatorInset,
+          bottom ? tabY + Math.max(0, paintHeight - s.indicatorHeight) : tabY,
+          Math.max(0, lineW - indicatorInset * 2),
+          Math.min(paintHeight, s.indicatorHeight),
           colors.indicatorBg,
           s.indicatorHeight / 2,
         )
         if (clipToTabCorner) ctx.restore()
       }
-      if (this.isFocused && isActive && !this.isDisabled) {
+      if (this.isFocusVisible && isActive && !this.isDisabled && rect.w > 2 && tabH > 2) {
         paintFocusRing(dl, context.theme.focusBorder, tabX + 1, tabY + 1, rect.w - 2, tabH - 2, s.tabRadius)
       }
       let contentX = tabX + rect.contentStartX
-      const contentY = tabY + paintHeight / 2
+      const contentY = this._dock ? y + h / 2 : tabY + paintHeight / 2
+      const ink = resolveTextColor(colors.tabText, state)
+      const iconColor = this._dock && isActive && !high && !this.isDisabled ? theme.textAccent : ink
+      if (rect.compact) dl.pushClip(tabX, tabY, rect.w, paintHeight)
       if (tab.dirty) {
         const dotX = contentX + rect.dirtySize / 2
-        dl.fillCircle(dotX, contentY, rect.dirtySize / 2, colors.indicatorBg)
+        dl.fillCircle(dotX, contentY, rect.dirtySize / 2, this._dock && !high ? theme.accentWarning : colors.indicatorBg)
         contentX += rect.dirtySize + rect.dirtyGap
       }
       if (rect.compact) {
@@ -397,12 +515,11 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
             x: contentX,
             y: contentY - rect.iconSize / 2,
             size: rect.iconSize,
-            color: resolveTextColor(colors.tabText, state),
+            color: iconColor,
           })
         } else {
-          const fallback = tab.label.trim().slice(0, 2)
           dl.fillText(
-            fallback,
+            rect.compactLabel ?? '',
             tabX + rect.w / 2,
             contentY,
             resolveTextColor(colors.tabText, state),
@@ -413,13 +530,14 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
             isActive ? s.activeFontWeight : s.fontWeight,
           )
         }
+        dl.popClip()
       } else if (tab.icon) {
         paintIconGlyph(context, {
           name: tab.icon,
           x: contentX,
           y: contentY - rect.iconSize / 2,
           size: rect.iconSize,
-          color: resolveTextColor(colors.tabText, state),
+          color: iconColor,
         })
         contentX += rect.iconSize + rect.iconGap
       }
@@ -429,10 +547,10 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       if (!rect.compact && textClipW > 0) {
         dl.pushClip(contentX, tabY, textClipW, paintHeight)
         dl.fillText(
-          tab.label,
+          rect.fittedLabel ?? tab.label,
           contentX,
           contentY,
-          resolveTextColor(colors.tabText, state),
+          prominent && !high ? theme.textAccent : ink,
           s.fontSize,
           s.fontFamily,
           'left',
@@ -501,7 +619,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       })
     }
 
-    dl.strokeRect(x, y, w, h, colors.separator, 1, 0)
+    if (!this._dock) dl.strokeRect(x, y, w, h, colors.separator, 1, 0)
   }
 
   private _activateTab(key: string): boolean {
@@ -523,11 +641,14 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     const nextIdx = this.tabs.findIndex(tab => tab.key === nextKey)
     const oldRect = oldIdx >= 0 ? oldRects[oldIdx] : undefined
     const nextRect = nextIdx >= 0 ? nextRects[nextIdx] : undefined
-    if (!nextRect) return
-    const canAnimate = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function'
-    if (animate && oldRect && canAnimate && !sameUnderlineRect(oldRect, nextRect)) {
-      this._underlineFrom = oldRect.x
-      this._underlineFromW = oldRect.w
+    if (!nextRect) {
+      this._underlineAnim.stop()
+      return
+    }
+    if (animate && oldRect && !sameUnderlineRect(oldRect, nextRect)) {
+      const remaining = this._underlineAnim.isAnimating ? 1 - this._underlineAnim.value : 0
+      this._underlineFrom = oldRect.x + (this._underlineFrom - oldRect.x) * remaining
+      this._underlineFromW = oldRect.w + (this._underlineFromW - oldRect.w) * remaining
       this._underlineTo = nextRect.x
       this._underlineToW = nextRect.w
       this._underlineAnim.stop()
@@ -535,6 +656,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       this._underlineAnim.forward()
       return
     }
+    if (this._underlineAnim.isAnimating && this._underlineTo === nextRect.x && this._underlineToW === nextRect.w) return
     if (!this._underlineAnim.isAnimating &&
       this._underlineAnim.value === 1 &&
       sameUnderlineGeometry(this._underlineFrom, this._underlineFromW, this._underlineTo, this._underlineToW, nextRect)) {
@@ -557,7 +679,8 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       // Moving onto a tab reveals its close button. A first press alone must not.
       const close = (hovering || this._isCloseVisible(tab.key)) &&
         rect.closeW > 0 && rect.w >= rect.closeW && x >= rect.x + rect.w - rect.closeW
-      return { key: tab.key, close: close ? tab.key : '', overflow: false, tooltip: tab.tooltip, rect }
+      const tooltip = tab.tooltip ?? (rect.compact || rect.fittedLabel !== undefined ? tab.label : undefined)
+      return { key: tab.key, close: close ? tab.key : '', overflow: false, tooltip, rect }
     }
     const more = layout.overflowRect
     const overflow = !!more && x >= more.x && x < more.x + more.w
@@ -743,6 +866,7 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     if (!isPrimaryPointerButton(e)) return
     if (this._dragPointerKey && this._dragPointerKey !== pointerKey(e)) return
     const ownsPointer = this._dragPointerKey === pointerKey(e)
+    const pressed = this._pressedTab
     const draggingTab = ownsPointer ? this._draggingTab : ''
     const target = this._dropTarget
     let firstError: unknown
@@ -754,7 +878,10 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
       }
     }
     attempt(() => this._clearPointerInteraction())
-    if (ownsPointer && !draggingTab) attempt(() => { this.requestFocus() })
+    if (ownsPointer && !draggingTab) attempt(() => {
+      if (pressed && pressed === this.activeKey && this.onTabPointerFocus?.(pressed)) return
+      this.requestFocus()
+    })
     if (draggingTab) {
       if (target) {
         const source = this.tabs.findIndex(tab => tab.key === draggingTab)
@@ -866,7 +993,8 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     const textClipW = Math.max(0, rect.w - rect.contentStartX - s.padding)
     if (textClipW <= 0) return
     dl.pushClip(textX, tabY + 2, textClipW, Math.max(0, tabH - 4))
-    dl.fillText(tab.label, textX, textY, resolveTextColor(colors.tabText, 'selected'), s.fontSize, s.fontFamily, 'left', 'middle')
+    const ghostLabel = fitSingleLineText(tab.label, textClipW, s.fontSize, s.fontFamily).text
+    dl.fillText(ghostLabel, textX, textY, resolveTextColor(colors.tabText, 'selected'), s.fontSize, s.fontFamily, 'left', 'middle')
     dl.popClip()
   }
 
@@ -964,8 +1092,10 @@ export class RenderTabs extends FocusableControl implements InteractiveRenderObj
     this._dismissOverflowMenu()
     this._clearPointerInteraction()
     this._underlineAnim.dispose()
+    this._naturalTabs = undefined
     super.dispose()
     this.onTabChange = undefined
+    this.onTabPointerFocus = undefined
     this.onTabActivateRequest = undefined
     this.onTabClose = undefined
     this.onTabReorder = undefined

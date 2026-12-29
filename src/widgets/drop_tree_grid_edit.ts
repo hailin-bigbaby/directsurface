@@ -25,14 +25,13 @@ import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
 import { drawPopupPanel, drawPopupResizeGrip } from '../rendering/popup_painter'
 import {
-  blendColor,
   deriveGridCellStyle,
   deriveDropdownStyle,
   derivePopupStyle,
+  deriveSemanticTextStyle,
   deriveScrollbarStyle,
   deriveTextInputStyle,
   deriveWindowChromeStyle,
-  resolveBgColor,
   resolveTextColor,
   type PopupStyleTokens,
   type TextInputStyleTokens,
@@ -40,11 +39,12 @@ import {
 import type { ResolvedTheme } from '../theme/theme'
 import {
   formFieldPaintContext,
-  layoutFormFieldInlineContent,
+  fieldMetaWidth,
+  pointInField,
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
-import { paintTriggerFieldShell } from './trigger_field_shell'
+import { layoutDropdownTrigger, paintTriggerFieldShell, triggerPaintBounds } from './trigger_field_shell'
 import { paintIconGlyph } from './icon'
 import { PopupTextInput } from './popup_text_input'
 import { RenderTreeGrid, type TreeGridNode } from './tree_grid'
@@ -432,7 +432,7 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
           '无匹配节点',
           layout.gridRect.x + layout.gridRect.w / 2,
           bodyY + bodyH / 2,
-          layout.popupStyle.textDisabled,
+          deriveSemanticTextStyle(context.theme).auxiliary,
           layout.popupStyle.fontSize,
           layout.popupStyle.fontFamily,
           'center',
@@ -520,7 +520,7 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
       event.position.y >= typed.gridRect.y &&
       event.position.y <= typed.gridRect.y + typed.gridRect.h
     if (!inGrid) return
-    this._grid?.onWheel(event)
+    if (this._grid) PopupManager.instance.scrollChild(this, this._grid, event, _popupContext)
   }
 
   protected override onPopupClose(): void {
@@ -778,6 +778,7 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
     GestureArenaMember,
     PopupAnchorTarget,
     ValueEditor<string, DropTreeGridEditValueChangeReason, TreeGridNode<T> | null> {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   private _columns: GridColumnDef<T>[]
   private _treeColumnKey: keyof T & string
   labelKey: keyof T & string
@@ -810,6 +811,7 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
   private readonly _textInput = new TextInputController({ source: this, onInvalidate: () => this.markNeedsPaint() })
   private readonly _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
+    getFont: () => deriveDropdownStyle(this.themeForLayoutMetrics()),
     getDisplayText: () => this._displayText(),
     measureText: text => this._measureText(text),
     getViewportWidth: () => this._editableWidth(),
@@ -818,7 +820,7 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
   private readonly _searchSession = new SearchFieldSession({
     input: this._textInput,
     line: this._singleLineInput,
-    hit: point => this._hitField(point),
+    hit: point => pointInField(this, point),
     enabled: () => !this.disabled && !this.readonly,
     disposed: () => this._disposed,
     searchable: () => this.searchable,
@@ -1087,6 +1089,8 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
     const dropdown = deriveDropdownStyle(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, w, {
+      editable: this.searchable,
+      readonly: readonlyVisual,
       height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._searchSession.focused,
       hovered: readonlyVisual ? false : this._hovered,
@@ -1098,14 +1102,6 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
       reserveTrailingWidth: dropdown.fontSize,
     })
     const fieldHeight = shell.fieldHeight
-    if (readonlyVisual) {
-      const readonlyTint = blendColor(
-        resolveBgColor(input.inputBg, 'normal'),
-        input.placeholderText,
-        0.06,
-      )
-      dl.fillRect(offset.x + 1, offset.y + 1, Math.max(0, w - 2), Math.max(0, fieldHeight - 2), readonlyTint, Math.max(0, input.borderRadius - 1))
-    }
     const displayText = this._displayText()
     const displayMeta = this._displayMetaText()
     const fullTooltipText = this._fullTooltipText()
@@ -1119,12 +1115,9 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
     const text = showingPlaceholder ? this.placeholder : displayText
     const metaFontSize = Math.max(11, dropdown.fontSize - 1)
     const metaTextColor = this.disabled ? input.textDisabled : input.placeholderText
-    const metaWidth = displayMeta
-      ? TextMeasurer.measureWidth(displayMeta, metaFontSize, dropdown.fontFamily)
-      : 0
-    const metaGap = displayMeta ? 8 : 0
-    const metaX = shell.valueRect.x + Math.max(0, shell.valueRect.w - metaWidth)
-    const textClipWidth = Math.max(0, shell.valueRect.w - metaWidth - metaGap)
+    const reserved = fieldMetaWidth(shell.valueRect.w, displayText, displayMeta, dropdown.fontSize, dropdown.fontFamily)
+    const metaX = shell.valueRect.x + shell.valueRect.w - reserved + 8
+    const textClipWidth = shell.valueRect.w - reserved
     if (this._showQueryInField || this._textInput.composing) this.tooltip = undefined
     else this._syncOverflowTooltip(text, displayMeta, fullTooltipText, shell.valueRect.w, dropdown.fontSize, metaFontSize, dropdown.fontFamily, showingPlaceholder)
     dl.pushClip(shell.valueRect.x, y, textClipWidth, fieldHeight)
@@ -1158,7 +1151,7 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
       fontFamily: dropdown.fontFamily,
     })
     dl.popClip()
-    if (displayMeta) {
+    if (reserved > 0) {
       dl.pushClip(metaX, y, Math.max(0, shell.valueRect.x + shell.valueRect.w - metaX), fieldHeight)
       dl.fillText(displayMeta, metaX, y + fieldHeight / 2, metaTextColor, metaFontSize, dropdown.fontFamily, 'left', 'middle')
       dl.popClip()
@@ -1184,7 +1177,7 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
   onPointerDown(e: PointerEvent): void {
     if (this._searchSession.ignores(e)) return
     if (!isPrimaryPointerButton(e)) return
-    if (this.disabled || this.readonly || this._disposed || !this._hitField(e.position)) return
+    if (this.disabled || this.readonly || this._disposed || !pointInField(this, e.position)) return
     const layout = this._triggerLayout()
     if (pointInFormFieldRect(layout.clearRect, e.position)) {
       this._clearValue()
@@ -1465,29 +1458,16 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
   }
 
   private _triggerLayout() {
-    const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
-      prefixText: this.prefixText,
-      suffixText: this.suffixText,
-      showClearButton: this._showClearButton(),
-      reserveTrailingWidth: deriveDropdownStyle(this.themeForLayoutMetrics()).fontSize,
-    })
+    return layoutDropdownTrigger(this.themeForLayoutMetrics(), this.globalOffset, this.size,
+      this.prefixText, this.suffixText, this._showClearButton())
   }
 
-  private _hitField(position: Offset): boolean {
-    const g = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= g.x &&
-      position.x <= g.x + this.size.width &&
-      position.y >= g.y &&
-      position.y <= g.y + fieldHeight
-  }
+  override getMinLayoutWidthHint(): number { return 128 }
 
   private _editableWidth(): number {
     const style = deriveDropdownStyle(this.themeForLayoutMetrics())
-    const meta = this._displayMetaText()
-    const width = meta ? TextMeasurer.measureWidth(meta, Math.max(11, style.fontSize - 1), style.fontFamily) + 8 : 0
-    return Math.max(0, this._triggerLayout().valueRect.w - width)
+    const width = this._triggerLayout().valueRect.w
+    return width - fieldMetaWidth(width, this._displayText(), this._displayMetaText(), style.fontSize, style.fontFamily)
   }
 
   private _measureText(text: string): number {
@@ -1509,7 +1489,7 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
   }
 
   private _selectWord(position: Offset): void {
-    if (!this.searchable || this.disabled || this.readonly || this._disposed || !this._hitField(position)) return
+    if (!this.searchable || this.disabled || this.readonly || this._disposed || !pointInField(this, position)) return
     const rect = this._triggerLayout().valueRect
     if (!pointInFormFieldRect(rect, position) || position.x >= rect.x + this._editableWidth()) return
     this.requestFocus()
@@ -1527,16 +1507,13 @@ export class RenderDropTreeGridEdit<T extends Record<string, any> = any>
     const path = new HitTestResult()
     if (!super.hitTestPath(point, path)) return false
     const layout = this._triggerLayout()
-    const text = this._hitField(point) && pointInFormFieldRect(layout.valueRect, point) &&
+    const text = pointInField(this, point) && pointInFormFieldRect(layout.valueRect, point) &&
       !pointInFormFieldRect(layout.clearRect, point) && !pointInFormFieldRect(layout.trailingRect, point) &&
       point.x < layout.valueRect.x + this._editableWidth()
     for (const entry of path.path) result.add(entry.target === this ? { ...entry, key: text ? this._textActivationKey : 'drop-tree-grid-field' } : entry)
     return true
   }
 
-  private _inputStyle(): ReturnType<typeof deriveTextInputStyle> {
-    return deriveTextInputStyle(this.themeForLayoutMetrics())
-  }
 }
 
 export function defaultDropTreeGridEditQueryProcessor<T extends Record<string, any> = any>(

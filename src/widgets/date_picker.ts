@@ -1,3 +1,5 @@
+import { paintActiveSegment, paintPickerSlot } from './picker_selection'
+import { pickerFooterIndex, pickerMetrics, placePicker } from './picker_layout'
 import { isImeCompositionKey } from '../core/keyboard_event'
 // DatePicker: 日期(时间)选择组件
 // 架构：
@@ -14,7 +16,7 @@ import { constrainSize, RenderObject } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
-import { PopupManager, clampXToPopupViewport, type Popup, type PopupContext } from '../core/popup_manager'
+import { type Popup, type PopupContext } from '../core/popup_manager'
 import { PopupRenderNode } from '../core/popup_render_surface'
 import { PopupSurfaceShell } from '../core/popup_shell'
 import {
@@ -27,24 +29,23 @@ import {
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import {
-  deriveDatePickerStyle,
   derivePopupStyle,
   deriveTextInputStyle,
   resolveBgColor,
-  resolveContrastText,
   type DatePickerStyleTokens,
   type PopupStyleTokens,
   type TextInputStyleTokens,
 } from '../theme/component_styles'
-import { drawPopupPanel } from '../rendering/popup_painter'
+import { drawPopupPanel, paintPickerFooterButtons } from '../rendering/popup_painter'
 import {
   layoutFormFieldInlineContent,
   formFieldPaintContext,
+  pointInField,
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
 import { resolveFormFieldPlaceholderColor, resolveFormFieldTextColor } from './form_field_shell'
-import { paintTriggerFieldShell } from './trigger_field_shell'
+import { paintTriggerFieldShell, triggerPaintBounds } from './trigger_field_shell'
 import {
   calendarDaysInMonth as daysInMonth,
   formatISOCalendarDate as toISO,
@@ -589,24 +590,19 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
     panelW: number
     panelH: number
   } {
-    const style = deriveDatePickerStyle(popupContext.theme)
+    const { style, available, paneWidth } = pickerMetrics(popupContext, 'date')
     const popupStyle = derivePopupStyle(popupContext.theme)
     const cs = style.cellSize
     const headerH = style.headerHeight
     const timeH = cs + style.padding
     const footerH = style.footerHeight
-    const calendarW = cs * 7 + style.padding * 2
+    const calendarW = paneWidth
     const segmentW = this._segmentRowWidth(style) + style.padding * 2
-    const panelW = Math.max(calendarW, segmentW)
+    const panelW = Math.min(available, Math.max(calendarW, segmentW))
     const panelH = headerH + cs + cs * 6 + style.padding + timeH + footerH
     const anchorRect = resolvePopupAnchorRect(this._anchor)
 
-    let panelX = anchorRect.x
-    let panelY = anchorRect.y + anchorRect.h + 4
-    panelX = clampXToPopupViewport(panelX, panelW, popupContext, 4)
-    if (panelY + panelH > (popupContext.viewport.y ?? 0) + popupContext.viewport.height - 4) panelY = anchorRect.y - panelH - 4
-    panelY = Math.max((popupContext.viewport.y ?? 0) + 4, panelY)
-
+    const { panelX, panelY } = placePicker(popupContext, anchorRect, panelW, panelH)
     return { anchorRect, style, popupStyle, cs, headerH, timeH, footerH, panelX, panelY, panelW, panelH }
   }
 
@@ -619,11 +615,8 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
   }
 
   private _footerBtnAt(p: Offset, layout: ReturnType<DatePickerPopup['_layout']>): 'today' | 'clear' | 'ok' | 'cancel' | null {
-    const footerY = layout.panelY + layout.panelH - layout.footerH
-    if (p.y < footerY || p.y > footerY + layout.footerH) return null
     const count = this._clearable ? 4 : 3
-    const btnW = (layout.panelW - layout.style.padding * 2) / count
-    const col = Math.floor((p.x - layout.panelX - layout.style.padding) / btnW)
+    const col = pickerFooterIndex(p, layout, count)
     if (col === 0) return 'today'
     if (this._clearable && col === 1) return 'clear'
     if (col === count - 2) return 'ok'
@@ -637,7 +630,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
 
   private _segmentMetrics(style: DatePickerStyleTokens) {
     const digitW = Math.max(style.fontSize * 0.56, TextMeasurer.measureWidth('0', style.fontSize, style.fontFamily))
-    const padding = Math.max(3, Math.floor(style.padding / 2))
+    const padding = Math.max(2, Math.floor(style.padding / 3))
     const separator = (segment: PopupSegment) => segment === 'month' || segment === 'day' ? '-' : segment === 'minute' || segment === 'second' ? ':' : ''
     return this._visibleSegments().map((segment, index) => ({ segment, separator: separator(segment),
       width: Math.ceil(digitW * (segment === 'year' ? 4 : 2) + padding * 2),
@@ -800,44 +793,36 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
       layout.popupStyle,
     )
 
-    this._paintSegmentRow(dl, layout, offset)
+    this._paintSegmentRow(dl, layout, offset, context)
 
     // ---- 底部按钮 ----
     const footerY = py + ph - layout.footerH
-    dl.line(px + s.padding, footerY, px + pw - s.padding, footerY, s.separator, 1)
     const footerBtns: Array<{ key: 'today' | 'clear' | 'ok' | 'cancel'; label: string }> = [
-      { key: 'today', label: this._useNowShortcut ? '此刻' : '今天' },
+      { key: 'today', label: this._useNowShortcut ? '现在' : '今天' },
       ...(this._clearable ? [{ key: 'clear' as const, label: '清空' }] : []),
       { key: 'ok', label: '确定' },
       { key: 'cancel', label: '取消' },
     ]
-    const btnW = (pw - s.padding * 2) / footerBtns.length
-    const btnMidY = footerY + layout.footerH / 2
-    const btnRadius = layout.popupStyle.borderRadius > 0 ? Math.min(layout.popupStyle.borderRadius, 4) : 0
-    for (let i = 0; i < footerBtns.length; i++) {
-      const b = footerBtns[i]!
-      const bx = px + s.padding + i * btnW
-      const isHov = this._hoveredFooter === b.key
-      const hovBg = resolveBgColor(s.footerButtonBg, 'hovered')
-      if (isHov) {
-        dl.fillRect(
-          bx + 3,
-          footerY + Math.max(3, Math.round(s.padding * 0.6)),
-          Math.max(0, btnW - 6),
-          Math.max(0, layout.footerH - Math.max(6, Math.round(s.padding * 1.2))),
-          hovBg,
-          btnRadius,
-        )
-      }
-      const btnBg = isHov ? hovBg : layout.popupStyle.bgColor
-      const color = b.key === 'ok'
-        ? resolveContrastText(context.theme, btnBg, s.accentText, layout.popupStyle.bgColor)
-        : b.key === 'cancel' ? s.textDisabled : s.text
-      dl.fillText(b.label, bx + btnW / 2, btnMidY, color, s.fontSize, s.fontFamily, 'center', 'middle', b.key === 'ok' ? 600 : 400)
-    }
+    paintPickerFooterButtons(
+      dl,
+      context.theme,
+      { x: px, y: footerY, width: pw, height: layout.footerH },
+      {
+        padding: s.padding,
+        separator: s.separator,
+        footerButtonBg: s.footerButtonBg,
+        borderRadius: layout.popupStyle.borderRadius,
+        fontSize: s.fontSize,
+        fontFamily: s.fontFamily,
+        text: s.text,
+        textDisabled: s.textDisabled,
+        hoveredKey: this._hoveredFooter,
+        buttons: footerBtns,
+      },
+    )
   }
 
-  private _paintSegmentRow(dl: DrawList, layout: ReturnType<DatePickerPopup['_layout']>, offset: Offset): void {
+  private _paintSegmentRow(dl: DrawList, layout: ReturnType<DatePickerPopup['_layout']>, offset: Offset, context: PaintContext): void {
     const s = layout.style
     const y = this._segmentRowY(layout) - layout.panelY + offset.y
     const panelX = offset.x
@@ -874,7 +859,10 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
         hovered: this._hoveredSegment === segment,
       }
       const segmentBackground = resolveBgColor(s.cellBg, state)
-      if (segmentBackground.a > 0) {
+      let selectedText = s.contrastText
+      if (isSelected) {
+        selectedText = paintPickerSlot(dl, context.theme, rect.x, rect.y + 2, rect.w, rect.h - 4)
+      } else if (segmentBackground.a > 0) {
         dl.fillRect(rect.x, rect.y, rect.w, rect.h, segmentBackground, layout.popupStyle.borderRadius)
       }
       let text = String(values[segment]).padStart(lengths[segment], '0')
@@ -885,7 +873,7 @@ export class DatePickerPopup extends PopupSurfaceShell implements Popup {
         text,
         rect.x + rect.w / 2,
         rect.y + rect.h / 2,
-        isSelected ? s.contrastText : s.text,
+        isSelected ? selectedText : s.text,
         s.fontSize,
         s.fontFamily,
         'center',
@@ -924,6 +912,7 @@ export class RenderDatePicker extends RenderBox implements
   InteractiveRenderObject,
   Focusable,
   ValueEditor<ISODate, DatePickerValueChangeReason, DatePickerValueChangeDetail> {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   static override debugTypeName = 'RenderDatePicker'
   private _value: ISODate = ''
   get value(): ISODate { return this._value }
@@ -1164,7 +1153,7 @@ export class RenderDatePicker extends RenderBox implements
     this._clearPendingSegmentInput()
   }
   onKeyDown(event: KeyboardEvent): boolean {
-    if (this.disabled) return false
+    if (this.disabled || isImeCompositionKey(event) || event.ctrlKey || event.altKey || event.metaKey) return false
     if (this.readonly) {
       if (event.key === 'Escape' && this._popup.visible) {
         event.preventDefault()
@@ -1227,11 +1216,12 @@ export class RenderDatePicker extends RenderBox implements
     if (event.key === 'ArrowUp')   { event.preventDefault(); this._stepSeg(seg, 1);  return true }
     if (event.key === 'ArrowDown') { event.preventDefault(); this._stepSeg(seg, -1); return true }
 
-    if (event.key === 'Tab') {
+    if (event.key === 'Tab' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
+      const backward = event.key === 'ArrowLeft' || (event.key === 'Tab' && event.shiftKey)
       runCleanupSteps([
-        () => this._commitSegment(seg, parseInt(this._inputBuffer || '0', 10)),
-        () => this._advanceSegment(seg),
+        () => this.commitEdit(),
+        () => this._advanceSegment(seg, backward ? -1 : 1, event.key === 'Tab'),
       ])
       return true
     }
@@ -1239,7 +1229,7 @@ export class RenderDatePicker extends RenderBox implements
     if (event.key === 'Enter' || event.key === 'Escape') {
       event.preventDefault()
       runCleanupSteps([
-        () => this._commitSegment(seg, parseInt(this._inputBuffer || '0', 10)),
+        () => { if (event.key === 'Enter') this.commitEdit() },
         () => this._deactivate(),
       ])
       return true
@@ -1316,6 +1306,10 @@ export class RenderDatePicker extends RenderBox implements
   // 各段在输入框内的 x 范围（相对于 widget 左边）
   private _segmentRects(style: TextInputStyleTokens = this._inputStyle()): Record<DateSegment | TimeSegment, { x: number; w: number }> {
     const startX = this._triggerLocalLayout(style).valueRect.x
+    return this._segmentsAt(style, startX)
+  }
+
+  private _segmentsAt(style: TextInputStyleTokens, startX: number) {
     const { digitW, dateSepW, timeSepW, dateSepPad, timeSepPad, timeGapW } = this._segmentMetrics(style)
 
     const yearW  = digitW * 4
@@ -1411,33 +1405,43 @@ export class RenderDatePicker extends RenderBox implements
     if (seg === 'hour')   this._hour   = Math.max(0, Math.min(23, val))
     if (seg === 'minute') this._minute = Math.max(0, Math.min(59, val))
     if (seg === 'second') this._second = Math.max(0, Math.min(59, val))
-    if (this._year > 0 && this._month > 0 && this._day > 0) this._hasDate = true
-    // 年/月变化时同步日历视图
-    if ((seg === 'year' || seg === 'month') && this._popup.visible) {
-      this._popup.syncView(this._year, this._month)
-    }
+    this._syncSegmentDate(seg)
     if (!this._hasDate) return
     this._value = this._buildValue()
     this._publishValueChange(previousValue, 'segment')
   }
 
+  private _syncSegmentDate(seg: DateSegment | TimeSegment): void {
+    if (this._year > 0 && this._month > 0 && this._day > 0) {
+      if (seg === 'year' || seg === 'month') this._day = Math.min(this._day, daysInMonth(this._year, this._month))
+      this._hasDate = true
+    }
+    // 年/月变化时同步日历视图
+    if ((seg === 'year' || seg === 'month') && this._popup.visible) {
+      this._popup.syncView(this._year, this._month)
+    }
+  }
+
   private _stepSeg(seg: DateSegment | TimeSegment, dir: 1 | -1): void {
     const previousValue = this._value
-    const y = this._year  || new Date().getFullYear()
-    const mo = this._month || 1
-    if (seg === 'year')   this._year   = Math.max(1, (this._year   || new Date().getFullYear()) + dir)
-    if (seg === 'month')  this._month  = ((mo - 1 + dir + 12) % 12) + 1
-    if (seg === 'day')    this._day    = ((this._day - 1 + dir + daysInMonth(y, mo)) % daysInMonth(y, mo)) + 1
+    if (seg === 'year' || seg === 'month' || seg === 'day') {
+      const base = { year: this._year || new Date().getFullYear(), month: this._month || 1, day: this._day || 1 }
+      const next = seg === 'day' ? shiftDays(base, dir) : seg === 'month' ? shiftMonths(base, dir)
+        : { ...base, year: Math.max(1, Math.min(9999, base.year + dir)) }
+      if (this._hasDate) {
+        this._year = next.year
+        this._month = next.month
+        this._day = next.day
+      } else if (seg === 'year') this._year = next.year
+      else if (seg === 'month') this._month = next.month
+      else this._day = this._day ? next.day : 1
+    }
     if (seg === 'hour')   this._hour   = (this._hour   + dir + 24) % 24
     if (seg === 'minute') this._minute = (this._minute + dir + 60) % 60
     if (seg === 'second') this._second = (this._second + dir + 60) % 60
     this._inputBuffer = ''
     this._inputFresh = true
-    if (this._year > 0 && this._month > 0 && this._day > 0) this._hasDate = true
-    // 年/月变化时同步日历视图
-    if ((seg === 'year' || seg === 'month') && this._popup.visible) {
-      this._popup.syncView(this._year, this._month)
-    }
+    this._syncSegmentDate(seg)
     if (!this._hasDate) { this.markNeedsPaint(); return }
     this._value = this._buildValue()
     runCleanupSteps([
@@ -1446,19 +1450,19 @@ export class RenderDatePicker extends RenderBox implements
     ])
   }
 
-  private _advanceSegment(seg: DateSegment | TimeSegment): void {
+  private _advanceSegment(seg: DateSegment | TimeSegment, direction = 1, exit = true): void {
     const order: Array<DateSegment | TimeSegment> = this._showTime
       ? this._timePrecision === 'minute'
         ? ['year', 'month', 'day', 'hour', 'minute']
         : ['year', 'month', 'day', 'hour', 'minute', 'second']
       : ['year', 'month', 'day']
     const idx = order.indexOf(seg)
-    const next = order[idx + 1]
+    const next = order[idx + direction]
     if (next) {
       this._activeSegment = next
       this._inputBuffer = ''
       this._inputFresh = true
-    } else {
+    } else if (exit) {
       this._deactivate()
     }
     this.markNeedsPaint()
@@ -1507,16 +1511,14 @@ export class RenderDatePicker extends RenderBox implements
     const textColor = resolveFormFieldTextColor(s, this.disabled)
     const placeholderColor = resolveFormFieldPlaceholderColor(s, this.disabled)
     const shell = paintTriggerFieldShell(context, offset, w, {
+      editable: true,
+      readonly: readonlyVisual,
       height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._focused || this._activeSegment !== null,
       hovered: readonlyVisual ? false : this._hovered,
       disabled: this.disabled,
       status: this.status,
-      leadingIcon: 'calendar',
-      prefixText: this.prefixText,
-      suffixText: this.suffixText,
-      showClearButton: this._showClearButton(),
-      reserveTrailingWidth: s.fontSize,
+      ...this._triggerOptions(s),
       trailingIcon: this._popup.visible ? 'chevron-up' : 'chevron-down',
       trailingIconColor: this.disabled
         ? s.textDisabled
@@ -1527,12 +1529,18 @@ export class RenderDatePicker extends RenderBox implements
     const isOpen = this._popup.visible
     const isActive = this._activeSegment !== null
 
+    const fullDate = this._displayValue()
+    if (this.tooltip === this._overflowDate) {
+      this._overflowDate = fullDate && TextMeasurer.measureWidth(fullDate, s.fontSize, s.fontFamily) > shell.valueRect.w
+        ? fullDate : undefined
+      this.tooltip = this._overflowDate
+    }
     if (shell.valueRect.w > 0) {
       dl.pushClip(shell.valueRect.x, y + 2, shell.valueRect.w, Math.max(0, fieldHeight - 4))
 
       if (!this._hasDate && !this._activeSegment) {
         // placeholder
-        const rects = this._segmentRects(s)
+        const rects = this._segmentsAt(s, shell.valueRect.x - x)
         paintSingleLineText(dl, {
           text: this.placeholder,
           x: x + rects.year.x,
@@ -1543,7 +1551,7 @@ export class RenderDatePicker extends RenderBox implements
           fontFamily: s.fontFamily,
         })
       } else if (!isActive) {
-        const rects = this._segmentRects(s)
+        const rects = this._segmentsAt(s, shell.valueRect.x - x)
         paintSingleLineText(dl, {
           text: this._displayValue(),
           x: x + rects.year.x,
@@ -1555,7 +1563,7 @@ export class RenderDatePicker extends RenderBox implements
         })
       } else {
         // 分段绘制
-        const rects = this._segmentRects(s)
+        const rects = this._segmentsAt(s, shell.valueRect.x - x)
         const segments: Array<{ key: DateSegment | TimeSegment; val: number; len: number }> = [
           { key: 'year',   val: this._year,   len: 4 },
           { key: 'month',  val: this._month,  len: 2 },
@@ -1572,9 +1580,9 @@ export class RenderDatePicker extends RenderBox implements
           const isActiveSeg = this._activeSegment === seg.key
 
           // 激活段高亮背景
-          if (isActiveSeg) {
-            dl.fillRect(x + rect.x - 2, y + 2, rect.w + 4, Math.max(0, fieldHeight - 4), s.focusedBorder, s.borderRadius)
-          }
+          const selectedText = isActiveSeg
+            ? paintActiveSegment(dl, context.theme, s, x + rect.x, y, rect.w, fieldHeight)
+            : undefined
 
           // 显示值
           let displayStr: string
@@ -1587,7 +1595,7 @@ export class RenderDatePicker extends RenderBox implements
               : ''.padStart(seg.len, '-')
           }
 
-          const color = isActiveSeg ? s.contrastText : (this._hasDate ? textColor : placeholderColor)
+          const color = selectedText ?? (this._hasDate ? textColor : placeholderColor)
           dl.fillText(displayStr, x + rect.x, y + fieldHeight / 2, color, s.fontSize, s.fontFamily, 'left', 'middle')
         }
 
@@ -1614,7 +1622,7 @@ export class RenderDatePicker extends RenderBox implements
 
   onPointerDown(e: PointerEvent): void {
     if (!isPrimaryPointerButton(e)) return
-    if (this.disabled || this.readonly || !this._hitField(e.position)) return
+    if (this.disabled || this.readonly || !pointInField(this, e.position)) return
     const layout = this._triggerLayout()
     if (pointInFormFieldRect(layout.clearRect, e.position)) {
       this._clearValue()
@@ -1643,7 +1651,7 @@ export class RenderDatePicker extends RenderBox implements
 
   onPointerMove(e: PointerEvent): void {
     const wasHovered = this._hovered
-    this._hovered = !this.disabled && !this.readonly && this._hitField(e.position)
+    this._hovered = !this.disabled && !this.readonly && pointInField(this, e.position)
     if (this._hovered !== wasHovered) this.markNeedsPaint()
   }
 
@@ -1691,33 +1699,37 @@ export class RenderDatePicker extends RenderBox implements
     this.markNeedsPaint()
   }
 
-  private _triggerLayout() {
-    const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
-      leadingIcon: 'calendar',
+  // Keep segment hit testing, clear/expand targets and the painted field in sync.
+  private _overflowDate?: string
+
+  private _triggerOptions(style: TextInputStyleTokens) {
+    const options = {
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
       reserveTrailingWidth: style.fontSize,
-    })
+    }
+    const decorated = { ...options, leadingIcon: 'calendar' as const }
+    if (!this._hasDate && !this._activeSegment) return decorated
+
+    const segments = this._segmentsAt(style, 0)
+    const last = !this._showTime ? segments.day : this._timePrecision === 'minute' ? segments.minute : segments.second
+    const required = Math.ceil(Math.max(last.x + last.w,
+      TextMeasurer.measureWidth(this._displayValue(), style.fontSize, style.fontFamily)))
+    const layout = layoutFormFieldInlineContent(style, { x: 0, y: 0 }, this.size.width, this.size.height, decorated)
+    if (layout.valueRect.w >= required) return decorated
+    const plain = layoutFormFieldInlineContent(style, { x: 0, y: 0 }, this.size.width, this.size.height, options)
+    if (plain.valueRect.w >= required || !options.showClearButton) return options
+    return { ...options, showClearButton: false }
+  }
+
+  private _triggerLayout() {
+    const style = this._inputStyle()
+    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, this._triggerOptions(style))
   }
 
   private _triggerLocalLayout(style: TextInputStyleTokens = this._inputStyle()) {
-    return layoutFormFieldInlineContent(style, { x: 0, y: 0 }, this.size.width, this.size.height, {
-      leadingIcon: 'calendar',
-      prefixText: this.prefixText,
-      suffixText: this.suffixText,
-      showClearButton: this._showClearButton(),
-      reserveTrailingWidth: style.fontSize,
-    })
+    return layoutFormFieldInlineContent(style, { x: 0, y: 0 }, this.size.width, this.size.height, this._triggerOptions(style))
   }
 
-  private _hitField(position: Offset): boolean {
-    const g = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= g.x &&
-      position.x <= g.x + this.size.width &&
-      position.y >= g.y &&
-      position.y <= g.y + fieldHeight
-  }
 }

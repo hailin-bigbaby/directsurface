@@ -1,3 +1,4 @@
+import { paintActiveSegment } from './picker_selection'
 import { FieldHover } from './trigger_field_interaction'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
@@ -21,6 +22,7 @@ import {
   formFieldPaintContext,
   paintFormFieldInlineDecorations,
   paintFormFieldShell,
+  pointInField,
   pointInFormFieldRect,
   resolveFormFieldPlaceholderColor,
   resolveFormFieldTextColor,
@@ -47,6 +49,7 @@ export interface TimeSpanEditOptions extends RenderBoxOptions {
   precision?: TimeSpanPrecision
   allowNegative?: boolean
   placeholder?: string
+  dayUnit?: string
   daysStep?: number
   hoursStep?: number
   minutesStep?: number
@@ -113,7 +116,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
   private readonly _pendingGesture = new PendingPointerGesture()
   private readonly _hover = new FieldHover(
     this._pendingGesture,
-    point => !this.disabled && !this.readonly && this._hitField(point),
+    point => !this.disabled && !this.readonly && pointInField(this, point),
     () => this._cancelPointerAction(),
     () => this.markNeedsPaint(),
   )
@@ -124,6 +127,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
   private _parts: TimeSpanParts = emptyTimeSpanParts()
 
   placeholder: string
+  readonly dayUnit: string
   daysStep: number
   hoursStep: number
   minutesStep: number
@@ -138,6 +142,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
     this.placeholder = options.placeholder ?? (
       this._precision === 'minute' ? '天 时:分' : '天 时:分:秒'
     )
+    this.dayUnit = options.dayUnit ?? '天'
     this.daysStep = positiveInteger(options.daysStep)
     this.hoursStep = positiveInteger(options.hoursStep)
     this.minutesStep = positiveInteger(options.minutesStep)
@@ -527,22 +532,15 @@ export class RenderTimeSpanEdit extends RenderBox implements
       for (const segment of this._segments()) {
         const rect = rects[segment]
         const active = segment === this._activeSegment
-        if (active) {
-          dl.fillRect(
-            offset.x + rect.x - 2,
-            offset.y + 2,
-            rect.w + 4,
-            Math.max(0, fieldHeight - 4),
-            style.focusedBorder,
-            style.borderRadius,
-          )
-        }
+        const selectedText = active
+          ? paintActiveSegment(dl, context.theme, style, offset.x + rect.x, offset.y, rect.w, fieldHeight)
+          : undefined
         const display = this._segmentDisplayText(segment, active)
         dl.fillText(
           display,
           offset.x + rect.x,
           offset.y + fieldHeight / 2,
-          active ? style.contrastText : this.value === null ? placeholderColor : textColor,
+          selectedText ?? (this.value === null ? placeholderColor : textColor),
           style.fontSize,
           style.fontFamily,
           'left',
@@ -550,8 +548,8 @@ export class RenderTimeSpanEdit extends RenderBox implements
         )
       }
       dl.fillText(
-        'd',
-        offset.x + rects.days.x + rects.days.w,
+        this.dayUnit,
+        offset.x + rects.days.x + rects.days.w + 4,
         offset.y + fieldHeight / 2,
         placeholderColor,
         style.fontSize,
@@ -588,7 +586,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
   onPointerDown(event: PointerEvent): void {
     if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
     if (!isPrimaryPointerButton(event)) return
-    if (this.disabled || this.readonly || !this._hitField(event.position)) return
+    if (this.disabled || this.readonly || !pointInField(this, event.position)) return
     const action = this._pointerActionAt(event.position)
     if (action === 'clear') {
       event.preventActivation?.()
@@ -683,7 +681,7 @@ export class RenderTimeSpanEdit extends RenderBox implements
   }
 
   private _pointerActionAt(position: Offset): 'clear' | 'sign' | null {
-    if (!this._hitField(position)) return null
+    if (!pointInField(this, position)) return null
     const style = this._inputStyle()
     const layout = this._fieldLayout(this.globalOffset, style)
     if (pointInFormFieldRect(layout.clearRect, position)) return 'clear'
@@ -857,14 +855,11 @@ export class RenderTimeSpanEdit extends RenderBox implements
       4,
       TextMeasurer.measureWidth(':', style.fontSize, style.fontFamily),
     )
-    const daySuffixWidth = TextMeasurer.measureWidth('d ', style.fontSize, style.fontFamily)
+    const daySuffixWidth = TextMeasurer.measureWidth(this.dayUnit, style.fontSize, style.fontFamily) + 8
     const signWidth = this.allowNegative
       ? Math.max(digitWidth, TextMeasurer.measureWidth('-', style.fontSize, style.fontFamily))
       : 0
-    const inputDaysLength = this._activeSegment === 'days' && !this._inputFresh
-      ? this._inputBuffer.length
-      : 0
-    const dayDigits = Math.max(3, String(this._parts.days).length, inputDaysLength)
+    const dayDigits = this._segmentDisplayText('days', this._activeSegment === 'days').length
     const daysWidth = dayDigits * digitWidth
     const partWidth = digitWidth * 2
     let x = layout.valueRect.x
@@ -956,15 +951,6 @@ export class RenderTimeSpanEdit extends RenderBox implements
 
   private _inputStyle(): TextInputStyleTokens {
     return deriveTextInputStyle(this.themeForLayoutMetrics())
-  }
-
-  private _hitField(position: Offset): boolean {
-    const offset = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= offset.x &&
-      position.x <= offset.x + this.size.width &&
-      position.y >= offset.y &&
-      position.y <= offset.y + fieldHeight
   }
 
 }

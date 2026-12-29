@@ -199,9 +199,12 @@ const dischargeDatePicker = new RenderDatePicker({
 | Backspace | 删除当前分段输入缓冲最后一位。 |
 | ArrowUp | 当前分段加 1。 |
 | ArrowDown | 当前分段减 1。 |
-| Tab | 提交当前缓冲并切到下一个分段。 |
+| Tab / Shift+Tab | 提交非空缓冲，切到下一段或上一段，越过首尾时退出分段。 |
+| ArrowLeft / ArrowRight | 提交非空缓冲并在相邻段之间移动，到首尾时停留。 |
 | Enter | 提交当前缓冲并退出分段输入。 |
-| Escape | 提交当前缓冲并退出分段输入。 |
+| Escape | 丢弃尚未提交的数字并退出分段。已经提交的分段不回滚。 |
+
+日和月步进可以跨月、跨年。切换月份或年份时，日期自动收敛到当月最后一个有效日。例如，2024 年 2 月 29 日增加一年得到 2025 年 2 月 28 日。
 
 `RenderDatePicker` 表单框分段顺序：
 

@@ -1,3 +1,6 @@
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { selectionPaintBounds, selectionShadow } from './surface_appearance'
+import { surfaceFinish } from '../rendering/surface_material'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import { RenderBox, resolveChildLayout, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
@@ -200,12 +203,24 @@ export class RenderItemContainer<T> extends RenderBox {
     }, childLayout.horizontalAlignment, childLayout.verticalAlignment)
   }
 
+  override get paintBounds() {
+    // Preserve the old shadow footprint when selection moves to a sibling.
+    return this._appearance === 'navigation' && deriveComponentPolicy(this.currentTheme).selection === 'satin'
+      ? selectionPaintBounds(super.paintBounds) : super.paintBounds
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
     const style = this._resolveStyle(context)
     const state = this._interactionState()
     const dl = new DrawList(context)
     const bgColor = resolveBgColor(style.background, state)
+    const selected = this._appearance === 'navigation' && this._selected
+      ? surfaceFinish(context.theme, 'selection', this._disabled) : undefined
     const borderColor = style.borderWidth > 0 ? resolveBgColor(style.border, state) : undefined
+    if (selected && deriveComponentPolicy(context.theme).selection === 'satin' && this.size.width > 4 && this.size.height > 4) {
+      dl.outerShadow(offset.x, offset.y, this.size.width, this.size.height, selectionShadow.blur,
+        { ...context.theme.accentPrimary, a: 0.14 }, style.borderRadius, 0, selectionShadow.offsetY)
+    }
     if (style.borderPlacement === 'bottom') {
       dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, bgColor, style.borderRadius)
     } else {
@@ -215,12 +230,13 @@ export class RenderItemContainer<T> extends RenderBox {
         this.size.width,
         this.size.height,
         bgColor,
-        borderColor,
+        selected && !borderColor?.a ? { ...context.theme.focusBorder, a: 0.4 } : borderColor,
         style.borderWidth,
         style.borderRadius,
+        selected,
       )
     }
-    if (this._selected && this._showAccent) {
+    if (this._selected && this._showAccent && !(this._appearance === 'navigation' && deriveComponentPolicy(context.theme).selection === 'satin')) {
       dl.pushRoundedClip(offset.x, offset.y, this.size.width, this.size.height, style.borderRadius)
       const insetY = this._appearance === 'navigation'
         ? Math.max(5, Math.round(this.size.height * 0.22))

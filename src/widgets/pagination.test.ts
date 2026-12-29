@@ -1,3 +1,4 @@
+import { DrawList } from '../rendering/draw_list'
 import { PipelineOwner } from '../core/render_object'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FocusManager } from '../core/focus_manager'
@@ -45,6 +46,21 @@ afterEach(() => {
 })
 
 describe('RenderPagination', () => {
+  it('shows the current page on keyboard focus without requiring hover and hides it on pointer input', () => {
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    const pagination = new RenderPagination({ currentPage: 3, totalPages: 12, onChange: vi.fn() })
+    pagination.layout({ minWidth: 0, maxWidth: 580, minHeight: 0, maxHeight: 50 }, false, { theme: ImGuiDarkTheme })
+    const { context } = createPaintContext()
+    const halo = vi.spyOn(DrawList.prototype, 'focusHalo')
+    pagination.focusIn()
+    pagination.performPaint(context, { x: 0, y: 0 })
+    expect(halo).toHaveBeenCalledTimes(1)
+    FocusManager.instance.notifyPointerInput()
+    pagination.performPaint(context, { x: 0, y: 0 })
+    expect(halo).toHaveBeenCalledTimes(1)
+    pagination.dispose()
+  })
+
   it('uses the painted local next button and cancels a press if the page changes', () => {
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
     const onChange = vi.fn()

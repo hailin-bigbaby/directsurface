@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ImGuiDarkTheme } from '../../theme/default_theme'
 import { GridViewport } from './grid_viewport'
 import type { GridColumnDef } from './grid_types'
@@ -16,6 +16,38 @@ const columns: GridColumnDef<RowData>[] = [
 ]
 
 describe('GridViewport', () => {
+  it.each([false, true])('ignores fractional noise but keeps real overflow with pinned columns=%s', pinned => {
+    const cols: GridColumnDef<RowData>[] = Array.from({ length: 6 }, (_, i) => ({
+      key: 'c' + i, title: 'Column ' + i, type: 'text',
+      pinned: pinned && i === 0 ? 'left' : pinned && i === 5 ? 'right' : false,
+    }))
+    const viewport = new GridViewport<RowData>({ rowHeight: 30, headerHeight: 30, autoHorizontalGutter: true })
+    const gutter = viewport.scrollbarWidth(ImGuiDarkTheme)
+    for (const width of [385, 384, 385]) {
+      viewport.performLayout({ minWidth: 0, maxWidth: width + gutter, minHeight: 0, maxHeight: 180 }, ImGuiDarkTheme, cols)
+      viewport.clampScrollOffsets(cols, 40)
+      const overflow = width < 385
+      expect(viewport.canScrollX(cols)).toBe(overflow)
+      expect(viewport.viewHeight).toBe(150 - (overflow ? gutter : 0))
+      expect(viewport.hScrollbarGeometry({ x: 0, y: 0 }, cols).maxScroll).toBeCloseTo(385 - width)
+      expect(viewport.scrollByWheel(cols, 40, 1, 0)).toBe(overflow ? 'moved' : 'bubble')
+      expect(viewport.scrollX).toBe(overflow ? 1 : 0)
+    }
+  })
+
+  it('only queries the relevant axis at a wheel boundary', () => {
+    const viewport = new GridViewport<RowData>({ rowHeight: 24, headerHeight: 28 })
+    viewport.performLayout({ minWidth: 0, maxWidth: 320, minHeight: 0, maxHeight: 200 }, ImGuiDarkTheme, columns)
+    const horizontal = vi.spyOn(viewport, 'canScrollX')
+    const vertical = vi.spyOn(viewport, 'canScrollY')
+    expect(viewport.scrollByWheel(columns, 100, 0, 12)).toBe('moved')
+    expect(vertical).not.toHaveBeenCalled()
+    expect(viewport.scrollByWheel(columns, 100, 0, -12)).toBe('moved')
+    expect(viewport.scrollByWheel(columns, 100, 0, -12)).toBe('contained')
+    expect(viewport.scrollByWheel(columns, 1, 0, -12)).toBe('bubble')
+    expect(horizontal).not.toHaveBeenCalled()
+  })
+
   it('computes fixed regions and cell rectangles consistently', () => {
     const viewport = new GridViewport<RowData>({ rowHeight: 24, headerHeight: 28 })
     viewport.performLayout({ minWidth: 0, maxWidth: 320, minHeight: 0, maxHeight: 200 }, ImGuiDarkTheme, columns)
@@ -93,6 +125,27 @@ describe('GridViewport', () => {
     expect(viewport.rowAtY(bodyBottom - 1, globalOffset, 50)).toBeGreaterThanOrEqual(0)
     expect(viewport.rowAtY(bodyBottom, globalOffset, 50)).toBe(-1)
     expect(viewport.rowAtY(bodyBottom + viewport.scrollbarWidth(ImGuiDarkTheme) / 2, globalOffset, 50)).toBe(-1)
+  })
+
+  it('fits a whole page without shrinking below the configured row height', () => {
+    const viewport = new GridViewport<RowData>({ fitRows: 10, rowHeight: 32, headerHeight: 40, reserveScrollbars: false })
+    for (const [height, expected] of [[762, 72], [340, 32], [540, 50]] as const) {
+      viewport.performLayout({ minWidth: 0, maxWidth: 1200, minHeight: 0, maxHeight: height }, ImGuiDarkTheme, columns)
+      expect(viewport.rowHeight).toBe(expected)
+    }
+  })
+
+  it('redistributes stretch space after honoring unequal minimum widths', () => {
+    const viewport = new GridViewport<RowData>({ rowHeight: 20, headerHeight: 20, reserveScrollbars: false })
+    const columns: GridColumnDef<RowData>[] = [
+      { key: 'id', title: 'ID', type: 'text', widthMode: 'fixed', width: 70 },
+      { key: 'name', title: 'Name', type: 'text', widthMode: 'stretch', minWidth: 180 },
+      { key: 'qty', title: 'Qty', type: 'number', widthMode: 'stretch', minWidth: 70 },
+    ]
+    for (const [width, expected] of [[350, [70, 180, 100]], [310, [70, 180, 70]], [470, [70, 200, 200]]] as const) {
+      viewport.performLayout({ minWidth: 0, maxWidth: width, minHeight: 0, maxHeight: 120 }, ImGuiDarkTheme, columns)
+      expect(viewport.colWidths).toEqual(expected)
+    }
   })
 
   it('applies column width modes during layout', () => {

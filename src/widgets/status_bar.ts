@@ -1,3 +1,4 @@
+import { paintChromeStrip } from '../rendering/surface_material'
 import type { BoxConstraints, LayoutContext, Offset, Rect, RenderObject } from '../core/render_object'
 import { constrainSize } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
@@ -181,14 +182,7 @@ export class RenderStatusBar extends RenderBox {
   performPaint(context: PaintContext, offset: Offset): void {
     const style = deriveStatusBarStyle(context.theme)
     const dl = new DrawList(context)
-    dl.fillRect(
-      offset.x,
-      offset.y,
-      this.size.width,
-      this.size.height,
-      style.backgroundBottom,
-      0,
-    )
+    paintChromeStrip(dl, context.theme, offset.x, offset.y, this.size.width, this.size.height, style.backgroundBottom)
     if (style.borderWidth > 0) {
       dl.line(offset.x, offset.y + 0.5, offset.x + this.size.width, offset.y + 0.5, style.topBorder, style.borderWidth)
       if (style.bottomBorder.a > 0) {

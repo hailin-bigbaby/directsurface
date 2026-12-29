@@ -1,13 +1,21 @@
+import { runCleanupSteps } from '../core/disposable'
+import { RenderScrollBox } from '../layout/render_scroll_box'
+import { derivePropertyGridStyle } from '../theme/property_grid_style'
+import { TreeMotion } from './tree_surface'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { paintChromeStrip, surfaceFinish } from '../rendering/surface_material'
 import { formatPropertyValue } from '../core/property_display'
 import { withPickedFile } from '../runtime/application_files'
 import { isImageBase64DataUri } from '../core/image_source'
 import { pointInRect } from '../core/geometry'
-import { pushSurfaceInnerClip } from './surface_appearance'
+import { paintCheckboxBox, pushSurfaceInnerClip } from './surface_appearance'
 import { FocusManager, type Focusable } from '../core/focus_manager'
 import { applicationFiles } from '../runtime/application_file_binding'
-import { RenderBox } from '../layout/render_box'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset, type PipelineOwner, type Rect } from '../core/render_object'
 import type { PaintContext } from '../rendering/paint_context'
+import { deriveSelectionSurface } from '../theme/selection_style'
+import { paintSelectionBand } from '../rendering/selection_painter'
+import { paintNumberStepper, resolveNumberStepperDirection, type NumberStepperDirection } from './number_stepper'
 import { DrawList } from '../rendering/draw_list'
 import { TextMeasurer } from '../core/text_measurer'
 import { ellipsizeText } from '../core/text_overflow'
@@ -15,14 +23,14 @@ import { parseHexColor } from '../rendering/paint_color'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import type { InteractiveRenderObject, PointerEvent, WheelPointerEvent } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
-import { pointerKey } from '../gestures/pointer_identity'
+import { pointerKey, type PointerKey } from '../gestures/pointer_identity'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
 import { hitTestScrollbarGeometry, paintVBar, resolveScrollbarGeometryForState, type ScrollbarGeometry } from '../rendering/scrollbar'
-import { deriveGridCellStyle, deriveScrollbarStyle } from '../theme/component_styles'
+import { deriveCheckboxStyle, deriveGridCellStyle, deriveScrollbarStyle, deriveSemanticTextStyle } from '../theme/component_styles'
 import { ScrollController } from '../virtualization/scroll_controller'
 import { paintIconGlyph, type IconName } from './icon'
 import {
-  PropertyGridInlineEditingController,
+  PropertyGridInlineEditingController, propertyEditorFrame, normalizePropertyGridNumberDraft, stripPropertyGridUnit,
 } from './property_grid_editing_controller'
 import {
   PropertyGridPopupEditors,
@@ -48,6 +56,8 @@ export interface PropertyGridRow {
   readonly propPath?: string
   readonly label?: string
   readonly value: string
+  readonly previewChildren?: boolean
+  readonly defaultValue?: string | number | boolean
   readonly displayValue?: string
   readonly valuePresentation?: 'default' | 'compact'
   readonly kind?: PropertyGridEditorKind
@@ -118,6 +128,9 @@ export interface PropertyGridEditingState {
 export interface RenderPropertyGridOptions {
   rows?: readonly PropertyGridRow[]
   emptyText?: string
+  /** Inspector presentation uses theme density and collapsible group headers. */
+  inspector?: boolean
+  collapsedGroups?: readonly string[]
   rowHeight?: number
   groupHeight?: number
   /** Group adjacent rows by their display label while retaining programmatic group keys. */
@@ -141,6 +154,7 @@ interface PaintRow {
   readonly value?: string
   readonly row?: PropertyGridRow
   readonly depth?: number
+  readonly preview?: readonly string[]
   readonly expanded?: boolean
 }
 
@@ -152,9 +166,10 @@ interface PropertyGridDescriptionLayout {
   readonly contentHeight: number
 }
 
-export class RenderPropertyGrid extends RenderBox implements InteractiveRenderObject, Focusable {
+export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRenderObject, Focusable {
   private readonly _expandedRows = new Set<string>()
   static override debugTypeName = 'RenderPropertyGrid'
+  readonly revealOnPointerFocus = false
 
   tooltip = ''
   tooltipDelay = 350
@@ -162,6 +177,15 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   private _rows: PropertyGridRow[]
   private _paintRows: PaintRow[] = []
   private _emptyText: string
+  private readonly _inspector: boolean
+  private readonly _fixedRowHeight?: number
+  private readonly _fixedGroupHeight?: number
+  private _autoColumn: boolean
+  private readonly _collapsedGroups: Set<string>
+  private _query = ''
+  private _alphabetical = false
+  private _fontSize = PROPERTY_GRID_FONT_SIZE
+  private _fontFamily = PROPERTY_GRID_FONT_FAMILY
   private _rowHeight: number
   private _groupHeight: number
   private readonly _groupByLabel: boolean
@@ -175,6 +199,10 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   private _editorHandlers: Readonly<Record<string, PropertyGridEditorHandler | undefined>>
   private readonly _inlineEditing: PropertyGridInlineEditingController
   private readonly _popupEditors: PropertyGridPopupEditors
+  private readonly _motion = new TreeMotion(() => this.markNeedsPaint(), () => this.owner?.animationClock)
+  private _resetPress?: { pointer: PointerKey; row: PropertyGridRow }
+  private _resetHover?: PropertyGridRow
+  private _stepHover: NumberStepperDirection | null = null
   private _hoveredIndex = -1
   private _selectedRowId?: string
   private _revealSelectionOnLayout = false
@@ -203,6 +231,11 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     super()
     this._rows = [...(options.rows ?? [])]
     this._emptyText = options.emptyText ?? '未选择节点'
+    this._inspector = options.inspector ?? false
+    this._fixedRowHeight = options.rowHeight
+    this._fixedGroupHeight = options.groupHeight
+    this._autoColumn = this._inspector && options.nameColumnWidth === undefined
+    this._collapsedGroups = new Set(options.collapsedGroups)
     this._rowHeight = options.rowHeight ?? 26
     this._groupHeight = options.groupHeight ?? 24
     this._groupByLabel = !!options.groupByLabel
@@ -222,8 +255,9 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       getRowByKey: key => this._rowByKey(key),
       getValueRect: key => this._rowRectByKey(key, 'value'),
       getTextMetrics: () => ({
-        fontSize: PROPERTY_GRID_FONT_SIZE,
-        fontFamily: PROPERTY_GRID_FONT_FAMILY,
+        fontSize: this._fontSize,
+        fontFamily: this._fontFamily,
+        inspector: this._inspector,
         paddingH: 8,
       }),
       getNumberStepperWidth: () => deriveGridCellStyle(this.currentTheme).numberStepper.width,
@@ -246,6 +280,8 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
 
   get rows(): readonly PropertyGridRow[] { return this._rows }
   set rows(rows: readonly PropertyGridRow[]) {
+    this._resetHover = undefined
+    this._stepHover = null
     this._rows = [...rows]
     this.tooltip = ''
     this._rebuildPaintRows()
@@ -263,10 +299,11 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     this.markNeedsPaint()
   }
 
-  get nameColumnWidth(): number { return this._nameColumnWidth }
+  get nameColumnWidth(): number { return this._autoColumn && this.size.width ? this._resolvedNameColumnWidth() : this._nameColumnWidth }
   set nameColumnWidth(value: number) {
     const next = Number.isFinite(value) ? Math.max(0, value) : 0
     if (this._nameColumnWidth === next) return
+    this._autoColumn = false
     this._nameColumnWidth = next
     this._inlineEditing.refreshGeometry()
     this._popupEditors.syncGeometry()
@@ -379,13 +416,19 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   }
 
   override dispose(): void {
-    this.tooltip = ''
-    this._inlineEditing.dispose()
-    this._popupEditors.dispose()
-    this._vScrollbarController.reset()
-    this._descriptionVScrollbarController.reset()
-    if (FocusManager.available) FocusManager.instance.unregister(this)
-    super.dispose()
+    runCleanupSteps([
+      () => { this.tooltip = '' },
+      () => this._motion.dispose(),
+      () => this._inlineEditing.dispose(),
+      () => this._popupEditors.dispose(),
+      () => this._vScrollbarController.reset(),
+      () => this._descriptionVScrollbarController.reset(),
+      () => {
+        this._focused = false
+        if (FocusManager.available) FocusManager.instance.unregister(this)
+      },
+      () => super.dispose(),
+    ])
   }
 
   visitChildren(_visitor: (child: RenderObject) => void): void {}
@@ -447,6 +490,14 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   }
 
   performLayout(constraints: BoxConstraints, _context: LayoutContext): void {
+    if (this._inspector) {
+      const theme = _context.theme
+      const style = derivePropertyGridStyle(theme)
+      this._rowHeight = this._fixedRowHeight ?? style.rowHeight
+      this._groupHeight = this._fixedGroupHeight ?? style.groupHeight
+      this._fontSize = theme.fontSize
+      this._fontFamily = theme.fontFamily
+    }
     const naturalHeight = this._paintRows.reduce((height, row) => {
       return height + (row.type === 'group' ? this._groupHeight : this._rowHeight)
     }, this._rows.length ? 0 : this._rowHeight)
@@ -475,12 +526,15 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   performPaint(context: PaintContext, offset: Offset): void {
     const dl = new DrawList(context)
     const theme = context.theme
-    const fontSize = PROPERTY_GRID_FONT_SIZE
-    const fontFamily = PROPERTY_GRID_FONT_FAMILY
-    dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, theme.surfacePanel)
-    pushSurfaceInnerClip(dl, { ...offset, ...this.size }, 0)
+    const fontSize = this._fontSize
+    const fontFamily = this._fontFamily
+    const radius = theme.contrastMode === 'high' ? 0 : theme.radius.lg
+    dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, theme.surfacePanel, radius)
+    pushSurfaceInnerClip(dl, { ...offset, ...this.size }, radius)
     const scrollbarStyle = deriveScrollbarStyle(theme)
     const contentWidth = this._contentWidth(scrollbarStyle)
+    const style = derivePropertyGridStyle(theme)
+    const labelBg = this._inspector ? style.nameBackground : theme.surfaceNav
 
     if (this._paintRows.length === 0) {
       dl.fillText(
@@ -495,6 +549,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       dl.pushClip(offset.x, offset.y, contentWidth, this._viewHeight)
       let y = offset.y - this.scrollY
       const rowEdges: number[] = []
+      const columnEdges: Array<{ x1: number; y1: number; x2: number; y2: number }> = []
       const statusBorders: Array<() => void> = []
       for (let rowIndex = 0; rowIndex < this._paintRows.length; rowIndex += 1) {
         const row = this._paintRows[rowIndex]!
@@ -505,20 +560,50 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
           continue
         }
         if (row.type === 'group') {
-          dl.fillRect(offset.x, y, contentWidth, h, theme.surfaceDataHeader)
-          dl.fillText(row.group, offset.x + 8, y + h / 2, theme.textAccent, fontSize, fontFamily, 'left', 'middle', 600)
+          paintChromeStrip(dl, theme, offset.x, y, contentWidth, h, theme.surfaceDataHeader)
+          const inset = this._inspector ? style.groupInset : 8
+          if (this._inspector && !this._query) {
+            this._motion.expander(context, dl, 'group:' + row.name, offset.x + style.groupAxis, y + h / 2, !!row.expanded, fontSize, theme.textSecondary)
+          }
+          dl.fillText(fitText(row.group, Math.max(0, contentWidth - inset - 6), fontSize, fontFamily),
+            offset.x + inset, y + h / 2, this._inspector ? theme.textPrimary : theme.textAccent, fontSize, fontFamily, 'left', 'middle', 600)
         } else {
           const rowKey = row.key
-          if (rowKey && rowKey === this._selectedRowId) {
-            dl.fillRect(offset.x, y, contentWidth, h, this._focused ? theme.selectionMuted : theme.surfaceControlHover)
-          }
-          if (rowIndex === this._hoveredIndex) {
-            dl.fillRect(offset.x, y, contentWidth, h, theme.surfaceControlHover)
-          }
           const nameWidth = this._resolvedNameColumnWidth(contentWidth)
           const nameInset = this._nameInset(row)
-          dl.fillRect(offset.x, y, nameWidth, h, theme.surfaceControl)
-          if (row.expanded !== undefined) {
+          const selected = !!rowKey && rowKey === this._selectedRowId
+          const hovered = rowIndex === this._hoveredIndex
+          const editing = this._inlineEditing.isEditingRow(row.row) || this._popupEditors.isEditingRow(row.row)
+          const surface = this._inspector ? deriveSelectionSurface(theme, selected, this._focused || editing, hovered, 1, 'inspector') : undefined
+          if (!this._inspector && (selected || hovered)) {
+            dl.fillRect(offset.x, y, contentWidth, h, selected && this._focused ? theme.selectionMuted : theme.surfaceControlHover)
+          } else if (surface) {
+            paintSelectionBand(dl, offset.x, y, contentWidth, h, surface, 0, null)
+          } else {
+            dl.fillRect(offset.x, y, nameWidth, h, labelBg)
+          }
+          if (this._inspector) {
+            const dx = offset.x + nameWidth
+            columnEdges.push({ x1: dx, y1: y, x2: dx, y2: y + h })
+            if (selected) paintIconGlyph(context, {
+              name: 'check', x: offset.x + 4, y: y + (h - style.icon) / 2, size: style.icon,
+              color: theme.contrastMode === 'high' ? surface?.text ?? theme.textPrimary : theme.textAccent,
+            })
+          }
+          const reset = this._resetValue(row.row) !== undefined
+          if (reset) {
+            const center = offset.x + nameWidth - style.resetOffset
+            const hot = this._resetHover === row.row
+            const size = Math.min(style.resetSize, h)
+            if (hot) dl.fillRect(center - size / 2, y + (h - size) / 2, size, size,
+              this._resetPress?.row === row.row ? style.resetPressed : style.resetHover, style.resetRadius)
+            paintIconGlyph(context, { name: 'undo', x: center - style.icon / 2, y: y + (h - style.icon) / 2,
+              size: style.icon, color: hot ? theme.textAccent : surface?.text ?? theme.textSecondary })
+          }
+          if (this._inspector && row.expanded !== undefined) {
+            this._motion.expander(context, dl, 'row:' + row.key, offset.x + nameInset - 9,
+              y + h / 2, row.expanded, fontSize, theme.textSecondary)
+          } else if (row.expanded !== undefined) {
             paintIconGlyph(context, {
               name: row.expanded ? 'chevron-down' : 'chevron-right',
               x: offset.x + nameInset - 16,
@@ -528,10 +613,10 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
             })
           }
           dl.fillText(
-            fitText(row.row?.label ?? row.name ?? '', Math.max(0, nameWidth - nameInset - 4), fontSize, fontFamily),
+            fitText(row.row?.label ?? row.name ?? '', Math.max(0, nameWidth - nameInset - (reset ? style.resetOffset + style.resetSize / 2 + 3 : 4)), fontSize, fontFamily),
             offset.x + nameInset,
             y + h / 2,
-            theme.textPrimary,
+            surface?.text ?? theme.textPrimary,
             fontSize,
             fontFamily,
           )
@@ -539,17 +624,34 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
           const editingError = (this._inlineEditing.isEditingRow(row.row) && !!this._inlineEditing.state?.errorText) ||
             (this._popupEditors.isEditingRow(row.row) && !!this._popupEditors.state?.errorText)
           if (row.row?.status === 'error' || editingError) {
-            statusBorders.push(() => dl.strokeRect(offset.x + 1, statusY + 1, contentWidth - 2, h - 2, theme.accentDanger, 1, 2))
+            statusBorders.push(() => dl.strokeRect(offset.x + 1, statusY + 1, Math.max(0, contentWidth - 2), Math.max(0, h - 2), theme.accentDanger, 1, 2))
           } else if (row.row?.status === 'warning') {
-            statusBorders.push(() => dl.strokeRect(offset.x + 1, statusY + 1, contentWidth - 2, h - 2, theme.accentWarning, 1, 2))
-          } else if (rowKey && rowKey === this._selectedRowId) {
-            statusBorders.push(() => dl.strokeRect(offset.x + 1, statusY + 1, contentWidth - 2, h - 2, this._focused ? theme.accentPrimary : theme.borderControl, 1, 2))
+            statusBorders.push(() => dl.strokeRect(offset.x + 1, statusY + 1, Math.max(0, contentWidth - 2), Math.max(0, h - 2), theme.accentWarning, 1, 2))
+          } else if (selected && (!this._inspector || (!editing && theme.contrastMode === 'high'))) {
+            statusBorders.push(() => dl.strokeRect(offset.x + 1, statusY + 1, Math.max(0, contentWidth - 2), Math.max(0, h - 2), this._focused ? theme.accentPrimary : theme.borderControl, 1, 2))
           }
           const valueX = offset.x + nameWidth + 8
           const valueWidth = Math.max(0, contentWidth - nameWidth - 16)
-          this._paintValueCell(context, dl, row.row, row.value ?? '', valueX, y, valueWidth, h, fontSize, fontFamily)
-          if (row.row?.editable && !(row.row.valuePresentation === 'compact' && (row.row.editor ?? row.row.kind) === 'boolean') && !this._inlineEditing.isEditingRow(row.row) && !this._popupEditors.isEditingRow(row.row)) {
-            const iconSize = Math.min(fontSize, h - 8)
+          if (row.preview?.length && valueWidth >= row.preview.length * 40 && h > 10) {
+            const w = (valueWidth + 6) / row.preview.length - 6
+            for (const [index, text] of row.preview.entries()) {
+              const left = valueX + index * (w + 6)
+              dl.fillAndStrokeRect(left, y + 4, w, h - 8, theme.fieldBg, theme.borderControl, 1, theme.radius.sm,
+                surfaceFinish(theme, 'inset'))
+              dl.fillText(fitText(text, w - 12, fontSize, fontFamily), left + 6, y + h / 2,
+                theme.textPrimary, fontSize, fontFamily)
+            }
+          } else {
+            this._paintValueCell(context, dl, row.row, row.value ?? '', valueX, y, valueWidth, h, fontSize, fontFamily, surface?.text)
+          }
+          const kind = row.row?.editor ?? row.row?.kind
+          if (this._inspector && row.row?.editable && kind === 'number' && !editing && valueWidth > 24 && h > 8) {
+            const tokens = deriveGridCellStyle(theme).numberStepper
+            const frame = propertyEditorFrame({ x: valueX - 8, y, width: valueWidth + 16, height: h })
+            paintNumberStepper(dl, { rect: { ...frame, x: frame.x + frame.w - tokens.width, w: tokens.width }, tokens, hovered: hovered ? this._stepHover : null })
+          } else if ((!this._inspector || (kind !== 'text' && kind !== 'boolean' && kind !== 'number')) &&
+              row.row?.editable && !(row.row.valuePresentation === 'compact' && (row.row.editor ?? row.row.kind) === 'boolean') && !this._inlineEditing.isEditingRow(row.row) && !this._popupEditors.isEditingRow(row.row)) {
+            const iconSize = Math.max(0, Math.min(fontSize, h - 8))
             paintIconGlyph(context, {
               name: editIndicatorIcon(row.row),
               x: offset.x + contentWidth - 14 - iconSize / 2,
@@ -562,7 +664,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
         y += h
         if (y > offset.y + 1e-7 && y <= offset.y + this._viewHeight) rowEdges.push(y)
       }
-      dl.strokeSegments(rowEdges.map(edge => ({ x1: offset.x, y1: edge, x2: offset.x + contentWidth, y2: edge })), theme.borderSubtle, 1)
+      dl.strokeSegments(rowEdges.map(edge => ({ x1: offset.x, y1: edge, x2: offset.x + contentWidth, y2: edge })), this._inspector ? theme.borderData : theme.borderSubtle, 1)
       for (const paintBorder of statusBorders) paintBorder()
       const dividerX = offset.x + this._resolvedNameColumnWidth(contentWidth)
       const dividerColor = this._columnDividerDragging
@@ -570,7 +672,10 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
         : this._columnDividerHovered
           ? theme.borderControlHover
           : theme.borderSubtle
-      dl.line(
+      if (this._inspector) {
+        dl.strokeSegments(columnEdges, this._columnDividerDragging || this._columnDividerHovered ? dividerColor : theme.borderData,
+          this._columnDividerDragging ? 2 : 1)
+      } else dl.line(
         dividerX,
         offset.y,
         dividerX,
@@ -594,9 +699,9 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
         state: this._vScrollbar,
       })
     }
-    if (this._showDescriptionPanel) this._paintDescriptionPanel(dl, theme, offset, scrollbarStyle)
+    if (this._showDescriptionPanel) this._paintDescriptionPanel(context, dl, theme, offset, scrollbarStyle)
     dl.popClip()
-    dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, theme.borderPanel, 1)
+    dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, theme.borderPanel, 1, radius)
     this._inlineEditing.refreshGeometry()
   }
 
@@ -668,6 +773,19 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       this.markNeedsPaint()
       return
     }
+    const header = this._paintRows[this._paintRowIndexAt(event.position.y)]
+    if (this._inspector && header?.type === 'group') {
+      event.stopPropagation?.()
+      if (!this._query && header.name && this._finishViewEdit()) {
+        this._motion.expand('group:' + header.name, this.currentTheme)
+        if (header.expanded) this._collapsedGroups.add(header.name)
+        else this._collapsedGroups.delete(header.name)
+        const scroll = this.scrollY
+        this._refreshView()
+        this.scrollY = scroll
+      }
+      return
+    }
     if (this._isColumnDividerPosition(event.position)) {
       this._inlineEditing.clearPointerState()
       this._hoveredIndex = -1
@@ -685,6 +803,15 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     if (index < 0) return
     const paintRow = this._paintRows[index]
     if (!paintRow?.row || !paintRow.key) return
+    if (this._resetAt(event.position) === paintRow.row) {
+      this._resetPress = { pointer: key, row: paintRow.row }
+      this._resetHover = paintRow.row
+      event.setPointerCapture?.()
+      event.preventActivation?.()
+      event.stopPropagation?.()
+      this.markNeedsPaint()
+      return
+    }
     const clickedValueCell = this._isValueCellPosition(event.position)
     const activeEdit = this._inlineEditing.state
     if (activeEdit?.rowKey === paintRow.key && clickedValueCell && this._inlineEditing.handlePointerDown(event)) {
@@ -716,10 +843,13 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       return
     }
     if ((event.clickCount ?? 1) >= 2 || (clickedValueCell && this._shouldRequestValueEdit(paintRow.row))) {
-      this._requestEdit(paintRow.row, {
+      const opened = this._requestEdit(paintRow.row, {
         pointerX: event.position.x,
         selectWord: (event.clickCount ?? 1) >= 2,
       })
+      if (opened && this._inspector && this._inlineEditing.state?.editor === 'number') {
+        this._inlineEditing.handlePointerDown(event, true)
+      }
       event.stopPropagation?.()
       return
     }
@@ -768,6 +898,43 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     return false
   }
 
+  private _resetValue(row?: PropertyGridRow) {
+    if (!this._inspector || !row?.editable || row.defaultValue === undefined) return
+    if ((row.editor ?? row.kind) === 'number' && !(row.clearable && row.defaultValue === '')) {
+      const result = normalizePropertyGridNumberDraft(String(row.defaultValue), row)
+      const original = stripPropertyGridUnit(row.value, row.unit).trim()
+      if (!result || (original && Number(original) === result.value)) return
+      return { value: result.value, text: result.text }
+    }
+    const text = formatPropertyValue(row.defaultValue)
+    if (text !== row.value) return { value: row.defaultValue, text }
+  }
+
+  private _resetAt(position: Offset): PropertyGridRow | undefined {
+    if (!this._inspector || !this.hitTest(position)) return
+    const style = derivePropertyGridStyle(this.currentTheme)
+    const x = this.globalOffset.x + this._resolvedNameColumnWidth() - style.resetOffset
+    if (Math.abs(position.x - x) > style.resetSize / 2) return
+    const index = this._paintRowIndexAt(position.y)
+    const row = this._paintRows[index]?.row
+    if (!row || !this._resetValue(row)) return
+    const rect = this._rowRectAtIndex(index, 'row')
+    if (rect && Math.abs(position.y - rect.y - rect.height / 2) <= style.resetSize / 2) return row
+  }
+
+  private _resetRow(row: PropertyGridRow): void {
+    const key = this._keyForRow(row)
+    if (!key || this._inlineEditing.isComposing) return
+    const same = this._inlineEditing.state?.rowKey === key
+    if (!same && !this._finishViewEdit()) return
+    const current = this._rowByKey(key)
+    const reset = this._resetValue(current)
+    if (!current || !reset) return
+    if (this._commitRowValue(current, reset.value, { displayValue: reset.text }) && same) {
+      this.cancelEdit({ restoreFocus: false })
+    }
+  }
+
   override cursorAt(position: Offset) {
     if (this._isDescriptionDividerPosition(position)) return 'row-resize'
     if (this._isColumnDividerPosition(position)) return 'col-resize'
@@ -775,6 +942,13 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   }
 
   onPointerMove(event: PointerEvent): void {
+    if (this._resetPress && this._resetPress.pointer !== pointerKey(event)) return
+    const reset = this._resetAt(event.position)
+    if (reset !== this._resetHover) {
+      this._resetHover = reset
+      this.markNeedsPaint()
+    }
+    if (this._resetPress) return
     if (this._inlineEditing.handlePointerMove(event)) {
       event.stopPropagation?.()
       return
@@ -812,6 +986,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       const nextWidth = this._columnResizeStartWidth + event.position.x - this._columnResizeStartPointerX
       const resolvedWidth = this._clampNameColumnWidth(nextWidth, contentWidth)
       const widthChanged = resolvedWidth !== this._nameColumnWidth
+      this._autoColumn = false
       this._nameColumnWidth = resolvedWidth
       this._inlineEditing.refreshGeometry()
       this._popupEditors.syncGeometry()
@@ -888,6 +1063,16 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       return
     }
     const index = this.hitTest(event.position) ? this._paintRowIndexAt(event.position.y) : -1
+    const row = this._paintRows[index]?.row
+    if (this._inspector) {
+      const rect = row?.editable && (row.editor ?? row.kind) === 'number' ? this._rowRectAtIndex(index, 'value') : undefined
+      const direction = rect ? resolveNumberStepperDirection(event.position, propertyEditorFrame(rect),
+        deriveGridCellStyle(this.currentTheme).numberStepper.width) : null
+      if (direction !== this._stepHover) {
+        this._stepHover = direction
+        this.markNeedsPaint()
+      }
+    }
     this._syncOverflowTooltip(index, event.position)
     if (index !== this._hoveredIndex) {
       this._hoveredIndex = index
@@ -896,6 +1081,19 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   }
 
   onPointerUp(event: PointerEvent): void {
+    if (this._resetPress) {
+      if (this._resetPress.pointer !== pointerKey(event)) return
+      const row = this._resetPress.row
+      this._resetPress = undefined
+      this._resetHover = undefined
+      runCleanupSteps([
+        () => event.releasePointerCapture?.(),
+        () => event.stopPropagation?.(),
+        () => this.markNeedsPaint(),
+      ])
+      if (this._resetAt(event.position) === row) this._resetRow(row)
+      return
+    }
     if (this._inlineEditing.handlePointerUp(event)) {
       event.stopPropagation?.()
       return
@@ -918,13 +1116,25 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     if (!wasDragging) return
     this._columnDividerHovered = this._isColumnDividerPosition(event.position)
     this._descriptionDividerHovered = this._isDescriptionDividerPosition(event.position)
-    this.owner?.setCursor(this._descriptionDividerHovered ? 'row-resize' : this._columnDividerHovered ? 'col-resize' : 'default')
-    event.stopPropagation?.()
-    event.releasePointerCapture?.()
-    this.markNeedsPaint()
+    runCleanupSteps([
+      () => this.owner?.setCursor(this._descriptionDividerHovered ? 'row-resize' : this._columnDividerHovered ? 'col-resize' : 'default'),
+      () => event.stopPropagation?.(),
+      () => event.releasePointerCapture?.(),
+      () => this.markNeedsPaint(),
+    ])
   }
 
   onPointerCancel(event: PointerEvent): void {
+    if (this._resetPress) {
+      if (this._resetPress.pointer !== pointerKey(event)) return
+      this._resetPress = undefined
+      this._resetHover = undefined
+      runCleanupSteps([
+        () => event.releasePointerCapture?.(),
+        () => this.markNeedsPaint(),
+      ])
+      return
+    }
     if (this._inlineEditing.handlePointerCancel(event)) {
       event.stopPropagation?.()
       return
@@ -945,13 +1155,18 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     this._descriptionDividerDragging = false
     this._descriptionDividerHovered = false
     this._hoveredIndex = -1
-    this.tooltip = ''
-    this.owner?.setCursor('default')
-    event.releasePointerCapture?.()
-    if (hadState) this.markNeedsPaint()
+    runCleanupSteps([
+      () => { this.tooltip = '' },
+      () => this.owner?.setCursor('default'),
+      () => event.releasePointerCapture?.(),
+      () => { if (hadState) this.markNeedsPaint() },
+    ])
   }
 
   onPointerLeave(_event: PointerEvent): void {
+    this._inlineEditing.updateHover()
+    this._stepHover = null
+    this._resetHover = undefined
     const hadState = this._hoveredIndex >= 0 || this._vScrollbar.hovered || this._columnDividerHovered
       || this._descriptionVScrollbar.hovered || this._descriptionDividerHovered
     this._hoveredIndex = -1
@@ -964,13 +1179,19 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     if (hadState) this.markNeedsPaint()
   }
 
-  onWheel(event: WheelPointerEvent): boolean {
+  protected override legacyWheelStep(): number { return 40 }
+
+  override onWheel(event: WheelPointerEvent): boolean {
     if (!this.hitTest(event.position) || event.deltaY === 0) return false
     if (this._isDescriptionDividerPosition(event.position)) return false
+    return this.scrollByWheel(event)
+  }
+
+  applyScroll(event: WheelPointerEvent): boolean {
     if (this._inDescriptionPanel(event.position)) {
       const scrollable = this._descriptionContentHeight > this._descriptionPanelHeight
       const before = this.descriptionScrollY
-      this._descriptionScrollY.scrollBy(event.deltaY > 0 ? 40 : -40, {
+      this._descriptionScrollY.scrollBy(event.deltaY, {
         viewportSize: this._descriptionPanelHeight,
         contentSize: this._descriptionContentHeight,
       })
@@ -981,7 +1202,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     const scrollable = this._contentHeight > this._viewHeight
     const before = this.scrollY
     this._revealSelectionOnLayout = false
-    this._scrollY.scrollBy(event.deltaY > 0 ? 40 : -40, { viewportSize: this._viewHeight, contentSize: this._contentHeight })
+    this._scrollY.scrollBy(event.deltaY, { viewportSize: this._viewHeight, contentSize: this._contentHeight })
     if (this.scrollY === before) return scrollable
     this._inlineEditing.refreshGeometry()
     this._popupEditors.syncGeometry()
@@ -1000,6 +1221,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     height: number,
     fontSize: number,
     fontFamily: string,
+    selectionText?: PaintContext['theme']['textPrimary'],
   ): void {
     const theme = context.theme
     const editor = row?.editor ?? row?.kind
@@ -1012,18 +1234,38 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
       })
       return
     }
-    if (row?.editable) dl.fillRect(x - 4, y + 4, Math.max(0, width - 12), height - 8, theme.fieldBg, 3)
+    if (!this._inspector && row?.editable && height > 8) {
+      const cellRadius = theme.contrastMode === 'high' ? 2 : theme.radius.sm
+      dl.fillAndStrokeRect(
+        x - 4,
+        y + 4,
+        Math.max(0, width - 12),
+        Math.max(0, height - 8),
+        theme.fieldBg,
+        theme.borderSubtle,
+        1,
+        cellRadius,
+        surfaceFinish(theme, 'inset') ?? { hairline: true },
+      )
+    }
     if (editor === 'boolean') {
       const state = readBooleanState(value)
       const checked = state === 'true'
       const mixed = state === 'mixed'
-      const boxSize = 12
+      const checkbox = deriveCheckboxStyle(theme)
+      const boxSize = Math.max(0, Math.min(checkbox.compactBoxSize, width, height))
+      if (boxSize <= 0) return
       const boxY = y + (height - boxSize) / 2
-      const boxBg = checked ? theme.accentPrimary : theme.surfaceControl
-      const boxBorder = !checked || theme.contrastMode === 'high' ? theme.borderControl : undefined
-      dl.fillAndStrokeRect(x, boxY, boxSize, boxSize, boxBg, boxBorder, 1, 3, { hairline: true })
+      const boxBg = checked ? checkbox.checkedBoxBg.normalBg : checkbox.boxBg.normalBg
+      const boxBorder = !checked || theme.contrastMode === 'high' ? checkbox.boxBorder.normalBg : undefined
+      paintCheckboxBox(
+        dl,
+        { x, y: boxY, width: boxSize, height: boxSize },
+        { background: boxBg, border: boxBorder, borderWidth: 1, borderRadius: checkbox.borderRadius },
+        { inCell: true, checkedProgress: checked ? 1 : 0, ...deriveComponentPolicy(theme).controlSurface },
+      )
       if (checked) {
-        const iconSize = boxSize - 2
+        const iconSize = Math.max(0, boxSize - 2)
         paintIconGlyph(context, {
           name: 'check',
           x: x + (boxSize - iconSize) / 2,
@@ -1032,22 +1274,23 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
           color: theme.textOnAccent,
         })
       }
-      if (mixed) dl.fillRect(x + 3, boxY + boxSize / 2 - 1, boxSize - 6, 2, theme.accentPrimary, 1)
-      if (row?.valuePresentation !== 'compact') dl.fillText(state, x + boxSize + 7, y + height / 2, row?.editable ? theme.textAccent : theme.textPrimary, fontSize, fontFamily)
+      if (mixed && boxSize > 6) dl.fillRect(x + 3, boxY + boxSize / 2 - 1, boxSize - 6, 2, theme.accentPrimary, 1)
+      if (!this._inspector && row?.valuePresentation !== 'compact') dl.fillText(state, x + boxSize + 7, y + height / 2, theme.textPrimary, fontSize, fontFamily)
       return
     }
     const swatch = parseHexColor(value)
-    const textX = swatch ? x + 20 : x
-    if (swatch) {
-      dl.fillRect(x, y + 7, 13, height - 14, swatch, 2)
-      dl.strokeRect(x, y + 7, 13, height - 14, theme.borderControl, 1, 2)
+    const side = Math.max(0, Math.min(this._inspector ? fontSize + 1 : 13, width, height - 6))
+    const textX = swatch ? x + side + 7 : x
+    const swatchHeight = this._inspector ? side : Math.max(0, height - 14)
+    if (swatch && side > 0 && swatchHeight > 0) {
+      dl.fillAndStrokeRect(x, y + (height - swatchHeight) / 2, side, swatchHeight, swatch, theme.borderControl, 1, Math.min(3, side / 2))
     }
     const display = propertyGridDisplayValue(row, value)
     const textColor = row?.status === 'error'
-      ? theme.accentDanger
+      ? deriveSemanticTextStyle(theme).danger
       : row?.status === 'warning'
-        ? theme.accentWarning
-        : row?.editable && row.valuePresentation !== 'compact' ? theme.textAccent : theme.textPrimary
+        ? deriveSemanticTextStyle(theme).warning
+        : selectionText ?? theme.textPrimary
     dl.fillText(
       fitText(display, Math.max(0, width - (textX - x) - 16), fontSize, fontFamily),
       textX,
@@ -1059,6 +1302,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   }
 
   private _paintDescriptionPanel(
+    context: PaintContext,
     dl: DrawList,
     theme: PaintContext['theme'],
     offset: Offset,
@@ -1073,7 +1317,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     dl.line(offset.x, dividerY, offset.x + this.size.width, dividerY, dividerColor, this._descriptionDividerDragging ? 2 : 1)
 
     const panelTop = offset.y + this._viewHeight + PROPERTY_GRID_DESCRIPTION_DIVIDER_HEIGHT
-    dl.fillRect(offset.x, panelTop, this.size.width, this._descriptionPanelHeight, theme.surfacePanel)
+    dl.fillRect(offset.x, panelTop, this.size.width, this._descriptionPanelHeight, this._inspector ? theme.surfaceDataHeader : theme.surfacePanel)
     const showScrollbar = this._descriptionContentHeight > this._descriptionPanelHeight
     const scrollbarWidth = showScrollbar ? scrollbarStyle.gutterSize : 0
     const textWidth = Math.max(0, this.size.width - PROPERTY_GRID_DESCRIPTION_PADDING * 2 - scrollbarWidth)
@@ -1082,14 +1326,19 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     let y = panelTop + PROPERTY_GRID_DESCRIPTION_PADDING - this.descriptionScrollY
 
     dl.pushClip(offset.x, panelTop, Math.max(0, this.size.width - scrollbarWidth), this._descriptionPanelHeight)
+    const descriptionInset = this._inspector ? this._fontSize + 7 : 0
+    if (this._inspector) paintIconGlyph(context, {
+      name: 'info', x: offset.x + PROPERTY_GRID_DESCRIPTION_PADDING, y: y + (layout.lineHeight - this._fontSize) / 2,
+      size: this._fontSize, color: theme.textSecondary,
+    })
     for (const line of layout.titleLines) {
       dl.fillText(
         line,
-        offset.x + PROPERTY_GRID_DESCRIPTION_PADDING,
+        offset.x + PROPERTY_GRID_DESCRIPTION_PADDING + descriptionInset,
         y + layout.lineHeight / 2,
-        theme.textAccent,
-        PROPERTY_GRID_FONT_SIZE,
-        PROPERTY_GRID_FONT_FAMILY,
+        this._inspector ? theme.textPrimary : theme.textAccent,
+        this._fontSize,
+        this._fontFamily,
         'left',
         'middle',
         600,
@@ -1100,25 +1349,25 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     for (const line of layout.descriptionLines) {
       dl.fillText(
         line,
-        offset.x + PROPERTY_GRID_DESCRIPTION_PADDING,
+        offset.x + PROPERTY_GRID_DESCRIPTION_PADDING + descriptionInset,
         y + layout.lineHeight / 2,
         theme.textSecondary,
-        PROPERTY_GRID_FONT_SIZE,
-        PROPERTY_GRID_FONT_FAMILY,
+        this._fontSize,
+        this._fontFamily,
       )
       y += layout.lineHeight
     }
     if (layout.errorLines.length > 0) {
       y += PROPERTY_GRID_DESCRIPTION_GAP
-      const errorColor = row?.status === 'warning' ? theme.accentWarning : theme.accentDanger
+      const errorColor = deriveSemanticTextStyle(theme)[row?.status === 'warning' ? 'warning' : 'danger']
       for (const line of layout.errorLines) {
         dl.fillText(
           line,
-          offset.x + PROPERTY_GRID_DESCRIPTION_PADDING,
+          offset.x + PROPERTY_GRID_DESCRIPTION_PADDING + descriptionInset,
           y + layout.lineHeight / 2,
           errorColor,
-          PROPERTY_GRID_FONT_SIZE,
-          PROPERTY_GRID_FONT_FAMILY,
+          this._fontSize,
+          this._fontFamily,
         )
         y += layout.lineHeight
       }
@@ -1146,11 +1395,12 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     const title = row ? row.label ?? row.name : '属性说明'
     const description = row?.description?.trim() || this._descriptionEmptyText
     const errorText = row?.errorText?.trim() ?? ''
-    const lineHeight = Math.ceil(TextMeasurer.lineHeight(PROPERTY_GRID_FONT_SIZE)) + 2
-    const titleLines = wrapPropertyGridText(title, textWidth, PROPERTY_GRID_FONT_SIZE, PROPERTY_GRID_FONT_FAMILY)
-    const descriptionLines = wrapPropertyGridText(description, textWidth, PROPERTY_GRID_FONT_SIZE, PROPERTY_GRID_FONT_FAMILY)
+    const lineHeight = Math.ceil(TextMeasurer.lineHeight(this._fontSize)) + 2
+    if (this._inspector) textWidth = Math.max(0, textWidth - this._fontSize - 7)
+    const titleLines = wrapPropertyGridText(title, textWidth, this._fontSize, this._fontFamily)
+    const descriptionLines = wrapPropertyGridText(description, textWidth, this._fontSize, this._fontFamily)
     const errorLines = errorText
-      ? wrapPropertyGridText(errorText, textWidth, PROPERTY_GRID_FONT_SIZE, PROPERTY_GRID_FONT_FAMILY)
+      ? wrapPropertyGridText(errorText, textWidth, this._fontSize, this._fontFamily)
       : []
     const contentHeight = PROPERTY_GRID_DESCRIPTION_PADDING * 2
       + Math.max(1, titleLines.length) * lineHeight
@@ -1419,10 +1669,16 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     const inNameCell = position.x < this.globalOffset.x + nameWidth
     if (inNameCell) {
       const label = row.label ?? row.name
-      this.tooltip = this._textOverflows(label, Math.max(0, nameWidth - this._nameInset(paintRow) - 4)) ? label : ''
+      const reset = this._resetValue(row) !== undefined
+      const style = derivePropertyGridStyle(this.currentTheme)
+      if (reset && this._resetHover === row) {
+        this.tooltip = '恢复默认值'
+        return
+      }
+      this.tooltip = this._textOverflows(label, Math.max(0, nameWidth - this._nameInset(paintRow) - (reset ? style.resetOffset + style.resetSize / 2 + 3 : 4))) ? label : ''
       return
     }
-    const display = propertyGridDisplayValue(row)
+    const display = propertyGridDisplayValue(row, paintRow.value)
     const editor = row.editor ?? row.kind
     const leadingWidth = editor === 'boolean' ? 19 : parseHexColor(row.value) ? 20 : 0
     const valueWidth = Math.max(0, contentWidth - nameWidth - 16)
@@ -1431,12 +1687,13 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   }
 
   private _textOverflows(text: string, availableWidth: number): boolean {
-    return !!text && TextMeasurer.measureWidth(text, PROPERTY_GRID_FONT_SIZE, PROPERTY_GRID_FONT_FAMILY) > availableWidth
+    return !!text && TextMeasurer.measureWidth(text, this._fontSize, this._fontFamily) > availableWidth
   }
 
   private _isColumnDividerPosition(position: Offset): boolean {
     if (this._paintRows.length === 0 || !this.hitTest(position) || this._inScrollbar(position)) return false
     if (position.y > this.globalOffset.y + this._viewHeight) return false
+    if (this._inspector && this._paintRows[this._paintRowIndexAt(position.y)]?.type === 'group') return false
     const dividerX = this.globalOffset.x + this._resolvedNameColumnWidth()
     return Math.abs(position.x - dividerX) <= PROPERTY_GRID_COLUMN_DIVIDER_HIT_WIDTH / 2
   }
@@ -1451,11 +1708,6 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     if (!this._showDescriptionPanel || !this.hitTest(position)) return false
     const top = this.globalOffset.y + this._viewHeight + PROPERTY_GRID_DESCRIPTION_DIVIDER_HEIGHT
     return position.y >= top && position.y <= top + this._descriptionPanelHeight
-  }
-
-  private _inDescriptionScrollbar(position: Offset): boolean {
-    return this._inDescriptionPanel(position) &&
-      hitTestScrollbarGeometry(position, this._descriptionScrollbarGeometry())
   }
 
   private _descriptionScrollbarGeometry(): ScrollbarGeometry {
@@ -1474,7 +1726,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   }
 
   private _resolvedNameColumnWidth(contentWidth = this._contentWidth()): number {
-    return this._clampNameColumnWidth(this._nameColumnWidth, contentWidth)
+    return this._clampNameColumnWidth(this._autoColumn ? Math.round(contentWidth * derivePropertyGridStyle(this.currentTheme).nameColumnRatio) : this._nameColumnWidth, contentWidth)
   }
 
   private _clampNameColumnWidth(width: number, contentWidth: number): number {
@@ -1542,32 +1794,77 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     return { x: this.globalOffset.x, y: this.globalOffset.y, width: this.size.width, height: this.size.height }
   }
 
+  setView(query: string, alphabetical: boolean): boolean {
+    if (!this._finishViewEdit()) return false
+    this._query = query.trim().toLowerCase()
+    this._alphabetical = alphabetical
+    this._refreshView()
+    return true
+  }
+
+  private _finishViewEdit(): boolean {
+    if (this._inlineEditing.isEditing && !this.commitEdit({ restoreFocus: false })) return false
+    this._popupEditors.cancelEdit()
+    return true
+  }
+
+  private _refreshView(): void {
+    this._hoveredIndex = -1
+    this._resetHover = undefined
+    this._stepHover = null
+    this.tooltip = ''
+    this._rebuildPaintRows()
+    if (this._selectedRowId && !this._rowByKey(this._selectedRowId)) this._selectRow(undefined)
+    this._resetDescriptionScroll()
+    this.scrollY = 0
+    this.markNeedsLayout()
+    this.markNeedsPaint()
+  }
+
   private _rebuildPaintRows(): void {
     const paintRows: PaintRow[] = []
     const keyCounts = new Map<string, number>()
     const parents = new Set(this._rows.flatMap(row => row.parentId === undefined ? [] : [row.parentId]))
     const openDepths = new Map<string, number>()
     let activeGroup = ''
-    for (const row of this._rows) {
-      const parentDepth = row.parentId === undefined ? -1 : openDepths.get(row.parentId)
+    const flat = this._alphabetical || !!this._query
+    const summaries = new Map<string, string[]>()
+    if (this._inspector) {
+      const previewIds = new Set(this._rows.filter(row => row.previewChildren).map(row => row.id))
+      for (const child of this._rows) {
+        if (!child.parentId || !previewIds.has(child.parentId)) continue
+        const values = summaries.get(child.parentId) ?? []
+        values.push((child.label ?? child.name) + '  ' + child.value)
+        summaries.set(child.parentId, values)
+      }
+    }
+    const keyed = this._rows.map(row => {
+      const base = row.id ?? row.propPath ?? row.group + '\u0000' + row.name
+      const count = keyCounts.get(base) ?? 0
+      keyCounts.set(base, count + 1)
+      return { row, key: count ? base + '\u0000' + count : base }
+    })
+    if (this._alphabetical) keyed.sort((a, b) => (a.row.label ?? a.row.name).localeCompare(b.row.label ?? b.row.name, 'zh-CN'))
+    for (const { row, key } of keyed) {
+      if (this._query && ![row.name, row.label, row.groupLabel, row.group, row.propPath].some(text => text?.toLowerCase().includes(this._query))) continue
+      const parentDepth = flat || row.parentId === undefined ? -1 : openDepths.get(row.parentId)
       if (parentDepth === undefined) continue
       const depth = parentDepth + 1
       const group = this._groupByLabel ? row.groupLabel ?? row.group : row.group
-      if (group !== activeGroup) {
+      if (!this._alphabetical && group !== activeGroup) {
         activeGroup = group
-        paintRows.push({ type: 'group', group: row.groupLabel ?? activeGroup })
+        paintRows.push({ type: 'group', group: row.groupLabel ?? activeGroup, name: group, expanded: !!this._query || !this._collapsedGroups.has(group) })
       }
-      const baseKey = row.id ?? row.propPath ?? `${row.group}\u0000${row.name}`
-      const count = keyCounts.get(baseKey) ?? 0
-      keyCounts.set(baseKey, count + 1)
-      const expanded = row.id !== undefined && parents.has(row.id) ? this._expandedRows.has(row.id) : undefined
+      if (this._inspector && !flat && this._collapsedGroups.has(group)) continue
+      const expanded = !flat && row.id !== undefined && parents.has(row.id) ? this._expandedRows.has(row.id) : undefined
       if (expanded && row.id !== undefined) openDepths.set(row.id, depth)
       paintRows.push({
         type: 'property',
         group: row.group,
-        key: count === 0 ? baseKey : `${baseKey}\u0000${count}`,
+        key,
         name: row.name,
-        value: row.value,
+        preview: row.id && !flat ? summaries.get(row.id) : undefined,
+        value: row.value || (row.id && summaries.get(row.id)?.join('      ')) || '',
         row,
         depth,
         expanded,
@@ -1577,12 +1874,15 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
   }
 
   private _nameInset(row: PaintRow): number {
-    return 8 + (row.depth ?? 0) * 14 + (row.expanded === undefined ? 0 : 16)
+    const style = derivePropertyGridStyle(this.currentTheme)
+    return (this._inspector ? style.nameInset : 8) + (row.depth ?? 0) * (this._inspector ? style.indent : 14)
+      + (row.expanded === undefined ? 0 : 16)
   }
 
   private _setRowExpanded(row: PaintRow, expanded: boolean): void {
     const id = row.row?.id
     if (id === undefined || row.expanded === expanded) return
+    if (this._inspector) this._motion.expand('row:' + row.key, this.currentTheme)
     if (expanded) this._expandedRows.add(id)
     else this._expandedRows.delete(id)
     this._rebuildPaintRows()
@@ -1598,7 +1898,7 @@ export class RenderPropertyGrid extends RenderBox implements InteractiveRenderOb
     for (let i = 0; i < this._paintRows.length; i++) {
       const row = this._paintRows[i]!
       const h = row.type === 'group' ? this._groupHeight : this._rowHeight
-      if (globalY >= y && globalY <= y + h) return i
+      if (globalY >= y && globalY < y + h) return i
       y += h
     }
     return -1

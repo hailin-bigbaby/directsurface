@@ -1,6 +1,6 @@
 import { TextMeasurer } from '../core/text_measurer'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
-import { RenderBox, resolveChildLayout, type RenderBoxOptions } from '../layout/render_box'
+import { RenderBox, replaceBoxChild, resolveChildLayout, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { deriveSectionStyle } from '../theme/component_styles'
@@ -39,31 +39,11 @@ export class RenderSection extends RenderBox {
   }
 
   setChild(child?: RenderBox): void {
-    if (this.child === child) return
-    if (this.child) {
-      this.child.parent = undefined
-      if (this.child.owner) this.child.detach()
-    }
-    this.child = child
-    if (child) {
-      child.parent = this
-      if (this.owner && child.owner !== this.owner) child.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.child, child, value => { this.child = value })
   }
 
   setActions(actions?: RenderBox): void {
-    if (this.actions === actions) return
-    if (this.actions) {
-      this.actions.parent = undefined
-      if (this.actions.owner) this.actions.detach()
-    }
-    this.actions = actions
-    if (actions) {
-      actions.parent = this
-      if (this.owner && actions.owner !== this.owner) actions.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.actions, actions, value => { this.actions = value })
   }
 
   visitChildren(visitor: (child: RenderObject) => void): void {

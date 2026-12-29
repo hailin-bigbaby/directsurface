@@ -1,3 +1,5 @@
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { surfaceFinish } from '../rendering/surface_material'
 import { TextMeasurer } from '../core/text_measurer'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import type { BoxConstraints, LayoutContext, Offset, Rect } from '../core/render_object'
@@ -144,6 +146,8 @@ function collectContextMenuKeys(
 }
 
 export class RenderToolbar extends FocusableControl implements InteractiveRenderObject {
+  /** The parent surface supplies the chrome for this toolbar. */
+  embeddedStrip = false
   static override debugTypeName = 'RenderToolbar'
   private _groups: ToolbarGroup[] = []
   private _disabled = false
@@ -324,7 +328,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   performPaint(context: PaintContext, offset: Offset): void {
     const style = deriveToolbarStyle(context.theme)
     const dl = new DrawList(context)
-    dl.fillAndStrokeRect(
+    if (!this.embeddedStrip || deriveComponentPolicy(context.theme).chrome !== 'glass') dl.fillAndStrokeRect(
       offset.x,
       offset.y,
       this.size.width,
@@ -333,6 +337,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       style.borderWidth > 0 ? style.borderColor : undefined,
       style.borderWidth,
       style.borderRadius,
+      surfaceFinish(context.theme, 'glass', this.isDisabled),
     )
 
     for (const layout of this._resolvedLayout.itemLayouts) {
@@ -341,7 +346,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       const item = layout.item
       if (layout.overflowButton) {
         const state = this._itemState(layout)
-        this._paintActionShell(dl, style, layout, x, y, state)
+        this._paintActionShell(context, dl, style, layout, x, y, state)
         this._paintItemContent(
           context,
           style,
@@ -353,7 +358,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
           undefined,
           resolveTextColor(style.itemText, state),
         )
-        if (this.isFocused && layout.id === this._keyboardItemId) {
+        if (this.isFocusVisible && !this.isDisabled && !layout.disabled && layout.id === this._keyboardItemId) {
           paintFocusRing(dl, style.focusedBorder, x, y, layout.rect.width, layout.rect.height, style.itemRadius)
         }
         continue
@@ -366,12 +371,12 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
         continue
       }
       const state = this._itemState(layout)
-      this._paintActionShell(dl, style, layout, x, y, state)
+      this._paintActionShell(context, dl, style, layout, x, y, state)
       const icon = item.icon
       const label = item.label
       const arrow = isDropdown(item) ? 'chevron-down' as IconName : undefined
       this._paintItemContent(context, style, x, y, layout.rect, label, icon, arrow, resolveTextColor(style.itemText, state), item.showLabel !== false || !icon)
-      if (this.isFocused && layout.id === this._keyboardItemId) {
+      if (this.isFocusVisible && !this.isDisabled && !layout.disabled && layout.id === this._keyboardItemId) {
         paintFocusRing(dl, style.focusedBorder, x, y, layout.rect.width, layout.rect.height, style.itemRadius)
       }
     }
@@ -541,7 +546,9 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     if (isSeparator(item)) return style.separatorWidth
     const showLabel = item.showLabel !== false || !item.icon
     const labelWidth = showLabel ? TextMeasurer.measureWidth(item.label, style.fontSize, style.fontFamily) : 0
-    if (!showLabel && item.icon && !isDropdown(item)) return style.itemIconOnlyWidth
+    if (!showLabel && item.icon && !isDropdown(item)) {
+      return this.embeddedStrip ? style.itemIconOnlyWidth + style.itemPaddingX * 2 : style.itemIconOnlyWidth
+    }
     let width = style.itemPaddingX * 2 + labelWidth
     if (item.icon) width += style.iconSize + (showLabel ? style.iconGap : 0)
     if (isDropdown(item)) width += style.dropdownGap + style.iconSize
@@ -765,6 +772,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   }
 
   private _paintActionShell(
+    context: PaintContext,
     dl: DrawList,
     style: ToolbarStyleTokens,
     layout: ToolbarItemLayout,
@@ -794,6 +802,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
         borderColor,
         borderColor ? 1 : 0,
         style.itemRadius,
+        surfaceFinish(context.theme, pressed ? 'inset' : 'selection', disabled),
       )
     }
     if (layout.item?.kind === 'toggle' && layout.item.checked === 'mixed') {
@@ -817,7 +826,10 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     const dl = new DrawList(context)
     dl.pushClip(x, y, rect.width, rect.height)
     const labelWidth = showLabel ? TextMeasurer.measureWidth(label, style.fontSize, style.fontFamily) : 0
-    const iconWidth = icon ? style.iconSize + (showLabel ? style.iconGap : 0) : 0
+    const glyphSize = this.embeddedStrip && !showLabel
+      ? Math.max(0, Math.min(rect.width - style.itemPaddingX * 2, rect.height - 4, style.fontSize + 4))
+      : style.iconSize
+    const iconWidth = icon ? glyphSize + (showLabel ? style.iconGap : 0) : 0
     const arrowWidth = arrow ? style.dropdownGap + style.iconSize : 0
     const contentWidth = labelWidth + iconWidth + arrowWidth
     let cursorX = x + Math.max(style.itemPaddingX, Math.round((rect.width - contentWidth) / 2))
@@ -826,11 +838,11 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       paintIconGlyph(context, {
         name: icon,
         x: cursorX,
-        y: y + (rect.height - style.iconSize) / 2,
-        size: style.iconSize,
+        y: y + (rect.height - glyphSize) / 2,
+        size: glyphSize,
         color: textColor,
       })
-      cursorX += style.iconSize + (showLabel ? style.iconGap : 0)
+      cursorX += iconWidth
     }
 
     if (showLabel) {

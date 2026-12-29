@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { BoxConstraints, LayoutContext, RenderObject } from '../core/render_object'
+import { PipelineOwner, type BoxConstraints, type LayoutContext, type RenderObject } from '../core/render_object'
 import { RenderBox } from '../layout/render_box'
 import { PaintContext } from '../rendering/paint_context'
 import { ImGuiDarkTheme } from '../theme/default_theme'
@@ -57,6 +57,91 @@ function createPaintContext(): { context: PaintContext; fill: ReturnType<typeof 
 }
 
 describe('RenderCard', () => {
+  it.each(['before', 'after'])('keeps the slot consistent when detach throws %s clearing the owner', when => {
+    const old = new FixedBox(10, 10)
+    const next = new FixedBox(20, 20)
+    const card = new RenderCard({ title: 'A', child: old })
+    const owner = new PipelineOwner({}, ImGuiDarkTheme)
+    card.attach(owner)
+    const detach = old.detach.bind(old)
+    vi.spyOn(old, 'detach').mockImplementationOnce(() => {
+      if (when === 'after') detach()
+      throw new Error('detach failed')
+    })
+    const dirty = vi.spyOn(card, 'markNeedsLayout')
+    expect(() => card.setChild(next)).toThrow('detach failed')
+    expect(card.child).toBe(when === 'before' ? old : undefined)
+    expect(old.parent).toBe(when === 'before' ? card : undefined)
+    expect(old.owner).toBe(when === 'before' ? owner : undefined)
+    expect(next.parent).toBeUndefined()
+    expect(next.owner).toBeUndefined()
+    if (when === 'after') expect(dirty).toHaveBeenCalledOnce()
+    card.setChild(next)
+    expect(next.owner).toBe(owner)
+    expect(next.parent).toBe(card)
+    card.dispose()
+  })
+
+  it.each(['before', 'after'])('allows retry when action attach throws %s taking ownership', when => {
+    const content = new FixedBox(10, 10)
+    const action = new FixedBox(12, 12)
+    const card = new RenderCard({ title: 'A', child: content })
+    const owner = new PipelineOwner({}, ImGuiDarkTheme)
+    card.attach(owner)
+    const attach = action.attach.bind(action)
+    vi.spyOn(action, 'attach').mockImplementationOnce(target => {
+      if (when === 'after') attach(target)
+      throw new Error('attach failed')
+    })
+    expect(() => card.setActions(action)).toThrow('attach failed')
+    expect(card.actions).toBeUndefined()
+    expect(action.parent).toBeUndefined()
+    expect(action.owner).toBeUndefined()
+    expect(content.parent).toBe(card)
+    expect(content.owner).toBe(owner)
+    card.setActions(action)
+    expect(card.actions).toBe(action)
+    expect(action.owner).toBe(owner)
+    card.dispose()
+  })
+
+  it('publishes the replacement between detach and attach and leaves other slots alone', () => {
+    const previous = new FixedBox(10, 10)
+    const next = new FixedBox(12, 12)
+    const actions = new FixedBox(8, 8)
+    const card = new RenderCard({ title: 'A', child: previous, actions })
+    const owner = new PipelineOwner({}, ImGuiDarkTheme)
+    card.attach(owner)
+    next.attach(new PipelineOwner({}, ImGuiDarkTheme))
+    const dirty = vi.spyOn(card, 'markNeedsLayout')
+    const detach = previous.detach.bind(previous)
+    const attach = next.attach.bind(next)
+    vi.spyOn(previous, 'detach').mockImplementation(() => {
+      expect(card.child).toBe(previous)
+      expect(previous.parent).toBeUndefined()
+      detach()
+    })
+    vi.spyOn(next, 'attach').mockImplementation(target => {
+      expect(previous.owner).toBeUndefined()
+      expect(card.child).toBe(next)
+      expect(next.parent).toBe(card)
+      attach(target)
+    })
+    card.setChild(previous)
+    expect(dirty).not.toHaveBeenCalled()
+    card.setChild(next)
+    expect(previous.detach).toHaveBeenCalledOnce()
+    expect(next.attach).toHaveBeenCalledOnce()
+    expect(next.attach).toHaveBeenCalledWith(owner)
+    expect(dirty).toHaveBeenCalledOnce()
+    expect(actions.owner).toBe(owner)
+    card.setActions(undefined)
+    expect(actions.parent).toBeUndefined()
+    expect(actions.owner).toBeUndefined()
+    expect(next.owner).toBe(owner)
+    card.dispose()
+  })
+
   it('lays out padded content below the header', () => {
     const content = new RenderButton({ label: '保存' })
     const card = new RenderCard({ title: '常用操作', description: '把常见动作收在一个块里', child: content })

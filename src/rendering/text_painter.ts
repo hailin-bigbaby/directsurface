@@ -45,16 +45,15 @@ export function fitSingleLineText(
   const key = text.length <= 4096
     ? textCacheKey(fontSize, fontFamily, fontWeight, fontStyle, text, maxWidth) : undefined
   const cached = key === undefined ? undefined : fittedTextCache.get(key)
-  if (cached) return { ...cached }
-  const fitted = Number.isFinite(maxWidth)
-    ? ellipsizeText(text, maxWidth, value => TextMeasurer.measureWidth(value, fontSize, fontFamily, fontWeight, fontStyle))
+  if (cached) return { text: cached.text, width: cached.width }
+  const width = TextMeasurer.measureWidth(text, fontSize, fontFamily, fontWeight, fontStyle)
+  const fitted = width > maxWidth
+    ? ellipsizeText(text, maxWidth, value => value === text ? width : TextMeasurer.measureWidth(value, fontSize, fontFamily, fontWeight, fontStyle))
     : text
-  const result = {
-    text: fitted,
-    width: TextMeasurer.measureWidth(fitted, fontSize, fontFamily, fontWeight, fontStyle),
-  }
+  const result = { text: fitted, width: fitted === text ? width
+    : TextMeasurer.measureWidth(fitted, fontSize, fontFamily, fontWeight, fontStyle) }
   if (key !== undefined) fittedTextCache.set(key, result)
-  return { ...result }
+  return { text: result.text, width: result.width }
 }
 
 export function paintSingleLineText(

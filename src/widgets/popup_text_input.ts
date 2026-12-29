@@ -1,3 +1,4 @@
+import { paintIconGlyph, type IconName } from './icon'
 import { TextInputController } from '../core/text_input_controller'
 import { SingleLineTextInput } from '../core/single_line_text_input'
 import type { Offset } from '../core/render_object'
@@ -7,6 +8,7 @@ import type { PaintContext } from '../rendering/paint_context'
 import { paintSingleLineEditableText } from '../rendering/single_line_text_renderer'
 import { TextMeasurer } from '../core/text_measurer'
 import { deriveTextInputStyle, resolveBgColor } from '../theme/component_styles'
+import { paintFormFieldShell, type FormFieldStatus } from './form_field_shell'
 import type { ResolvedTheme } from '../theme/theme'
 import { resolveWordSelectionRange } from '../core/text_selection'
 
@@ -20,6 +22,7 @@ export interface PopupTextInputLayout {
 export interface PopupTextInputSessionOptions {
   value: string
   placeholder?: string
+  leadingIcon?: IconName
   multiline?: boolean
   onInput?: (value: string, controller: TextInputController) => void
   onCompositionUpdate?: (text: string, controller: TextInputController) => void
@@ -30,6 +33,7 @@ export interface PopupTextInputSessionOptions {
 export class PopupTextInput {
   private _value = ''
   private _placeholder = ''
+  private _leadingIcon?: IconName
   private _multiline = false
   private _layout: PopupTextInputLayout | null = null
   private _dragging = false
@@ -41,6 +45,7 @@ export class PopupTextInput {
     this.input = new TextInputController({ onInvalidate: () => this._onInvalidate() })
     this.singleLineInput = new SingleLineTextInput({
       controller: this.input,
+      getFont: () => deriveTextInputStyle(this._theme()),
       getDisplayText: () => this._value,
       measureText: text => {
         const input = deriveTextInputStyle(this._theme())
@@ -49,14 +54,20 @@ export class PopupTextInput {
       getViewportWidth: () => {
         if (!this._layout) return 0
         const input = deriveTextInputStyle(this._theme())
-        return Math.max(0, this._layout.w - input.padding * 2)
+        return Math.max(0, this._layout.w - input.padding * 2 - this._iconInset(this._layout, input))
       },
       getTextOrigin: () => {
         if (!this._layout) return { x: 0, y: 0 }
         const input = deriveTextInputStyle(this._theme())
-        return { x: this._layout.x + input.padding, y: this._layout.y + 4 }
+        return { x: this._layout.x + input.padding + this._iconInset(this._layout, input), y: this._layout.y + 4 }
       },
     })
+  }
+
+  private _iconInset(layout: PopupTextInputLayout, input: ReturnType<typeof deriveTextInputStyle>): number {
+    if (!this._leadingIcon || this._multiline || layout.w < input.padding * 3 + input.fontSize * 4 ||
+        layout.h < input.fontSize + 4) return 0
+    return input.fontSize + input.padding
   }
 
   private _theme(): ResolvedTheme {
@@ -74,6 +85,7 @@ export class PopupTextInput {
     this.endSession()
     this._value = options.value
     this._placeholder = options.placeholder ?? ''
+    this._leadingIcon = options.leadingIcon
     this._multiline = options.multiline ?? false
     this.input.beginSession({
       onInput: (value, controller) => {
@@ -224,18 +236,26 @@ export class PopupTextInput {
     this._dragging = false
   }
 
-  paint(context: PaintContext, layout: PopupTextInputLayout, theme: ResolvedTheme): void {
+  paint(context: PaintContext, layout: PopupTextInputLayout, theme: ResolvedTheme,
+    { focused = true, status }: { focused?: boolean; status?: FormFieldStatus } = {}): void {
     this._layout = layout
     this._currentTheme = theme
     const input = deriveTextInputStyle(theme)
     const dl = new DrawList(context)
-    dl.fillRect(layout.x, layout.y, layout.w, layout.h, resolveBgColor(input.inputBg, 'focused'), input.borderRadius)
-    dl.strokeRect(layout.x, layout.y, layout.w, layout.h, resolveBgColor(input.inputBorder, 'focused'), 1, input.borderRadius)
+    paintFormFieldShell(context, { x: layout.x, y: layout.y }, layout.w, layout.h, {
+      focused, status,
+    })
     if (this._multiline) {
-      this._paintMultiline(context, layout, theme)
+      this._paintMultiline(context, layout, theme, focused)
       return
     }
-    dl.pushClip(layout.x + input.padding, layout.y, layout.w - input.padding * 2, layout.h)
+    const inset = this._iconInset(layout, input)
+    if (inset && this._leadingIcon) {
+      paintIconGlyph(context, { name: this._leadingIcon, x: layout.x + input.padding,
+        y: layout.y + (layout.h - input.fontSize) / 2, size: input.fontSize, color: input.placeholderText })
+    }
+    const textX = layout.x + input.padding + inset
+    dl.pushClip(textX, layout.y, Math.max(0, layout.w - input.padding * 2 - inset), layout.h)
     paintSingleLineEditableText({
       dl,
       controller: this.input,
@@ -243,12 +263,13 @@ export class PopupTextInput {
       measureText: text => TextMeasurer.measureWidth(text, input.fontSize, input.fontFamily),
       fontSize: input.fontSize,
       fontFamily: input.fontFamily,
-      textX: layout.x + input.padding,
+      textX,
       textY: layout.y + layout.h / 2,
       lineTop: layout.y + 4,
       lineBottom: layout.y + layout.h - 4,
       textColor: input.text,
       selectionBg: input.selectionBg,
+      showCaret: focused,
       caretColor: input.caretColor,
       compositionTextColor: input.compositionText,
       compositionUnderlineColor: resolveBgColor(input.inputBorder, 'focused'),
@@ -258,7 +279,7 @@ export class PopupTextInput {
     dl.popClip()
   }
 
-  private _paintMultiline(context: PaintContext, layout: PopupTextInputLayout, theme: ResolvedTheme): void {
+  private _paintMultiline(context: PaintContext, layout: PopupTextInputLayout, theme: ResolvedTheme, focused: boolean): void {
     const input = deriveTextInputStyle(theme)
     const dl = new DrawList(context)
     const lineHeight = Math.max(input.lineHeight, input.fontSize + 4)
@@ -302,7 +323,7 @@ export class PopupTextInput {
         lineStart = lineEnd + 1
       }
     }
-    if (this.input.cursorVisible && this.input.selStart === this.input.selEnd) {
+    if (focused && this.input.cursorVisible && this.input.selStart === this.input.selEnd) {
       const caret = this._multilineCaretPosition(left, top, lineHeight, input.fontSize, input.fontFamily)
       dl.line(caret.x, caret.y, caret.x, caret.y + lineHeight - 2, input.caretColor, 1)
     }

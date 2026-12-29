@@ -1,9 +1,10 @@
+import { RenderScrollBox } from '../layout/render_scroll_box'
 // ScrollViewer: 可滚动容器
 // 支持垂直/水平滚动、滚动条拖拽、鼠标滚轮、触摸滑动
 
 import { RenderBox } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
-import type { PaintContext } from '../rendering/paint_context'
+import { withPaintClip, type PaintContext } from '../rendering/paint_context'
 import {
   hitTestScrollbarGeometry,
   paintHBar,
@@ -28,7 +29,7 @@ import { isScrollViewportClient } from '../core/scroll_viewport_client'
 export type ScrollDirection = 'vertical' | 'horizontal' | 'both'
 const DRAG_SLOP = 4
 
-export class RenderScrollViewer extends RenderBox implements InteractiveRenderObject, GestureArenaMember {
+export class RenderScrollViewer extends RenderScrollBox implements InteractiveRenderObject, GestureArenaMember {
   static override debugTypeName = 'RenderScrollViewer'
   readonly preventsPointerActivationOnAccept = true
   child?: RenderBox
@@ -317,14 +318,14 @@ export class RenderScrollViewer extends RenderBox implements InteractiveRenderOb
     const clipH = h - (this._showHBar ? this.scrollBarSize : 0)
     dl.pushClip(x, y, clipW, clipH)
 
-    if (this.child) {
-      this.child.paint(context, {
-        x: offset.x + this.child.offset.x,
-        y: offset.y + this.child.offset.y,
+    const child = this.child
+    try {
+      if (child) withPaintClip(context, { x, y, width: clipW, height: clipH }, () => {
+        child.paint(context, { x: x + child.offset.x, y: y + child.offset.y })
       })
+    } finally {
+      dl.popClip()
     }
-
-    dl.popClip()
 
     // 垂直滚动条
     if (this._showVBar) {
@@ -645,20 +646,20 @@ export class RenderScrollViewer extends RenderBox implements InteractiveRenderOb
   }
 
   // 滚轮事件
-  onWheel(e: WheelPointerEvent): boolean {
-    if (!this.hitTest(e.position)) return false
+  protected override legacyWheelStep(): number { return 40 }
+
+  applyScroll(e: WheelPointerEvent): boolean {
     const beforeX = this.scrollX
     const beforeY = this.scrollY
-    const speed = 40
     if (this.direction === 'both') {
-      if (e.deltaX !== 0) this._scrollX.scrollBy(e.deltaX > 0 ? speed : -speed, { viewportSize: this._viewW, contentSize: this._contentWidth })
-      if (e.deltaY !== 0) this._scrollY.scrollBy(e.deltaY > 0 ? speed : -speed, { viewportSize: this._viewH, contentSize: this._contentHeight })
+      if (e.deltaX !== 0) this._scrollX.scrollBy(e.deltaX, { viewportSize: this._viewW, contentSize: this._contentWidth })
+      if (e.deltaY !== 0) this._scrollY.scrollBy(e.deltaY, { viewportSize: this._viewH, contentSize: this._contentHeight })
     } else if (this.direction === 'horizontal') {
       if (e.deltaX !== 0 || e.deltaY !== 0) {
-        this._scrollX.scrollBy(e.deltaX !== 0 ? (e.deltaX > 0 ? speed : -speed) : (e.deltaY > 0 ? speed : -speed), { viewportSize: this._viewW, contentSize: this._contentWidth })
+        this._scrollX.scrollBy(e.deltaX || e.deltaY, { viewportSize: this._viewW, contentSize: this._contentWidth })
       }
     } else {
-      if (e.deltaY !== 0) this._scrollY.scrollBy(e.deltaY > 0 ? speed : -speed, { viewportSize: this._viewH, contentSize: this._contentHeight })
+      if (e.deltaY !== 0) this._scrollY.scrollBy(e.deltaY, { viewportSize: this._viewH, contentSize: this._contentHeight })
     }
     this._clampScroll()
     if (this.scrollX === beforeX && this.scrollY === beforeY) return this._canContainWheel(e)

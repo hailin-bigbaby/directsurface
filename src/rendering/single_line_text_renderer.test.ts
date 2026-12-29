@@ -56,6 +56,27 @@ afterEach(() => {
 })
 
 describe('paintSingleLineEditableText', () => {
+  it('uses one measurement for alignment, the caret and a trailing unit', () => {
+    const { ctx, fillText } = createContext()
+    const controller = new TextInputController()
+    controller.beginSession({}, '128')
+    controller.setSelection(3, 3, { cursorPos: 3 })
+    const measureText = vi.fn((s: string) => s.length * 8)
+    const color = rgba(0, 0, 0)
+    try {
+      const end = paintSingleLineEditableText({
+        dl: new DrawList(new PaintContext(ctx)), controller, displayText: '128', measureText,
+        textX: { contentX: 10, contentWidth: 100, align: 'right' },
+        fontSize: 14, fontFamily: 'Arial', textY: 18, lineTop: 6, lineBottom: 24,
+        selectionBg: color, textColor: color, caretColor: color,
+        compositionTextColor: color, compositionUnderlineColor: color,
+      })
+      expect(measureText).toHaveBeenCalledTimes(1)
+      expect(fillText).toHaveBeenCalledWith('128', 86, 18)
+      expect(end).toBe(110)
+    } finally { controller.dispose() }
+  })
+
   it('resolves aligned origins without shifting overflowing text', () => {
     expect(resolveSingleLineTextOriginX({ contentX: 10, contentWidth: 100, textWidth: 20, align: 'right' })).toBe(90)
     expect(resolveSingleLineTextOriginX({ contentX: 10, contentWidth: 100, textWidth: 20, align: 'center' })).toBe(50)

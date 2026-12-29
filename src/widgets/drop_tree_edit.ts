@@ -25,21 +25,20 @@ import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
 import { drawPopupPanel } from '../rendering/popup_painter'
 import {
-  blendColor,
   deriveDropdownStyle,
   derivePopupStyle,
+  deriveSemanticTextStyle,
   deriveTextInputStyle,
   deriveTreeStyle,
-  resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
 import {
   formFieldPaintContext,
-  layoutFormFieldInlineContent,
+  pointInField,
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
-import { paintTriggerFieldShell } from './trigger_field_shell'
+import { layoutDropdownTrigger, paintTriggerFieldShell, triggerPaintBounds } from './trigger_field_shell'
 import { paintIconGlyph } from './icon'
 import { PopupTextInput } from './popup_text_input'
 import { RenderTreeView, type TreeNode } from './tree'
@@ -381,7 +380,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
       event.position.x <= layout.treeRect.x + layout.treeRect.w &&
       event.position.y >= layout.treeRect.y &&
       event.position.y <= layout.treeRect.y + layout.treeRect.h
-    if (inTree) this._tree?.onWheel(event)
+    if (inTree && this._tree) PopupManager.instance.scrollChild(this, this._tree, event, popupContext)
     return true
   }
 
@@ -412,7 +411,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
           '无匹配节点',
           layout.treeRect.x + layout.treeRect.w / 2,
           layout.treeRect.y + layout.treeRect.h / 2,
-          popup.textDisabled,
+          deriveSemanticTextStyle(context.theme).auxiliary,
           popup.fontSize,
           popup.fontFamily,
           'center',
@@ -481,9 +480,8 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
       roots: this.filteredRoots,
       focusMode: this.inputOwnsFocus ? 'owner' : 'self',
       appearance: 'flush',
+      pickerRows: true,
       transparentBackground: true,
-      lineStyle: 'guide',
-      roundedRows: true,
       defaultExpandedKeys: this._defaultExpandedKeys(),
       onSelect: select,
       onActivate: select,
@@ -585,7 +583,7 @@ export class DropTreePopup<T = any> extends PopupPanelShell {
       Math.max(260, anchorRect.w),
       popupContext.viewport.width - viewportInset * 2,
     )
-    const rowHeight = treeStyle.fontSize + treeStyle.paddingH * 1.5
+    const rowHeight = treeStyle.rowHeight
     const visibleCount = Math.max(1, Math.min(this._maxVisibleItems, countVisibleTreeNodes(this.filteredRoots, this._tree?.expandedKeys ?? this._defaultExpandedKeys())))
     const searchRect = this._searchable
       ? {
@@ -655,6 +653,7 @@ export class RenderDropTreeEdit<T = any>
     GestureArenaMember,
     PopupAnchorTarget,
     ValueEditor<string, DropTreeEditValueChangeReason, TreeNode<T> | null> {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   private _roots: TreeNode<T>[]
   private _value: string
   placeholder: string
@@ -682,6 +681,7 @@ export class RenderDropTreeEdit<T = any>
   private readonly _textInput = new TextInputController({ source: this, onInvalidate: () => this.markNeedsPaint() })
   private readonly _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
+    getFont: () => deriveDropdownStyle(this.themeForLayoutMetrics()),
     getDisplayText: () => this._displayText(),
     measureText: text => this._measureText(text),
     getViewportWidth: () => this._triggerLayout().valueRect.w,
@@ -690,7 +690,7 @@ export class RenderDropTreeEdit<T = any>
   private readonly _searchSession = new SearchFieldSession({
     input: this._textInput,
     line: this._singleLineInput,
-    hit: point => this._hitField(point),
+    hit: point => pointInField(this, point),
     enabled: () => !this.disabled && !this.readonly,
     disposed: () => this._disposed,
     searchable: () => this.searchable,
@@ -913,6 +913,8 @@ export class RenderDropTreeEdit<T = any>
     return { x: g.x, y: g.y, width: this.size.width, height: this.size.height }
   }
 
+  override getMinLayoutWidthHint(): number { return 128 }
+
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const inputStyle = deriveTextInputStyle(context.theme)
     this.size = constrainSize(constraints, {
@@ -931,6 +933,8 @@ export class RenderDropTreeEdit<T = any>
     const dropdown = deriveDropdownStyle(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, w, {
+      editable: this.searchable,
+      readonly: readonlyVisual,
       height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._searchSession.focused,
       hovered: readonlyVisual ? false : this._hovered,
@@ -942,14 +946,6 @@ export class RenderDropTreeEdit<T = any>
       reserveTrailingWidth: dropdown.fontSize,
     })
     const fieldHeight = shell.fieldHeight
-    if (readonlyVisual) {
-      const readonlyTint = blendColor(
-        resolveBgColor(input.inputBg, 'normal'),
-        input.placeholderText,
-        0.06,
-      )
-      dl.fillRect(offset.x + 1, offset.y + 1, Math.max(0, w - 2), Math.max(0, fieldHeight - 2), readonlyTint, Math.max(0, input.borderRadius - 1))
-    }
     const displayText = this._displayText()
     const showingPlaceholder = displayText.length === 0 && (!this._selectedNode() || this._showQueryInField)
     const textColor = this.disabled
@@ -1010,7 +1006,7 @@ export class RenderDropTreeEdit<T = any>
   onPointerDown(e: PointerEvent): void {
     if (this._searchSession.ignores(e)) return
     if (!isPrimaryPointerButton(e)) return
-    if (this.disabled || this.readonly || this._disposed || !this._hitField(e.position)) return
+    if (this.disabled || this.readonly || this._disposed || !pointInField(this, e.position)) return
     const layout = this._triggerLayout()
     if (pointInFormFieldRect(layout.clearRect, e.position)) {
       this._clearValue()
@@ -1238,22 +1234,8 @@ export class RenderDropTreeEdit<T = any>
   }
 
   private _triggerLayout() {
-    const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
-      prefixText: this.prefixText,
-      suffixText: this.suffixText,
-      showClearButton: this._showClearButton(),
-      reserveTrailingWidth: deriveDropdownStyle(this.themeForLayoutMetrics()).fontSize,
-    })
-  }
-
-  private _hitField(position: Offset): boolean {
-    const g = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= g.x &&
-      position.x <= g.x + this.size.width &&
-      position.y >= g.y &&
-      position.y <= g.y + fieldHeight
+    return layoutDropdownTrigger(this.themeForLayoutMetrics(), this.globalOffset, this.size,
+      this.prefixText, this.suffixText, this._showClearButton())
   }
 
   private _selectedLabel(): string {
@@ -1279,7 +1261,7 @@ export class RenderDropTreeEdit<T = any>
   }
 
   private _selectWord(position: Offset): void {
-    if (!this.searchable || this.disabled || this.readonly || this._disposed || !this._hitField(position)) return
+    if (!this.searchable || this.disabled || this.readonly || this._disposed || !pointInField(this, position)) return
     if (!pointInFormFieldRect(this._triggerLayout().valueRect, position)) return
     this.requestFocus()
     this._searchSession.resetSelection()
@@ -1296,15 +1278,12 @@ export class RenderDropTreeEdit<T = any>
     const path = new HitTestResult()
     if (!super.hitTestPath(point, path)) return false
     const layout = this._triggerLayout()
-    const text = this._hitField(point) && pointInFormFieldRect(layout.valueRect, point) &&
+    const text = pointInField(this, point) && pointInFormFieldRect(layout.valueRect, point) &&
       !pointInFormFieldRect(layout.clearRect, point) && !pointInFormFieldRect(layout.trailingRect, point)
     for (const entry of path.path) result.add(entry.target === this ? { ...entry, key: text ? this._textActivationKey : 'drop-tree-field' } : entry)
     return true
   }
 
-  private _inputStyle(): ReturnType<typeof deriveTextInputStyle> {
-    return deriveTextInputStyle(this.themeForLayoutMetrics())
-  }
 }
 
 export function defaultDropTreeEditQueryProcessor<T = any>(

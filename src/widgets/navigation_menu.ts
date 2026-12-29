@@ -1,3 +1,6 @@
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { surfaceFinish } from '../rendering/surface_material'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
 import type { BoxConstraints, LayoutContext, Offset, Rect, RenderObject } from '../core/render_object'
@@ -243,11 +246,13 @@ class RenderNavigationItemRow extends RenderBox {
     icon?: IconName
     selected?: boolean
     emphasized?: boolean
+    roomy?: boolean
     trailing?: RenderBox
   }) {
     super()
-    this._icon = options.icon ? new RenderIcon({ name: options.icon, size: 15 }) : undefined
+    this._icon = options.icon ? new RenderIcon({ name: options.icon, size: options.roomy ? 20 : 15 }) : undefined
     this._text = new RenderText(options.title, {
+      size: options.roomy ? 16 : undefined,
       role: options.selected ? 'accent' : options.emphasized ? 'accent' : 'default',
       weight: options.selected || options.emphasized ? 'semibold' : 'normal',
     })
@@ -279,7 +284,8 @@ class RenderNavigationItemRow extends RenderBox {
     const gap = 8
     let leadingWidth = 0
     if (this._icon) {
-      this._icon.layout({ minWidth: 0, maxWidth: 15, minHeight: 0, maxHeight: 15 }, true, context)
+      const edge = this._icon.iconSize ?? 15
+      this._icon.layout({ minWidth: 0, maxWidth: edge, minHeight: 0, maxHeight: edge }, true, context)
       this._icon.offset = {
         x: 0,
         y: (height - this._icon.size.height) / 2,
@@ -309,7 +315,7 @@ class RenderNavigationItemRow extends RenderBox {
   }
 }
 
-function createNavigationItemRow(item: NavigationMenuItem, selected: boolean): RenderBox {
+function createNavigationItemRow(item: NavigationMenuItem, selected: boolean, roomy = false): RenderBox {
   const status = itemToneStatus(item)
   const opened = itemOpened(item)
   const emphasizesText = (status !== 'none' && status !== 'opened') || item.badge !== undefined || item.loading
@@ -343,7 +349,8 @@ function createNavigationItemRow(item: NavigationMenuItem, selected: boolean): R
     title: item.title,
     icon: item.icon,
     selected,
-    emphasized: emphasizesText,
+    roomy,
+    emphasized: !roomy && emphasizesText,
     trailing,
   })
 }
@@ -587,6 +594,7 @@ export class RenderNavigationMenu extends RenderBorder {
   onCollapsedChange?: (collapsed: boolean) => void
 
   private _groups: NavigationMenuGroup[]
+  private readonly _minimalHeader: boolean
   private readonly _title: string
   private readonly _subtitle?: string
   private _selectedKey = ''
@@ -603,6 +611,7 @@ export class RenderNavigationMenu extends RenderBorder {
     subtitle?: string
     groups: NavigationMenuGroup[]
     selectedKey?: string | null
+    minimalHeader?: boolean
     searchPlaceholder?: string
     collapsed?: boolean
     disabled?: boolean
@@ -618,11 +627,12 @@ export class RenderNavigationMenu extends RenderBorder {
       ...group,
       children: group.children.slice(),
     }))
+    this._minimalHeader = options.minimalHeader ?? false
     this._title = options.title
     this._subtitle = options.subtitle
     this._collapsed = options.collapsed ?? false
     this._disabled = options.disabled ?? false
-    this._collapseAnim = new AnimationController({
+    this._collapseAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'normalDuration', {
       initialValue: this._collapsed ? 0 : 1,
       duration: 180,
       curve: Curves.easeInOutCubic,
@@ -683,7 +693,7 @@ export class RenderNavigationMenu extends RenderBorder {
       },
       scrollMode: 'auto',
       spacing: 2,
-      itemMinHeight: this._collapsed ? 32 : 30,
+      itemMinHeight: this._collapsed ? 32 : this._minimalHeader ? 42 : 30,
       itemPaddingY: 2,
       itemShowAccent: !this._collapsed,
       itemAppearance: 'navigation',
@@ -764,16 +774,11 @@ export class RenderNavigationMenu extends RenderBorder {
     if (!collapsed) this._dismissCollapsedGroupPopup()
     this.collapseButton.icon = collapsed ? 'chevron-right' : 'chevron-left'
     this.collapseButton.tooltip = collapsed ? '展开导航' : '折叠导航'
-    this.itemsControl.itemMinHeight = collapsed ? 32 : 30
+    this.itemsControl.itemMinHeight = collapsed ? 32 : this._minimalHeader ? 42 : 30
     this.itemsControl.itemShowAccent = !collapsed
     this._syncEntries()
     this._rebuildShell()
     this.onCollapsedChange?.(collapsed)
-    if (typeof requestAnimationFrame !== 'function' || typeof cancelAnimationFrame !== 'function') {
-      this._collapseAnim.resetValue(collapsed ? 0 : 1)
-      this.markNeedsLayout()
-      return
-    }
     this._collapseAnim.animateTo(collapsed ? 0 : 1)
     this.markNeedsLayout()
   }
@@ -810,14 +815,17 @@ export class RenderNavigationMenu extends RenderBorder {
       3,
       0,
     )
-    dl.fillRect(
-      offset.x,
-      offset.y,
-      this.size.width,
-      this.size.height,
-      lerpColor(style.backgroundColor, context.theme.surfacePanel, 0.18),
-      radius,
-    )
+    const material = surfaceFinish(context.theme, 'glass')
+    if (material) {
+      dl.fillAndStrokeRect(offset.x, offset.y, this.size.width, this.size.height,
+        deriveComponentPolicy(context.theme).chrome === 'glass'
+          ? { ...context.theme.surfaceNav, a: context.theme.surfaceNav.a * 0.94 }
+          : lerpColor(style.backgroundColor, context.theme.surfacePanel, 0.18), undefined, 0, radius,
+        { ...material, sheen: material.sheen && { ...material.sheen, diagonal: true } })
+    } else {
+      dl.fillRect(offset.x, offset.y, this.size.width, this.size.height,
+        lerpColor(style.backgroundColor, context.theme.surfacePanel, 0.18), radius)
+    }
     dl.strokeRect(
       offset.x,
       offset.y,
@@ -866,6 +874,7 @@ export class RenderNavigationMenu extends RenderBorder {
   override dispose(): void {
     this._dismissCollapsedGroupPopup()
     this._collapseAnim.dispose()
+    if (this._minimalHeader) this.searchBox.dispose()
     super.dispose()
   }
 
@@ -963,7 +972,7 @@ export class RenderNavigationMenu extends RenderBorder {
       })
     }
 
-    return createNavigationItemRow(item, selected)
+    return createNavigationItemRow(item, selected, this._minimalHeader)
   }
 
   private _rebuildShell(): void {
@@ -1004,7 +1013,7 @@ export class RenderNavigationMenu extends RenderBorder {
 
     headerRow.margin = { left: 4, top: 2 }
     column.addChild(headerRow)
-    column.addChild(this.searchBox)
+    if (!this._minimalHeader) column.addChild(this.searchBox)
     column.addChild(this.itemsControl, 1)
     this.setChild(column)
   }

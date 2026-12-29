@@ -1,3 +1,4 @@
+import { deriveComponentPolicy } from '../theme/component_policy'
 import { PopupRenderNode } from '../core/popup_render_surface'
 import { PopupSurfaceShell } from '../core/popup_shell'
 import { PopupManager, clampRectToPopupViewport, popupViewportRect, type PopupContext } from '../core/popup_manager'
@@ -399,7 +400,7 @@ export class RenderPopover extends FocusableControl implements InteractiveRender
         interactive: true,
         pressed: this._pressed,
         disabled: this.isDisabled,
-        highContrast: context.theme.contrastMode === 'high',
+        ...deriveComponentPolicy(context.theme).controlSurface,
       },
     )
     if (this.isFocused && !this.isDisabled) {

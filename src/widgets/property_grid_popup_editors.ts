@@ -1,3 +1,4 @@
+import { runCleanupSteps } from '../core/disposable'
 import { formatPropertyValue } from '../core/property_display'
 import { colorToHex, parseHexColor } from '../rendering/paint_color'
 import type { PopupAnchorTarget } from '../core/popup_anchor'
@@ -128,9 +129,11 @@ export class PropertyGridPopupEditors {
 
   dispose(): void {
     this._state = null
-    this._enumPopup.dispose()
-    this._colorPopup.dispose()
-    this._datePopup.dispose()
+    runCleanupSteps([
+      () => this._enumPopup.dispose(),
+      () => this._colorPopup.dispose(),
+      () => this._datePopup.dispose(),
+    ])
   }
 
   private _openEnum(state: PropertyGridPopupEditState): boolean {

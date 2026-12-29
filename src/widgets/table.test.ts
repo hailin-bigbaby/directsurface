@@ -156,6 +156,8 @@ describe('RenderTable border ownership', () => {
     const table = new RenderTable<RowData>({ columns, rows, rowHeight: 20, headerHeight: 20 })
     layout(table, 160, 100)
     table.setSelectedRows([1])
+    expect(table.isFocused).toBe(false)
+    table.focusIn()
     const frames = vi.spyOn(DrawList.prototype, 'strokeRect')
     const lines = vi.spyOn(DrawList.prototype, 'line')
     paintTable(table)
@@ -296,6 +298,85 @@ describe('RenderTable interactions', () => {
 
     expect(onRowClick).toHaveBeenCalledWith(rows[1], 1)
     expect(table.selectedRows.has(1)).toBe(true)
+  })
+
+  it('uses the full body for selection and keyboard navigation when columns exactly fit', () => {
+    const table = new RenderTable({ columns, rows, rowHeight: 20, headerHeight: 20 })
+    layout(table, 160, 120)
+    expect(table.debugState().colWidths).toEqual([50, 110 - ImGuiDarkTheme.scrollbarSize])
+    table.onPointerDown({ pointerId: 1, type: 'down', position: { x: 80, y: 116 } })
+    expect([...table.selectedRows]).toEqual([4])
+    table.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+    table.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+    expect(table.debugState()).toMatchObject({ focusedRow: 4, scrollY: 0 })
+    expect(table.onWheel({ pointerId: 1, type: 'wheel', position: { x: 80, y: 70 },
+      deltaX: 0, deltaY: 1 })).toBe(false)
+    table.dispose()
+  })
+
+  it('ignores rounding noise from six equal columns but preserves one pixel of overflow', () => {
+    const table = new RenderTable({
+      columns: Array.from({ length: 6 }, (_, i) => ({ key: 'c' + i, title: 'Column ' + i })),
+      rows, rowHeight: 20, headerHeight: 20,
+    })
+    const width = 385 + ImGuiDarkTheme.scrollbarSize
+    const wheel = { pointerId: 1, type: 'wheel' as const, position: { x: 80, y: 50 }, deltaX: 1, deltaY: 0 }
+    layout(table, width, 120)
+    expect(table.onWheel(wheel)).toBe(false)
+    table.onPointerDown({ pointerId: 1, type: 'down', position: { x: 80, y: 116 } })
+    expect([...table.selectedRows]).toEqual([4])
+    layout(table, width - 1, 120)
+    expect(table.onWheel(wheel)).toBe(true)
+    expect(table.debugState().scrollX).toBeCloseTo(1)
+    layout(table, width, 120)
+    expect(table.debugState()).toMatchObject({ scrollX: 0, scrollY: 0 })
+    table.dispose()
+  })
+
+  it.each([
+    { focusLast: true, scrollUp: false },
+    { focusLast: true, scrollUp: true },
+    { focusLast: false, scrollUp: false },
+  ])('keeps the bottom only for a visible focused last row (last=$focusLast, moved=$scrollUp)', ({ focusLast, scrollUp }) => {
+    const table = new RenderTable({ columns, rows: [...rows, ...rows], rowHeight: 20, headerHeight: 20 })
+    layout(table, 160, 100)
+    const wheel = (deltaY: number) => table.onWheel({ pointerId: 1, type: 'wheel',
+      position: { x: 80, y: 50 }, deltaX: 0, deltaY })
+    for (let i = 0; i < 3; i++) wheel(1)
+    table.onPointerDown({ pointerId: 1, type: 'down', position: { x: 80, y: focusLast ? 90 : 70 } })
+    if (scrollUp) wheel(-1)
+    const before = table.debugState().scrollY
+    if (scrollUp) expect(before).toBeLessThan(120)
+    else expect(before).toBe(120)
+    table.onPointerDown({ pointerId: 1, type: 'down', position: { x: 50, y: 10 } })
+    table.onPointerUp({ pointerId: 1, type: 'up', position: { x: 80, y: 10 } })
+    const expected = focusLast && !scrollUp ? 120 + ImGuiDarkTheme.scrollbarSize : before
+    expect(table.debugState()).toMatchObject({ focusedRow: focusLast ? 9 : 8, scrollY: expected })
+    expect([...table.selectedRows]).toEqual([focusLast ? 9 : 8])
+    table.dispose()
+  })
+
+  it('updates both scroll limits when resizing or replacing columns at the overflow threshold', () => {
+    const table = new RenderTable({ columns, rows, rowHeight: 20, headerHeight: 20 })
+    const gutter = ImGuiDarkTheme.scrollbarSize
+    layout(table, 160, 100)
+    const scrollToEnd = () => table.onWheel({ pointerId: 1, type: 'wheel',
+      position: { x: 80, y: 50 }, deltaX: 100, deltaY: 100 })
+    const resize = (from: number, to: number) => {
+      table.onPointerDown({ pointerId: 1, type: 'down', position: { x: from, y: 10 } })
+      table.onPointerUp({ pointerId: 1, type: 'up', position: { x: to, y: 10 } })
+    }
+    resize(50, 51)
+    scrollToEnd()
+    expect(table.debugState()).toMatchObject({ scrollX: 1, scrollY: 20 + gutter })
+    resize(50, 49)
+    expect(table.debugState()).toMatchObject({ scrollX: 0, scrollY: 20 })
+    table.columns = [{ key: 'name', title: 'Name', width: 200 }]
+    scrollToEnd()
+    expect(table.debugState()).toMatchObject({ scrollX: 40 + gutter, scrollY: 20 + gutter })
+    table.columns = [{ key: 'name', title: 'Name', width: 100 }]
+    expect(table.debugState()).toMatchObject({ scrollX: 0, scrollY: 20 })
+    table.dispose()
   })
 
   it('does not treat scrollbar gutters as table rows', () => {
@@ -758,7 +839,7 @@ describe('RenderTable theme contexts', () => {
     table.sortState = { key: 'id', order: 'asc' }
     table.selectedRows.add(1)
     ;(table as any)._hoveredRow = 0
-    ;(table as any)._focusedRow = 0
+    table.focusIn()
 
     const painted = paintTable(table, ImGuiLightTheme)
 
@@ -767,8 +848,10 @@ describe('RenderTable theme contexts', () => {
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.rowBgState, 'hovered')))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.rowBgState, 'selected')))
     expect(painted.strokeStyles).toContain(colorToCSS(resolveBgColor(style.rowBorderState, 'focused')))
-    expect(painted.strokeStyles).toContain(colorToCSS(style.cellSeparatorColor))
-    expect(painted.strokeStyles).toContain(colorToCSS(style.rowSeparatorColor))
+    // Half-pixel separators at DPR 1 use one physical pixel at half opacity.
+    for (const color of [style.cellSeparatorColor, style.rowSeparatorColor]) {
+      expect(painted.strokeStyles).toContain(colorToCSS({ ...color, a: color.a / 2 }))
+    }
 
     table.dispose()
   })
@@ -788,7 +871,7 @@ describe('RenderTable theme contexts', () => {
     layout(table, 120, 100, ImGuiLightTheme)
     table.selectedRows.add(0)
     ;(table as any)._hoveredRow = 0
-    ;(table as any)._focusedRow = 0
+    table.focusIn()
 
     paintTable(table, ImGuiLightTheme)
 

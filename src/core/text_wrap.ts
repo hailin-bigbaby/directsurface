@@ -19,8 +19,7 @@ export function wrapMeasuredParagraph(
       break
     }
     if (mode === 'word' && maxWidth > 0) {
-      const space = lastWhitespaceIndex(start, end)
-      if (space > start) end = space
+      end = wordBreak(start, end)
       while (end > start && isWhitespace(end - 1)) end--
       lines.push(text.slice(offsets[start], offsets[end]))
       while (end < last && isWhitespace(end)) end++
@@ -35,11 +34,38 @@ export function wrapMeasuredParagraph(
   }
   return lines
 
-  function lastWhitespaceIndex(start: number, end: number): number {
-    for (let index = end - 1; index > start; index--) {
-      if (isWhitespace(index)) return index
+  function wordBreak(from: number, limit: number): number {
+    const at = (i: number) => text.slice(offsets[i], offsets[i + 1])
+    const token = (i: number) => {
+      const c = at(i)
+      if (/^[a-zA-Z0-9_]/.test(c)) return true
+      if (/^[.\-/:]$/.test(c) && i > 0 && i + 1 < last)
+        return /[a-zA-Z0-9]/.test(at(i-1)) && /[a-zA-Z0-9]/.test(at(i+1))
+      return false
     }
-    return -1
+    // Search backwards for a legal boundary. Only split an oversized word
+    // when it cannot start on a fresh line. Keep grapheme offsets intact.
+    let fallback = limit
+    const units = /^(?:mmHg|mmol\/L|mg|mL|ml|kg|cm|mm|g|L|px|%|℃|岁|年|月|日|时|分|秒|天|次|片|粒|毫克|米|升|元)(?![a-zA-Z])/
+    for (let i = limit; i > from; --i) {
+      const left = at(i-1), right = at(i)
+      if (/^[（【《「『“‘(\[]$/.test(left) || /^[，。！？；：、）》】」』”’％%℃°,.!?:;)\]]$/.test(right)) continue
+      if (token(i-1) && token(i)) continue
+      if (/^[0-9\s]$/.test(left)) {
+        let n = i
+        while (n > from && isWhitespace(n-1)) --n
+        if (n > from && /^[0-9]$/.test(at(n-1)) &&
+            units.test(text.slice(offsets[i], offsets[i]! + 16).trimStart())) continue
+      }
+      if (i === last-1 && i > from+1 && /[\u3400-\u9fff]/.test(right)) {
+        if (measureText(text.slice(offsets[i-1])) <= maxWidth) {
+          fallback = i
+          continue
+        }
+      }
+      return i
+    }
+    return fallback
   }
 
   function isWhitespace(index: number): boolean {

@@ -1,11 +1,14 @@
+import { paintFocusOutline } from '../rendering/focus_ring'
+import { RenderScrollBox } from '../layout/render_scroll_box'
+import { paintSelectionBand } from '../rendering/selection_painter'
 import { isImeCompositionKey } from '../core/keyboard_event'
 // Tree: 树形组件
 // 支持展开/折叠、节点选中、缩进层级、虚拟滚动
 
 import { intersectRectsOrNull, pointInRect } from '../core/geometry'
 import { runCleanupSteps } from '../core/disposable'
-import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
-import { DrawList, paintTreeExpander } from '../rendering/draw_list'
+import { type RenderBoxOptions } from '../layout/render_box'
+import { DrawList } from '../rendering/draw_list'
 import { hitTestScrollbarGeometry, paintHBar, paintVBar, resolveScrollbarViewport, resolveScrollbarGeometryForState, type ScrollbarGeometry, type ScrollbarViewportState } from '../rendering/scrollbar'
 import { TextMeasurer } from '../core/text_measurer'
 import {
@@ -24,7 +27,10 @@ import {
 } from '../theme/component_styles'
 import type { PaintContext } from '../rendering/paint_context'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset, type Rect } from '../core/render_object'
-import type { ResolvedTheme } from '../theme/theme'
+import { paintTreeFolder, paintTreeHierarchy, TreeMotion, treeNodeSlots, treeSelectionBounds } from './tree_surface'
+import { deriveSelectionSurface } from '../theme/selection_style'
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { type ResolvedTheme } from '../theme/theme'
 import type { PointerEvent, WheelPointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
 import { pointerKey } from '../gestures/pointer_identity'
@@ -41,6 +47,7 @@ import {
   paintSurfaceBorder,
   pushSurfaceContentClip,
   type SurfaceAppearance,
+  paintCheckboxBox,
 } from './surface_appearance'
 
 export type { TreeLabelTokenKind }
@@ -55,6 +62,8 @@ export interface TreeNode<T = any> {
   label: string
   labelTokens?: readonly TreeLabelToken[]
   tooltip?: string
+  /** Short mark drawn on a document icon in polished trees. */
+  iconLabel?: string
   icon?: string          // 内置 IconName、emoji 或单字符图标
   selectable?: boolean
   checkable?: boolean
@@ -109,6 +118,8 @@ interface FlatNode<T> {
   hasChildren: boolean
   expanded: boolean
   isLast: boolean
+  continuations: readonly boolean[]
+  reserveIcon: boolean
 }
 
 interface TreeVisibleNodePaintSnapshot {
@@ -121,7 +132,8 @@ interface TreeVisibleNodePaintSnapshot {
   theme: ResolvedTheme
 }
 
-export class RenderTreeView<T = any> extends RenderBox implements InteractiveRenderObject, Focusable, CopyableSelection {
+export class RenderTreeView<T = any> extends RenderScrollBox implements InteractiveRenderObject, Focusable, CopyableSelection {
+  readonly revealOnPointerFocus = false
   static override debugTypeName = 'RenderTreeView'
   onSelect?: (node: TreeNode<T>) => void
   onExpand?: (node: TreeNode<T>, expanded: boolean) => void
@@ -136,6 +148,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   private _checkedLeafKeys = new Set<string>()
   private _fullyCheckedKeys = new Set<string>()
   private _halfCheckedKeys = new Set<string>()
+  private readonly _treeMotion = new TreeMotion(() => this.markNeedsPaint(), () => this.owner?.animationClock)
   private _expanded = new Set<string>()
   private _flatNodes: FlatNode<T>[] = []
   private _hoveredKey = ''
@@ -151,6 +164,8 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   private _focusedIndex = -1   // 键盘焦点行索引
   private readonly _focusMode: 'self' | 'owner'
   private _ownerNavigationActive = false
+  private readonly _pickerRows: boolean
+  private _pointerNavigation = false
   private _disposed = false
   private _ownerScrollRelease?: () => void
   private _focused = false
@@ -158,8 +173,8 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   private _disabled: boolean
   private _appearance: SurfaceAppearance
   private _transparentBackground: boolean
-  private _lineStyle: TreeLineStyle
-  private _roundedRows: boolean
+  private _lineStyle?: TreeLineStyle
+  private _roundedRows?: boolean
   private _rowHeight: number
   private readonly _hScrollbarController = new ScrollbarAxisController('horizontal')
   private readonly _hScrollbar = this._hScrollbarController.state
@@ -200,6 +215,8 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     roots: TreeNode<T>[]
     /** Owner mode keeps native and framework focus on an external input. */
     focusMode?: 'self' | 'owner'
+    /** Popup rows group the expander, checkmark and text into one visual target. */
+    pickerRows?: boolean
     selectOnContextMenu?: boolean
     selectionMode?: TreeSelectionMode
     checkedKeys?: readonly string[]
@@ -210,7 +227,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     appearance?: SurfaceAppearance
     /** Omit panel background fill so a parent surface (such as a popup) shows through. */
     transparentBackground?: boolean
-    /** Connector line style. @default 'branch' */
+    /** Connector line style. Defaults to the theme's hierarchy policy. */
     lineStyle?: TreeLineStyle
     /** Use inset rounded row highlights (ideal for embedded dropdown trees). */
     roundedRows?: boolean
@@ -225,6 +242,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     super(opts)
     this._roots = opts.roots
     this._focusMode = opts.focusMode ?? 'self'
+    this._pickerRows = opts.pickerRows ?? false
     this._selectOnContextMenu = opts.selectOnContextMenu ?? true
     this._selectionMode = opts.selectionMode ?? 'single'
     this.onSelect = opts.onSelect
@@ -233,14 +251,14 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this.onCheck = opts.onCheck
     this.onContextMenuRequest = opts.onContextMenuRequest
     const _defaultTreeStyle = deriveTreeStyle(ImGuiDarkTheme)
-    this._rowHeight = _defaultTreeStyle.fontSize + _defaultTreeStyle.paddingH * 1.5
-    this._indentWidth = _defaultTreeStyle.fontSize + 4
+    this._rowHeight = _defaultTreeStyle.rowHeight
+    this._indentWidth = _defaultTreeStyle.indentWidth
     this._framePadding = _defaultTreeStyle.paddingH
     this._disabled = opts.disabled ?? false
     this._appearance = opts.appearance ?? 'flush'
     this._transparentBackground = opts.transparentBackground ?? false
-    this._lineStyle = opts.lineStyle ?? 'branch'
-    this._roundedRows = opts.roundedRows ?? false
+    this._lineStyle = opts.lineStyle
+    this._roundedRows = opts.roundedRows
     this._copyable = opts.copyable ?? true
     this._copyText = opts.copyText
 
@@ -305,8 +323,10 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this._ensureViewport()
     const removedRows = row.expanded ? previous.length : 0
     const focused = this._flatNodes[this._focusedIndex]?.node.key
+    const continuations = [...row.continuations, !row.isLast]
+    const reserveIcon = children.some(child => !!child.icon)
     const rows = row.expanded ? children.map((node, i): FlatNode<T> => ({
-      node, depth: row.depth + 1, hasChildren: false, expanded: this._expanded.has(node.key), isLast: i === children.length - 1,
+      node, continuations, reserveIcon, depth: row.depth + 1, hasChildren: false, expanded: this._expanded.has(node.key), isLast: i === children.length - 1,
     })) : []
     // Avoid spreading arbitrary child counts into splice's argument list.
     this._flatNodes = this._flatNodes.slice(0, index + 1).concat(rows, this._flatNodes.slice(index + 1 + removedRows))
@@ -364,6 +384,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   set disabled(disabled: boolean) {
     if (this._disabled === disabled) return
     this._disabled = disabled
+    this.owner?.invalidateCursor(this)
     this._clearPaintedVisibleNodes()
     if (disabled) this._clearInteractionState()
     this._focusRegistration.refresh()
@@ -465,15 +486,16 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this._flatRevision += 1
     this._clearPaintedVisibleNodes()
     this._flatNodes = []
-    const visit = (nodes: TreeNode<T>[], depth: number) => {
+    const visit = (nodes: TreeNode<T>[], depth: number, continuations: readonly boolean[] = []) => {
+      const reserveIcon = nodes.some(node => !!node.icon)
       for (let index = 0; index < nodes.length; index += 1) {
         const node = nodes[index]!
         const hasChildren = !!(node.children && node.children.length > 0)
         const expanded = this._expanded.has(node.key)
         const isLast = index === nodes.length - 1
-        this._flatNodes.push({ node, depth, hasChildren, expanded, isLast })
+        this._flatNodes.push({ node, depth, hasChildren, expanded, isLast, continuations, reserveIcon })
         if (hasChildren && expanded) {
-          visit(node.children!, depth + 1)
+          visit(node.children!, depth + 1, [...continuations, !isLast])
         }
       }
     }
@@ -548,7 +570,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     const row = this._rowLayout(flat, 0, 0, theme)
     const textWidth = flat.node.labelTokens?.length
       ? flat.node.labelTokens.reduce((width, token) => width + TextMeasurer.measureWidth(token.text, style.fontSize, style.fontFamily), 0)
-      : TextMeasurer.measureWidth(flat.node.label, style.fontSize, style.fontFamily)
+      : TextMeasurer.measureWidth(flat.node.label, style.fontSize, style.fontFamily, deriveComponentPolicy(theme).metrics.treeWeight === 600 ? 600 : undefined)
     const right = Math.max(row.textX + textWidth, flat.hasChildren ? row.arrowX + this.indentWidth / 2 : 0) + this._framePadding
     return { left: flat.depth * this.indentWidth + this._framePadding, right, textWidth }
   }
@@ -584,6 +606,11 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     const { width: w, height: h } = this.size
     const s = this._treeTokens(context.theme)
     const sb = this._scrollbarTokens(context.theme)
+    const policy = deriveComponentPolicy(context.theme)
+    const treeStyle = policy.tree
+    const divider = treeStyle.rowDivider === 'auto'
+      ? (this._pickerRows || this._selectionMode === 'check' ? 'hierarchical' : 'none')
+      : treeStyle.rowDivider
     const contentW = this._viewW
     const frame = { x, y, width: w, height: h }
     const frameStyle = {
@@ -614,10 +641,21 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
         const flat = this._flatNodes[i]!
         const rowY = y + i * this._rowHeight - this._scrollY
 
+        const previous = this._flatNodes[i - 1]
+        if (divider !== 'none' && previous && rowY > y && rowY < y + this._viewH) {
+          const inset = divider === 'full' ? 0 : this._framePadding
+          const depth = divider === 'hierarchical' ? Math.min(previous.depth, flat.depth) : 0
+          const from = x + inset + Math.max(0, depth * this.indentWidth - this._scrollX)
+          const to = x + contentW - inset
+          if (to > from) dl.line(from, rowY, to, rowY, s.rowDivider)
+        }
+
         // 行背景
         const isSelected = flat.node.key === this._selectedKey
         const isHovered = !this.disabled && flat.node.key === this._hoveredKey
-        const isFocused = !this.disabled && (this._ownerNavigationActive || (this._focused && FocusManager.keyboardFocusVisible)) && i === this._focusedIndex
+        const navigationVisible = this._ownerNavigationActive && !this._pointerNavigation
+        const isFocused = !this.disabled && i === this._focusedIndex &&
+          (navigationVisible || (this._focused && FocusManager.keyboardFocusVisible))
         const isSelectable = !this.disabled && flat.node.selectable !== false
         const rowState: InteractionStateFlags = {
           disabled: this.disabled,
@@ -630,32 +668,39 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
           hovered: isHovered,
           focused: isFocused,
         }
-        const rowInsetX = this._roundedRows ? 2 : 0
-        const rowInsetY = this._roundedRows ? 1 : 0
-        const rowRadius = this._roundedRows && s.borderRadius > 0 ? Math.min(s.borderRadius, 4) : 0
-        const rowDrawW = Math.max(0, contentW - rowInsetX * 2)
-        const rowDrawH = Math.max(0, this._rowHeight - rowInsetY * 2)
-        if ((rowState.disabled || rowState.selected || rowState.hovered) && rowDrawW > 0 && rowDrawH > 0) {
-          const rowBg = !isSelectable && rowState.hovered
-            ? blendColor(s.panelBg, resolveBgColor(s.rowBg, rowState), 0.28)
-            : resolveBgColor(s.rowBg, rowState)
-          dl.fillRect(x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, rowBg, rowRadius)
-        }
-        if (isFocused && rowDrawW > 2 && rowDrawH > 2) {
-          if (this._roundedRows) {
-            dl.strokeRect(x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, resolveBgColor(s.rowBorder, 'focused'), 1.5, rowRadius)
-          } else {
-            dl.strokeRect(x + 1, rowY + 1, Math.max(0, contentW - 2), this._rowHeight - 2, resolveBgColor(s.rowBorder, 'focused'), 1, 0)
-          }
-        }
-
-        // 展开/折叠箭头
         const rowLayout = this._rowLayout(flat, x - this._scrollX, rowY, context.theme)
         const arrowX = rowLayout.arrowX
         const arrowY = rowY + this._rowHeight / 2
-        this._drawLevelLines(dl, flat, x - this._scrollX, rowY, arrowY, rowLayout.arrowX, s)
+        const active = this._focused || this._focusMode === 'owner'
+        const material = isSelectable && (isSelected || isHovered)
+          ? deriveSelectionSurface(context.theme, isSelected, active, isHovered, this._treeMotion.hoverAmount(flat.node.key), 'tree') : undefined
+        const start = this._pickerRows ? x : Math.min(
+          flat.hasChildren ? arrowX - this.indentWidth / 2 : Infinity,
+          (rowLayout.checkboxRect?.x ?? rowLayout.iconX) - 4)
+        const { left, top, width, height, radius } = treeSelectionBounds(
+          x, rowY, contentW, this._rowHeight, start, treeStyle, this._roundedRows)
+        const pickerFocus = this._pickerRows && isFocused && context.theme.contrastMode !== 'high'
+        if (pickerFocus && width > 2 && height > 2) {
+          dl.fillRect(left, top, width, height, s.pickerNavigationBg, radius)
+          const pad = Math.min(height / 4, s.paddingH)
+          dl.fillRect(left, top + pad, 2, height - 2 * pad, context.theme.focusBorder, 1)
+        } else if (material && width > 2 && height > 2) {
+          paintSelectionBand(dl, left, top, width, height, material, radius,
+            isFocused ? context.theme.focusBorder : material.edge)
+        } else if ((this.disabled || isSelected || isHovered) && width > 0 && height > 0) {
+          const rowBg = !isSelectable && isHovered
+            ? blendColor(s.panelBg, resolveBgColor(s.rowBg, rowState), 0.28)
+            : resolveBgColor(s.rowBg, rowState)
+          dl.fillRect(left, top, width, height, rowBg, radius)
+        }
+        if (isFocused && !pickerFocus && !material && width > 2 && height > 2) {
+          if (top !== rowY) paintFocusOutline(dl, context.theme, left, top, width, height, resolveBgColor(s.rowBorder, 'focused'), radius)
+          else paintFocusOutline(dl, context.theme, x + 1, rowY + 1, width - 2, height - 2, resolveBgColor(s.rowBorder, 'focused'), 0)
+        }
+        paintTreeHierarchy(dl, flat, rowY, this._rowHeight,
+          this.indentWidth, arrowX, s, this._lineStyle ?? treeStyle.lines)
         if (flat.hasChildren) {
-          paintTreeExpander(dl, arrowX, arrowY, flat.expanded, s.fontSize, resolveTextColor(s.arrowText, 'normal'))
+          this._treeMotion.expander(context, dl, flat.node.key, arrowX, arrowY, flat.expanded, s.fontSize, material?.text ?? resolveTextColor(s.arrowText, rowState))
         }
 
         if (rowLayout.checkboxRect) {
@@ -669,15 +714,20 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
           const border = !isChecked || context.theme.contrastMode === 'high'
             ? resolveBgColor(checkboxStyle.boxBorder, checkboxState)
             : undefined
-          dl.fillAndStrokeRect(
-            rowLayout.checkboxRect.x,
-            rowLayout.checkboxRect.y,
-            rowLayout.checkboxRect.w,
-            rowLayout.checkboxRect.h,
-            bg,
-            border,
-            1,
-            checkboxStyle.borderRadius,
+          paintCheckboxBox(
+            dl,
+            {
+              x: rowLayout.checkboxRect.x,
+              y: rowLayout.checkboxRect.y,
+              width: rowLayout.checkboxRect.w,
+              height: rowLayout.checkboxRect.h,
+            },
+            { background: bg, border, borderWidth: 1, borderRadius: checkboxStyle.borderRadius },
+            {
+              checkedProgress: isChecked ? 1 : 0,
+              disabled: this.disabled,
+              ...deriveComponentPolicy(context.theme).controlSurface,
+            },
           )
           if (fullyChecked) {
             dl.drawCheckmark(
@@ -702,14 +752,22 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
         }
 
         // 图标
-        const labelColor = !isSelectable
+        const labelColor = pickerFocus ? resolveContrastText(context.theme, s.pickerNavigationBg, context.theme.textPrimary) : !isSelectable
           ? blendColor(resolveTextColor(s.labelText, rowState), context.theme.textDisabled, isHovered ? 0.45 : 0.62)
-          : resolveTextColor(s.labelText, rowState)
+          : material?.text ?? resolveTextColor(s.labelText, rowState)
         const iconColor = !isSelectable
           ? blendColor(resolveTextColor(s.iconText, rowState), context.theme.textDisabled, isHovered ? 0.45 : 0.62)
           : resolveTextColor(s.iconText, rowState)
         if (flat.node.icon) {
-          if (isIconName(flat.node.icon)) {
+          if (treeStyle.icons === 'file' && isSelectable && flat.node.icon === 'folder') {
+            paintTreeFolder(dl, context.theme, rowLayout.iconX, arrowY, s.fontSize)
+          } else if (treeStyle.icons === 'file' && isSelectable && flat.node.icon === 'document' && flat.node.iconLabel) {
+            const size = s.fontSize
+            dl.fillAndStrokeRect(rowLayout.iconX, arrowY - size / 2, size, size,
+              context.theme.surfacePanel, context.theme.borderControl, 1, 2)
+            dl.fillText(flat.node.iconLabel, rowLayout.iconX + size / 2, arrowY, context.theme.textAccent,
+              size * 0.55, s.fontFamily, 'center', 'middle', 600)
+          } else if (isIconName(flat.node.icon)) {
             paintIconGlyph(context, {
               name: flat.node.icon,
               x: rowLayout.iconX,
@@ -723,9 +781,9 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
         }
 
         if (flat.node.labelTokens?.length) {
-          this._drawLabelTokens(dl, flat.node.labelTokens, rowLayout.textX, arrowY, labelColor, isSelectable, rowState, context.theme, s)
+          this._drawLabelTokens(dl, flat.node.labelTokens, rowLayout.textX, arrowY, labelColor, isSelectable, rowState, context.theme, s, pickerFocus ? s.pickerNavigationBg : material?.fill)
         } else {
-          dl.fillText(flat.node.label, rowLayout.textX, arrowY, labelColor, s.fontSize, s.fontFamily, 'left', 'middle')
+          dl.fillText(flat.node.label, rowLayout.textX, arrowY, labelColor, s.fontSize, s.fontFamily, 'left', 'middle', isSelected && policy.metrics.treeWeight === 600 ? 600 : undefined)
         }
 
         if (!this.disabled) {
@@ -788,8 +846,9 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     rowState: InteractionStateFlags,
     theme: ResolvedTheme,
     style: TreeStyleTokens,
+    rowFill?: ResolvedTheme['surfacePanel'],
   ): void {
-    const background = resolveBgColor(style.rowBg, rowState)
+    const background = rowFill ?? resolveBgColor(style.rowBg, rowState)
     let cursorX = x
     for (const token of tokens) {
       if (!token.text) continue
@@ -799,53 +858,6 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
         : resolveContrastText(theme, background, tokenColor, style.panelBg)
       dl.fillText(token.text, cursorX, y, color, style.fontSize, style.fontFamily, 'left', 'middle')
       cursorX += dl.measureText(token.text, style.fontSize, style.fontFamily).width
-    }
-  }
-
-  private _drawLevelLines(
-    dl: DrawList,
-    flat: FlatNode<T>,
-    rowX: number,
-    rowY: number,
-    centerY: number,
-    nodeAxisX: number,
-    style: TreeStyleTokens,
-  ): void {
-    if (this._lineStyle === 'none') return
-    const branchX = (level: number): number =>
-      rowX + this._framePadding + level * this.indentWidth + this.indentWidth / 2
-    if (this._lineStyle === 'guide') {
-      if (flat.depth <= 0) return
-      const guideColor = { ...style.levelLine, a: style.levelLine.a * 0.45 }
-      for (let level = 0; level < flat.depth; level += 1) {
-        const gx = branchX(level)
-        dl.line(gx, rowY, gx, rowY + this._rowHeight, guideColor, 1)
-      }
-      return
-    }
-    if (flat.depth <= 0 && (!flat.hasChildren || !flat.expanded)) return
-    const color = style.levelLine
-    const lineWidth = 1
-
-    for (let level = 0; level < flat.depth - 1; level += 1) {
-      const x = branchX(level)
-      dl.line(x, rowY, x, rowY + this._rowHeight, color, lineWidth)
-    }
-
-    if (flat.depth > 0) {
-      const parentX = branchX(flat.depth - 1)
-      const verticalEndY = flat.isLast && (!flat.hasChildren || !flat.expanded)
-        ? centerY
-        : rowY + this._rowHeight
-      const arrowClearance = flat.hasChildren ? style.fontSize * 0.5 + 3 : 2
-      const horizontalEndX = Math.max(parentX, nodeAxisX - arrowClearance)
-      dl.line(parentX, rowY, parentX, verticalEndY, color, lineWidth)
-      dl.line(parentX, centerY, horizontalEndX, centerY, color, lineWidth)
-    }
-
-    if (flat.hasChildren && flat.expanded) {
-      const arrowBottomY = centerY + style.fontSize * 0.25
-      dl.line(nodeAxisX, arrowBottomY, nodeAxisX, rowY + this._rowHeight, color, lineWidth)
     }
   }
 
@@ -867,7 +879,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
 
   private _isArrowClick(globalX: number, flat: FlatNode<T>): boolean {
     const arrowX = this._rowLayout(flat, this.globalOffset.x - this._scrollX, 0, this.currentTheme).arrowX
-    return globalX >= arrowX - this.indentWidth / 2 && globalX <= arrowX + this.indentWidth / 2
+    return globalX >= arrowX - this.indentWidth / 2 && globalX < arrowX + this.indentWidth / 2
   }
 
   private _inScrollbar(p: Offset): boolean {
@@ -930,6 +942,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     // Includes the bottom-right corner occupied by both scrollbar gutters.
     if (!this._flatNodeAtPosition(e.position)) return
 
+    this._pointerNavigation = this._pickerRows
     if (this._focusMode === 'owner') this._ownerNavigationActive = true
     else {
       this._focused = true
@@ -944,8 +957,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     this._focusedIndex = i
 
     if (flat.hasChildren && this._isArrowClick(e.position.x, flat)) {
-      if (this._expanded.has(flat.node.key)) this._expanded.delete(flat.node.key)
-      else this._expanded.add(flat.node.key)
+      this._setExpanded(flat.node.key, !this._expanded.has(flat.node.key))
       this._buildFlatNodes()
       this._focusedIndex = this._flatNodes.findIndex(item => item.node.key === flat.node.key)
       this.onExpand?.(flat.node, this._expanded.has(flat.node.key))
@@ -961,8 +973,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
         return
       }
       if (flat.node.selectable === false && flat.hasChildren) {
-        if (this._expanded.has(flat.node.key)) this._expanded.delete(flat.node.key)
-        else this._expanded.add(flat.node.key)
+        this._setExpanded(flat.node.key, !this._expanded.has(flat.node.key))
         this._buildFlatNodes()
         this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
         this.onExpand?.(flat.node, this._expanded.has(flat.node.key))
@@ -976,8 +987,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
       this._revealSelectedOnNextLayout = false
       this.onSelect?.(flat.node)
     } else if (flat.hasChildren) {
-      if (this._expanded.has(flat.node.key)) this._expanded.delete(flat.node.key)
-      else this._expanded.add(flat.node.key)
+      this._setExpanded(flat.node.key, !this._expanded.has(flat.node.key))
       this._buildFlatNodes()
       this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
       this.onExpand?.(flat.node, this._expanded.has(flat.node.key))
@@ -1027,7 +1037,12 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     }
     const flat = this._flatNodeAtPosition(e.position)
     const key = flat?.node.key ?? ''
-    if (key !== this._hoveredKey) { this._hoveredKey = key; changed = true }
+    if (key !== this._hoveredKey) {
+      if (key && this._pickerRows) this._pointerNavigation = true
+      this._hoveredKey = key
+      if (key) this._treeMotion.enter(key, this.currentTheme)
+      changed = true
+    }
     this._syncOverflowTooltip(e.position)
     if (changed) this.markNeedsPaint()
   }
@@ -1087,17 +1102,28 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     if (hadHover) this.markNeedsPaint()
   }
 
-  onWheel(e: WheelPointerEvent): boolean {
+  override onWheel(e: WheelPointerEvent): boolean {
     if (this._disposed || this.disabled || (this._focusMode === 'owner' && !this._ownerVisible()) || !this.hitTest(e.position)) return false
+    return this.scrollByWheel(e)
+  }
+
+  applyScroll(e: WheelPointerEvent): boolean {
+    if (this._disposed || this.disabled || (this._focusMode === 'owner' && !this._ownerVisible())) return false
     this._ensureViewport()
     const dx = e.deltaX !== 0 ? e.deltaX : e.shiftKey ? e.deltaY : 0
     const dy = e.shiftKey ? 0 : e.deltaY
     const beforeX = this._scrollX
     const beforeY = this._scrollY
-    if (dx !== 0 && Number.isFinite(dx)) this._setAxisOffset('horizontal', this._scrollX + (dx > 0 ? 60 : -60))
-    if (dy !== 0 && Number.isFinite(dy)) this._setAxisOffset('vertical', this._scrollY + (dy > 0 ? 60 : -60))
+    if (dx !== 0 && Number.isFinite(dx)) this._setAxisOffset('horizontal', this._scrollX + dx)
+    if (dy !== 0 && Number.isFinite(dy)) this._setAxisOffset('vertical', this._scrollY + dy)
     if (beforeX !== this._scrollX || beforeY !== this._scrollY) this.markNeedsPaint()
     return (Number.isFinite(dx) && dx !== 0 && this._viewport.showHBar) || (Number.isFinite(dy) && dy !== 0 && this._viewport.showVBar)
+  }
+
+  private _setExpanded(key: string, expanded: boolean): void {
+    if (expanded) this._expanded.add(key)
+    else this._expanded.delete(key)
+    this._treeMotion.expand(key, this.currentTheme)
   }
 
   private _blur(): void {
@@ -1125,6 +1151,11 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     if (this._focusMode !== 'owner' || this._disposed || this.disabled || !this._ownerVisible() || event.defaultPrevented || isImeCompositionKey(event) ||
       event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key) && !(this._selectionMode === 'check' && event.key === ' ')) return false
+    if (this._pickerRows) {
+      this._pointerNavigation = false
+      this._hoveredKey = ''
+      this.markNeedsPaint()
+    }
     if (!this._ownerNavigationActive) {
       if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return false
       const selected = this._selectionMode === 'check' ? this._findCheckAnchorIndex() : this._flatNodes.findIndex(flat => flat.node.key === this._selectedKey)
@@ -1139,7 +1170,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
       event.preventDefault()
       if (this._isCheckableNode(flat.node)) this._toggleCheckedNode(flat.node)
       else if (flat.hasChildren && !this._expanded.has(flat.node.key)) {
-        this._expanded.add(flat.node.key)
+        this._setExpanded(flat.node.key, true)
         this._buildFlatNodes()
         this.onExpand?.(flat.node, true)
         this.markNeedsPaint()
@@ -1196,7 +1227,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
       event.preventDefault()
       const flat = this._flatNodes[this._focusedIndex]
       if (flat?.hasChildren && !this._expanded.has(flat.node.key)) {
-        this._expanded.add(flat.node.key)
+        this._setExpanded(flat.node.key, true)
         this._buildFlatNodes()
         this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
         this.onExpand?.(flat.node, true)
@@ -1217,7 +1248,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
       const flat = this._flatNodes[this._focusedIndex]
       if (!flat) return true
       if (flat.hasChildren && this._expanded.has(flat.node.key)) {
-        this._expanded.delete(flat.node.key)
+        this._setExpanded(flat.node.key, false)
         this._buildFlatNodes()
         this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
         this.onExpand?.(flat.node, false)
@@ -1241,8 +1272,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
           return true
         }
         if (flat.hasChildren) {
-          if (this._expanded.has(flat.node.key)) this._expanded.delete(flat.node.key)
-          else this._expanded.add(flat.node.key)
+          this._setExpanded(flat.node.key, !this._expanded.has(flat.node.key))
           this._buildFlatNodes()
           this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
           this.onExpand?.(flat.node, this._expanded.has(flat.node.key))
@@ -1252,8 +1282,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
       }
       if (flat.node.selectable === false) {
         if (flat.hasChildren) {
-          if (this._expanded.has(flat.node.key)) this._expanded.delete(flat.node.key)
-          else this._expanded.add(flat.node.key)
+          this._setExpanded(flat.node.key, !this._expanded.has(flat.node.key))
           this._buildFlatNodes()
           this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
           this.onExpand?.(flat.node, this._expanded.has(flat.node.key))
@@ -1271,7 +1300,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
       if (!flat) return true
       if (flat.node.selectable === false) {
         if (flat.hasChildren && !this._expanded.has(flat.node.key)) {
-          this._expanded.add(flat.node.key)
+          this._setExpanded(flat.node.key, true)
           this._buildFlatNodes()
           this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
           this.onExpand?.(flat.node, true)
@@ -1314,27 +1343,13 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
     textX: number
   } {
     const treeStyle = this._treeTokens(theme)
-    const checkboxStyle = this._checkboxTokens(theme)
     const indentX = rowX + flat.depth * this.indentWidth + this._framePadding
-    const arrowX = indentX + this.indentWidth / 2
-    const iconOffset = flat.hasChildren ? this.indentWidth : this.indentWidth * 0.5
-    let cursorX = indentX + iconOffset
-    let checkboxRect: { x: number; y: number; w: number; h: number } | null = null
-    if (this._selectionMode === 'check' && this._isCheckableNode(flat.node)) {
-      if (this._lineStyle === 'guide') cursorX += 2
-      const checkboxSize = Math.min(checkboxStyle.boxSize, this._rowHeight - 6)
-      checkboxRect = {
-        x: cursorX,
-        y: rowY + (this._rowHeight - checkboxSize) / 2,
-        w: checkboxSize,
-        h: checkboxSize,
-      }
-      cursorX += checkboxSize + Math.max(4, Math.round(treeStyle.paddingH * 0.75))
-    }
-    const iconX = cursorX
+    const { arrowX, checkboxRect, iconX } = treeNodeSlots(indentX, rowY, this._rowHeight, this.indentWidth,
+      this._selectionMode === 'check' ? treeStyle.checkSize : 0, treeStyle.checkGap,
+      deriveComponentPolicy(theme).metrics.treeCheckbox === 'before', this._isCheckableNode(flat.node))
     const iconWidth = flat.node.icon ? (isIconName(flat.node.icon) ? treeStyle.fontSize
       : TextMeasurer.measureWidth(flat.node.icon, treeStyle.fontSize, treeStyle.fontFamily)) : 0
-    const textX = flat.node.icon ? iconX + iconWidth + 4 : cursorX
+    const textX = flat.reserveIcon ? iconX + Math.max(iconWidth, treeStyle.fontSize) + 4 : iconX
     return {
       arrowX,
       checkboxRect,
@@ -1484,8 +1499,8 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
 
   private _syncThemeMetrics(theme: ResolvedTheme): void {
     const s = deriveTreeStyle(theme)
-    this._rowHeight = s.fontSize + s.paddingH * 1.5
-    this._indentWidth = s.fontSize + 4
+    this._rowHeight = s.rowHeight
+    this._indentWidth = s.indentWidth
     this._framePadding = s.paddingH
   }
 
@@ -1532,6 +1547,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   }
 
   override detach(): void {
+    this._treeMotion.dispose()
     if (this._focusMode === 'owner') {
       this._resetOwnedInteraction()
       runCleanupSteps([() => this._releaseOwnerScroll(), () => super.detach()])
@@ -1547,6 +1563,7 @@ export class RenderTreeView<T = any> extends RenderBox implements InteractiveRen
   override dispose(): void {
     if (this._disposed) return
     this._disposed = true
+    this._treeMotion.dispose()
     runCleanupSteps([() => this._disposeTree(), () => this._releaseOwnerScroll(), () => super.dispose()])
   }
 

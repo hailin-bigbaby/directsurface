@@ -19,7 +19,6 @@
 - 需要富文本排版、表格、图片、数据元、文档留痕时，不要用 PlainTextEditor 模拟，应使用对应业务编辑器。
 - 只需要单行输入，使用 [TextBox](../input/text-box.md)。
 - 只需要多行备注输入且数据很小，使用 [TextArea](../input/text-area.md)。
-- 需要 Markdown 排版预览，使用 [MarkdownViewer](./markdown-viewer.md)。
 
 ## API 总览
 
@@ -418,6 +417,7 @@ todoController.setTokenizer(todoTokenizer)
 - `Tab` 插入空格，数量由 `tabSize` 决定。
 - 方向键移动光标；按住 Shift 扩展选区。
 - 鼠标滚轮滚动纵向内容；Shift + 滚轮滚动横向内容。
+- 聚焦并命中编辑区时，即使文档为空或该方向没有滚动空间，也会消费该方向的滚轮。指针移出后交给外层。未聚焦时仍可悬停滚动溢出的内容。
 - 横向滚动条用于长行。
 - 折叠标记显示在 gutter 与文本之间，点击可折叠或展开。
 - 折叠后的 `...` 占位符代表隐藏区间：点击可选中隐藏内容，拖选到占位符时选区会延伸到折叠末尾；上下方向键按可视行跨过整个折叠块。
@@ -488,8 +488,6 @@ PlainTextEditor 的性能策略：
 
 - [TextArea 多行文本](../input/text-area.md)：小文本输入。
 - [TextBox 文本输入](../input/text-box.md)：单行输入。
-- [MarkdownViewer](./markdown-viewer.md)：Markdown 渲染和文档阅读。
-- [CodeEditor](./code-editor.md)：基于语言服务的代码/DSL 编辑器。
 - [TreeView](../data/tree-view.md)：文件树、对象树或目录树。
 - [CommandToolbar](../command/command-toolbar.md)：编辑器工具栏。
 - [Runtime Diagnostics](../../lifecycle.md)：性能诊断。

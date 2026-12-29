@@ -1,3 +1,5 @@
+import { WheelRows } from '../gestures/wheel_scroll'
+import type { WheelPointerEvent } from '../gestures/hit_test'
 import type { Offset } from '../core/render_object'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
 import type { ScrollbarGeometry } from '../rendering/scrollbar'
@@ -32,8 +34,11 @@ export class OptionRowScroll {
     this.offset = clampScrollOffset(next, rows, this.count())
   }
 
-  wheel(delta: number): void {
-    this.set(this.offset + Math.sign(delta) * (Math.abs(delta) < 8 ? 1 : 3))
+  private readonly wheelRows = new WheelRows()
+
+  wheel(event: WheelPointerEvent, height: number): void {
+    const delta = event.deltaY
+    this.set(this.offset + this.wheelRows.take(event, height, Math.sign(delta) * (Math.abs(delta) < 8 ? 1 : 3)))
   }
 
   endDrag(point?: Offset, geometry?: ScrollbarGeometry): void {

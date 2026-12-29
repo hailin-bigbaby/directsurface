@@ -1,3 +1,6 @@
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { lerpColor, type ResolvedTheme } from '../theme/theme'
+import { interpolateBgColor, resolveBgColor, type ButtonStyleTokens } from '../theme/component_styles'
 import type { AnimationController } from '../animation/animation_controller'
 import type { InteractiveStateController } from '../core/interactive_state_controller'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
@@ -16,6 +19,19 @@ export class ButtonPointerInteraction {
     private readonly _hoverAnim: AnimationController,
     private readonly _pressAnim: AnimationController,
   ) {}
+
+  resolveSurface(theme: ResolvedTheme, style: ButtonStyleTokens) {
+    const policy = deriveComponentPolicy(theme)
+    const animated = policy.buttonTransition === 'animated' && !this._interaction.isDisabled && policy.transitionMs > 0
+    const hover = animated ? this._hoverAnim.value : this._interaction.isHovered ? 1 : 0
+    const pressProgress = animated ? this._pressAnim.value : this._interaction.isPressed ? 1 : 0
+    const base = hover <= 0 ? resolveBgColor(style, 'normal')
+      : hover >= 1 ? resolveBgColor(style, 'hovered') : interpolateBgColor(style, 'normal', 'hovered', hover)
+    const bg = this._interaction.isDisabled ? resolveBgColor(style, 'disabled')
+      : pressProgress >= 1 ? resolveBgColor(style, 'pressed')
+      : pressProgress > 0 ? lerpColor(base, resolveBgColor(style, 'pressed'), pressProgress) : base
+    return { bg, pressProgress, hoverProgress: hover, controlSurface: policy.controlSurface }
+  }
 
   onPointerDown(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return

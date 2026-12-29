@@ -1,3 +1,5 @@
+import { deriveSelectionSurface } from '../../theme/selection_style'
+import { deriveComponentPolicy } from '../../theme/component_policy'
 import { resolveBgColor, resolveTextColor, type GridCellStyleTokens } from '../../theme/component_styles'
 import type { Color, ResolvedTheme } from '../../theme/theme'
 import type {
@@ -14,6 +16,7 @@ import type { GridLookupValueResolver } from './lookup_value_index'
 import { normalizeTimeValue } from '../time_value'
 
 export interface GridResolvedRowPresentation<T extends Record<string, any> = any> {
+  material?: ReturnType<typeof deriveSelectionSurface>
   args: GridRowStyleArgs<T>
   override: GridRowStyleOverride | null
   backgroundColor: Color | null
@@ -25,6 +28,7 @@ export interface GridResolvedRowPresentation<T extends Record<string, any> = any
 
 export interface GridResolvedCellPresentation<T extends Record<string, any> = any> {
   args: GridCellStyleArgs<T>
+  content?: GridCellStyleOverride['content']
   displayText: string
   backgroundColor: Color | null
   textColor: Color
@@ -104,6 +108,7 @@ function findTreeGridNodeByKey<T = any>(
 }
 
 export function resolveGridRowPresentation<T extends Record<string, any> = any>(options: {
+  activeSelection?: boolean
   item: GridDataItem<T>
   theme: ResolvedTheme
   tokens: GridCellStyleTokens
@@ -112,7 +117,12 @@ export function resolveGridRowPresentation<T extends Record<string, any> = any>(
 }): GridResolvedRowPresentation<T> {
   const { item, theme, tokens, state } = options
   let backgroundColor: Color | null = null
-  if (state.selected || state.hovered) {
+  const cellFocus = state.focused && !state.editing && options.activeSelection === true &&
+    deriveComponentPolicy(theme).selection === 'satin'
+  const material = options.activeSelection === undefined || state.editing ? undefined
+    : deriveSelectionSurface(theme, state.selected || cellFocus, options.activeSelection, state.hovered)
+  if (material) backgroundColor = material.fill
+  else if (state.selected || state.hovered) {
     backgroundColor = resolveBgColor(tokens.rowBgState, {
       selected: state.selected,
       hovered: state.hovered,
@@ -136,14 +146,15 @@ export function resolveGridRowPresentation<T extends Record<string, any> = any>(
     ...baseArgs,
     backgroundColor: resolvedBackgroundColor ?? tokens.windowBg,
   }
-  const borderColor = state.focused && !state.editing
+  const borderColor = state.focused && !state.editing && !cellFocus
     ? resolveBgColor(tokens.rowBorderState, 'focused')
     : null
   return {
     args,
     override,
     backgroundColor: resolvedBackgroundColor,
-    textColor: override?.textColor ?? resolveTextColor(tokens.cellTextState, {
+    material: override?.backgroundColor ? undefined : material,
+    textColor: override?.textColor ?? (!override?.backgroundColor ? material?.text : undefined) ?? resolveTextColor(tokens.cellTextState, {
       selected: state.selected,
       hovered: state.hovered,
       focused: state.focused,
@@ -236,6 +247,7 @@ export function resolveGridCellPresentation<T extends Record<string, any> = any>
 
   return {
     args,
+    content: cellOverride?.content,
     displayText,
     backgroundColor,
     textColor,

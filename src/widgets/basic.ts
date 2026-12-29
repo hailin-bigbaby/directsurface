@@ -26,13 +26,16 @@ function wrapTextLines(
 
 // ---- RenderText ----
 
-export type RenderTextRole = 'default' | 'title' | 'secondary' | 'accent' | 'onAccent' | 'disabled'
+export type RenderTextRole = 'default' | 'title' | 'secondary' | 'accent' | 'onAccent' | 'danger' | 'disabled'
 export type RenderTextSize = 'default' | 'small' | 'large' | number
 export type RenderTextWeight = 'normal' | 'medium' | 'semibold' | 'bold' | number
 export type RenderTextOverflow = 'visible' | 'ellipsis'
 export type RenderTextFit = 'none' | 'shrink'
 
 export interface RenderTextOptions {
+  fontFamily?: string
+  italic?: boolean
+  underline?: boolean
   role?: RenderTextRole
   size?: RenderTextSize
   weight?: RenderTextWeight
@@ -110,6 +113,8 @@ function resolveTextColor(
       return theme.textSecondary
     case 'onAccent':
       return theme.textOnAccent
+    case 'danger':
+      return theme.contrastMode === 'high' ? theme.textPrimary : theme.accentDanger
     case 'disabled':
       return theme.textDisabled
     default:
@@ -129,6 +134,7 @@ function resolveFittedText(
   fontSize: number,
   minSize: number | undefined,
   fontFamily: string,
+  fontStyle: 'italic' | undefined,
   fontWeight: string | number,
   fit: RenderTextFit,
   overflow: RenderTextOverflow,
@@ -137,7 +143,7 @@ function resolveFittedText(
     return {
       text,
       fontSize,
-      width: TextMeasurer.measureWidth(text, fontSize, fontFamily, fontWeight),
+      width: TextMeasurer.measureWidth(text, fontSize, fontFamily, fontWeight, fontStyle),
     }
   }
 
@@ -148,20 +154,20 @@ function resolveFittedText(
     const minimumSize = Math.max(1, Math.min(minSize ?? Math.max(8, fontSize - 8), fontSize))
     for (let size = fontSize; size >= minimumSize; size -= 1) {
       paintSize = size
-      if (TextMeasurer.measureWidth(text, size, fontFamily, fontWeight) <= width) {
-        return { text, fontSize: size, width: Math.min(width, TextMeasurer.measureWidth(text, size, fontFamily, fontWeight)) }
+      if (TextMeasurer.measureWidth(text, size, fontFamily, fontWeight, fontStyle) <= width) {
+        return { text, fontSize: size, width: Math.min(width, TextMeasurer.measureWidth(text, size, fontFamily, fontWeight, fontStyle)) }
       }
     }
   }
 
   if (overflow === 'ellipsis') {
-    paintText = ellipsizeText(text, width, value => TextMeasurer.measureWidth(value, paintSize, fontFamily, fontWeight))
+    paintText = ellipsizeText(text, width, value => TextMeasurer.measureWidth(value, paintSize, fontFamily, fontWeight, fontStyle))
   }
 
   return {
     text: paintText,
     fontSize: paintSize,
-    width: Math.min(width, TextMeasurer.measureWidth(paintText, paintSize, fontFamily, fontWeight)),
+    width: Math.min(width, TextMeasurer.measureWidth(paintText, paintSize, fontFamily, fontWeight, fontStyle)),
   }
 }
 
@@ -170,6 +176,9 @@ export class RenderText extends RenderBox {
   private _text: string
   private _paintText: string
   private _paintFontSize = 0
+  fontFamily?: string
+  italic?: boolean
+  underline?: boolean
   color?: Color
   role?: RenderTextRole
   sizeOption?: RenderTextSize
@@ -190,6 +199,9 @@ export class RenderText extends RenderBox {
       this.color = colorOrOptions
     } else {
       this.color = colorOrOptions?.color
+      this.fontFamily = colorOrOptions?.fontFamily
+      this.italic = colorOrOptions?.italic
+      this.underline = colorOrOptions?.underline
       this.role = colorOrOptions?.role
       this.sizeOption = colorOrOptions?.size
       this.weight = colorOrOptions?.weight
@@ -228,7 +240,8 @@ export class RenderText extends RenderBox {
       constraints.maxWidth,
       fontSize,
       this.minSize,
-      style.fontFamily,
+      this.fontFamily || style.fontFamily,
+      this.italic ? 'italic' : undefined,
       fontWeight,
       this.fit,
       this.overflow,
@@ -247,17 +260,23 @@ export class RenderText extends RenderBox {
     const style = deriveTextStyle(context.theme)
     const fontSize = this._paintFontSize || resolveTextFontSize(style, this.role, this.sizeOption)
     const dl = new DrawList(context)
+    const color = resolveTextColor(style, context.theme, this.role, this.color)
     dl.fillText(
       this._paintText,
       offset.x,
       offset.y + this.size.height / 2,
-      resolveTextColor(style, context.theme, this.role, this.color),
+      color,
       fontSize,
-      style.fontFamily,
+      this.fontFamily || style.fontFamily,
       'left',
       'middle',
       resolveTextFontWeight(style, this.role, this.weight),
+      this.italic ? 'italic' : undefined,
     )
+    if (this.underline && this._paintText) {
+      const y = offset.y + Math.min(this.size.height - 1, this.size.height / 2 + fontSize * .57)
+      dl.line(offset.x, y, offset.x + this.size.width, y, color)
+    }
   }
 }
 

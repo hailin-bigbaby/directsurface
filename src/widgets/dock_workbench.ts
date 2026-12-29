@@ -1,4 +1,5 @@
-import { dockPreviewRect, paintDockGuideIcon, type DockGuideZone } from './dock_guide'
+import { paintChromeStrip, surfaceFinish } from '../rendering/surface_material'
+import { dockPreviewRect, dockSplitRatio, paintDockGuideButton, paintDockGuideCluster, paintDockPreview, type DockGuideZone } from './dock_guide'
 import { intersectRects, pointInRect } from '../core/geometry'
 import { createDocumentContext, patchDocumentMetadata } from './document_metadata'
 import { FocusManager, type Focusable } from '../core/focus_manager'
@@ -8,7 +9,8 @@ import {
   AppContextRegistry,
   type AppContextInitialValues,
 } from '../core/app_context'
-import { ellipsizeText } from '../core/text_overflow'
+import { TextMeasurer } from '../core/text_measurer'
+import { ellipsizeText, truncateGraphemes } from '../core/text_overflow'
 import { RenderBox, RenderClip, resolveChildLayout } from '../layout/render_box'
 import { RenderAppContextScope } from '../layout/render_app_context_scope'
 import { DrawList } from '../rendering/draw_list'
@@ -17,7 +19,7 @@ import { isPrimaryPointerButton } from '../gestures/hit_test'
 import { pointerKey, type PointerKey } from '../gestures/pointer_identity'
 import { ScrollController } from '../virtualization/scroll_controller'
 import type { PaintContext } from '../rendering/paint_context'
-import type { Color } from '../theme/theme'
+import { lerpColor, type Color } from '../theme/theme'
 import {
   deriveDockWorkbenchStyle,
   deriveTabsStyle,
@@ -28,7 +30,7 @@ import {
 import type { IconName } from './icon'
 import { paintIconGlyph } from './icon'
 import { MenuPopup, type ContextMenuEntry } from './menu_popup'
-import { RenderSplitter, type SplitDirection } from './splitter'
+import { defaultSplitterSize as workbenchSplitterSize, RenderSplitter, type SplitDirection } from './splitter'
 import { RenderTabs, type TabItem } from './tabs'
 import {
   type TabbedDocumentContext,
@@ -299,6 +301,7 @@ interface AutoHideScrollButton { region: AutoHideRegion; direction: -1 | 1 }
 interface DockWorkbenchAutoHideSideTabMetrics {
   height: number
   label: string
+  upright: boolean
   labelCenterY: number
   padding: number
 }
@@ -309,8 +312,8 @@ const defaultRegionLayout: DockRegionLayoutState = {
   bottomHeight: 180,
 }
 
-const dockWorkbenchNewGroupRatio = 0.32
 const dockWorkbenchAutoHideHoverDelayMs = 260
+type WorkbenchChange = 'tree' | 'layout' | 'guide'
 const dockWorkbenchManagerInternal = Symbol('dock-workbench-manager-internal')
 const dockWorkbenchAutoHideDismissDelayMs = 420
 const minCenterWidth = 220
@@ -324,12 +327,17 @@ class DockReentrantMutationError extends Error {
 }
 const minToolRegionWidth = 120
 const minToolRegionHeight = 96
-const workbenchSplitterSize = 5
 
 let nextDockWorkbenchNodeId = 1
 
 function dockWorkbenchGuideArm(style: DockWorkbenchStyleTokens): number {
   return style.groupGuide.buttonSize + style.guideGap
+}
+
+function dockPinRect(origin: Offset, width: number, height: number, style: DockWorkbenchStyleTokens): Rect | null {
+  const size = Math.min(style.pinButtonSize, width - 5, height - 4)
+  if (size < 10) return null
+  return { x: origin.x + width - size - 5, y: origin.y + Math.round((height - size) / 2), width: size, height: size }
 }
 
 function paintDockWorkbenchPinButton(context: PaintContext, rect: Rect, hovered: boolean, pressed: boolean): void {
@@ -386,7 +394,7 @@ export class DockWorkbenchManager {
   private readonly _autoHideItems = new Map<string, DockWorkbenchAutoHideItem>()
   private readonly _autoHideGroups = new Map<string, DockWorkbenchAutoHideGroup>()
   private readonly _listeners = new Set<DockWorkbenchListener>()
-  private readonly _internalListeners = new Set<DockWorkbenchListener>()
+  private readonly _internalListeners = new Set<(change?: WorkbenchChange) => void>()
   private readonly _eventListeners = new Set<DockWorkbenchEventListener>()
   private readonly _beforeEventListeners = new Set<DockWorkbenchBeforeEventListener>()
   private readonly _extraDropResolvers = new Set<DockWorkbenchDropResolver>()
@@ -546,7 +554,7 @@ export class DockWorkbenchManager {
     draggingItem?: DockItemRecord
     draggingGroup: DockWorkbenchTabGroupNode | null
     dropTarget: DockWorkbenchDropTarget | null
-    subscribe(listener: DockWorkbenchListener): () => void
+    subscribe(listener: (change?: WorkbenchChange) => void): () => void
   } {
     return {
       regions: this._regions,
@@ -841,6 +849,10 @@ export class DockWorkbenchManager {
   }
 
   dockItemToGroup(itemId: string, targetGroup: DockWorkbenchTabGroupNode, zone: DockWorkbenchDropZone = 'center'): boolean {
+    return this._dockItemToGroup(itemId, targetGroup, zone, false)
+  }
+
+  private _dockItemToGroup(itemId: string, targetGroup: DockWorkbenchTabGroupNode, zone: DockWorkbenchDropZone, wholeArea: boolean): boolean {
     if (this._rejectBeforeMutation()) return false
     targetGroup = unwrapDockReadonlyView(targetGroup)
     const record = this._recordForItem(itemId)
@@ -848,7 +860,7 @@ export class DockWorkbenchManager {
     const floatingSource = this._findFloatingGroupContaining(record.window)
     const sourceGroup = this._findGroupContaining(record.window)?.group ??
       (floatingSource ? this._findGroupContainingInNode(floatingSource.root, record.window) : null)
-    if (zone !== 'center' && sourceGroup === targetGroup && targetGroup.items.length === 1) return false
+    if (!wholeArea && zone !== 'center' && sourceGroup === targetGroup && targetGroup.items.length === 1) return false
     const target = this._findRegionForGroup(targetGroup)
     if (!target) {
       const floatingTarget = this._findFloatingRuntimeForGroup(targetGroup)
@@ -873,24 +885,24 @@ export class DockWorkbenchManager {
       record.lastDockedPlacement = record.placement
     } else {
       const source = this._findGroupContaining(record.window)
-      const siblingItems = targetGroup.items.filter(candidate => candidate !== record.window)
-      this._removeWindowFromRegions(record.window, targetGroup)
-      const siblingGroup = source?.group === targetGroup
-        ? this._createTabGroup(targetGroup.kind, siblingItems)
-        : targetGroup
-      if (source?.group === targetGroup) this._setDockedGroupPlacement(siblingGroup, target.region)
+      this._removeWindowFromRegions(record.window, wholeArea ? undefined : targetGroup)
+      let siblingGroup: DockRegionNode = wholeArea ? this._regions.center : targetGroup
+      if (!wholeArea && source?.group === targetGroup) {
+        siblingGroup = this._createTabGroup(targetGroup.kind, [...targetGroup.items])
+        this._setDockedGroupPlacement(siblingGroup, target.region)
+      }
       const newGroup = this._createTabGroup(record.kind === 'document' ? 'document' : 'tool', [record.window])
       const direction: SplitDirection = zone === 'left' || zone === 'right' ? 'horizontal' : 'vertical'
       const split: DockWorkbenchSplitNode = {
         type: 'split',
         id: nextNodeId('workbench-split'),
         direction,
-        ratio: this._splitRatioForZone(zone),
+        ratio: dockSplitRatio(zone),
         first: zone === 'left' || zone === 'top' ? newGroup : siblingGroup,
         second: zone === 'left' || zone === 'top' ? siblingGroup : newGroup,
       }
-      if (source?.group === targetGroup && siblingGroup.items.length === 0) {
-        this._regions[target.region] = newGroup
+      if (wholeArea) {
+        this._regions[target.region] = split
       } else {
         this._replaceRegionNode(target.region, targetGroup, split)
       }
@@ -945,7 +957,7 @@ export class DockWorkbenchManager {
             type: 'split',
             id: nextNodeId('floating-split'),
             direction,
-            ratio: this._splitRatioForZone(zone),
+            ratio: dockSplitRatio(zone),
             first: zone === 'left' || zone === 'top' ? newGroup : targetGroup,
             second: zone === 'left' || zone === 'top' ? targetGroup : newGroup,
           }
@@ -1371,12 +1383,12 @@ export class DockWorkbenchManager {
     const record = this._dragWindow ? this._records.get(this._dragWindow) : undefined
     if (record) {
       this._dropTarget = target && this._canDockRecordToDropTarget(record, target) ? target : null
-      this._emit()
+      this._emit('guide')
       return
     }
     const group = this._dragFloatingGroup?.group
     this._dropTarget = group && target && this._canDockGroupToDropTarget(group, target) ? target : null
-    this._emit()
+    this._emit('guide')
   }
 
   endDrag(position: Offset): void {
@@ -1415,7 +1427,10 @@ export class DockWorkbenchManager {
       this._reportInvalidDrop(scope, new RangeError('Dock drop target geometry must be finite'))
       return null
     }
-    return this._mutableDropTarget(target)
+    const resolved = this._mutableDropTarget(target)
+    if (resolved.scope === 'document-area' && (resolved.region !== 'center' ||
+        !this._nodeContainsGroup(this._regions.center, resolved.group))) return null
+    return resolved
   }
 
   private _reportInvalidDrop(scope: string, error: unknown): void {
@@ -1470,7 +1485,7 @@ export class DockWorkbenchManager {
       if ((target.scope ?? 'group') === 'workbench') {
         committed = this.dockItem(record.itemId, target.region)
       } else {
-        committed = this.dockItemToGroup(record.itemId, target.group, target.zone)
+        committed = this._dockItemToGroup(record.itemId, target.group, target.zone, target.scope === 'document-area' && this._regions.center.type === 'split')
       }
       if (!committed) this._emit()
       return
@@ -1701,7 +1716,7 @@ export class DockWorkbenchManager {
         type: 'region-layout-changed',
         regionLayout: { ...this._regionLayout },
       })
-      this._emit()
+      this._emit('layout')
     }
   }
 
@@ -2325,7 +2340,7 @@ export class DockWorkbenchManager {
       type: 'split',
       id: nextNodeId('workbench-split'),
       direction: targetRegion === 'bottom' ? 'vertical' : 'horizontal',
-      ratio: targetRegion === 'right' || targetRegion === 'bottom' ? 1 - dockWorkbenchNewGroupRatio : dockWorkbenchNewGroupRatio,
+      ratio: dockSplitRatio(targetRegion),
       first: targetRegion === 'right' || targetRegion === 'bottom' ? existing : runtime.root,
       second: targetRegion === 'right' || targetRegion === 'bottom' ? runtime.root : existing,
     }
@@ -2342,7 +2357,7 @@ export class DockWorkbenchManager {
       type: 'split',
       id: nextNodeId('workbench-split'),
       direction: region === 'bottom' ? 'vertical' : 'horizontal',
-      ratio: region === 'right' || region === 'bottom' ? 1 - dockWorkbenchNewGroupRatio : dockWorkbenchNewGroupRatio,
+      ratio: dockSplitRatio(region),
       first: region === 'right' || region === 'bottom' ? existing : group,
       second: region === 'right' || region === 'bottom' ? group : existing,
     }
@@ -2376,7 +2391,7 @@ export class DockWorkbenchManager {
       type: 'split',
       id: nextNodeId('workbench-split'),
       direction,
-      ratio: this._splitRatioForZone(target.zone),
+      ratio: dockSplitRatio(target.zone),
       first: target.zone === 'left' || target.zone === 'top' ? runtime.root : sibling,
       second: target.zone === 'left' || target.zone === 'top' ? sibling : runtime.root,
     }
@@ -2399,6 +2414,7 @@ export class DockWorkbenchManager {
   private _canDockFloatingGroupToTarget(rootNode: DockRegionNode, target: DockWorkbenchDropTarget): boolean {
     if (!this._canDockNodeToRegion(rootNode, target.region)) return false
     const root = this._regions[target.region]
+    if (target.scope === 'document-area' && target.region !== 'center') return false
     if (target.scope !== 'workbench' && (!root || !this._nodeContainsGroup(root, target.group))) return false
     if (target.zone === 'center' && this._groupsInNode(rootNode).some(group => group.kind !== target.group.kind)) return false
     return true
@@ -2411,7 +2427,9 @@ export class DockWorkbenchManager {
   }
 
   private _canDockRecordToDropTarget(record: DockItemRecord, target: DockWorkbenchDropTarget): boolean {
-    if (target.zone !== 'center' && target.group.items.length === 1 && target.group.items[0] === record.window) {
+    const wholeArea = target.scope === 'document-area' && this._regions.center.type === 'split'
+    if (!wholeArea && target.scope !== 'workbench' && target.zone !== 'center' &&
+        target.group.items.length === 1 && target.group.items[0] === record.window) {
       return false
     }
     const floatingRuntime = this._findFloatingRuntimeForGroup(target.group)
@@ -2455,11 +2473,6 @@ export class DockWorkbenchManager {
     if (active) return active
     const first = this._firstGroup(node)
     return first ? this._preferredRegionForGroup(first) : null
-  }
-
-  private _splitRatioForZone(zone: DockWorkbenchDropZone): number {
-    if (zone === 'right' || zone === 'bottom') return 1 - dockWorkbenchNewGroupRatio
-    return dockWorkbenchNewGroupRatio
   }
 
   private _floatingGroupTitle(group: DockWorkbenchTabGroupNode): string {
@@ -2690,14 +2703,14 @@ export class DockWorkbenchManager {
     })
   }
 
-  private _emit(): void {
+  private _emit(change: WorkbenchChange = 'tree'): void {
     this._mutationRevision += 1
     const internal = [...this._internalListeners]
     const external = [...this._listeners]
     this._enqueueNotification(() => {
       for (const listener of internal) {
         try {
-          listener()
+          listener(change)
         } catch (error) {
           reportFrameworkInternalError('dock-workbench-internal-state-listener', error)
         }
@@ -2829,7 +2842,9 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
   private _tabContextMenu: MenuPopup | null = null
   private _tabContextMenuItemId = ''
   private _pinButtonRect: Rect | null = null
-  private _pinPressed = false
+  private _pinPointer?: PointerKey
+  private get _pinPressed(): boolean { return this._pinPointer !== undefined }
+  private _pinAllowed = false
   private _pinHovered = false
 
   constructor(
@@ -2838,6 +2853,7 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
   ) {
     super()
     this.tabs = new RenderTabs({
+      dock: true,
       tabs: [],
       activeKey: '',
       onTabChange: key => {
@@ -2901,6 +2917,9 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
       } satisfies TabItem
     })
     this.tabs.activeKey = record?.itemId ?? ''
+    this.tabs.paneActive = this._isActivePane()
+    this._pinAllowed = this._canPinToAutoHide()
+    this.tabs.embeddedStrip = true
     this.tabs.overflowMode = this._group.kind === 'tool' ? 'icon-strip' : 'menu'
     this.markNeedsLayout()
   }
@@ -2923,7 +2942,7 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
     const height = constraints.maxHeight === Infinity ? 260 : constraints.maxHeight
     this.size = { width, height }
     if (context.pass === 'measure') return
-    const pinButtonWidth = Math.max(this.headerActionWidth, this._canPinToAutoHide() ? style.headerActionWidth : 0)
+    const pinButtonWidth = Math.max(this.headerActionWidth, this._pinAllowed ? style.headerActionWidth : 0)
     this.tabs.layout({ minWidth: 0, maxWidth: Math.max(0, width - pinButtonWidth), minHeight: 0, maxHeight: height }, true, context)
     this.tabs.offset = { x: 0, y: 0 }
     const bodyHeight = Math.max(0, height - this.tabs.size.height)
@@ -2943,31 +2962,20 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
-    const style = deriveDockWorkbenchStyle(context.theme)
     const tabsStyle = deriveTabsStyle(context.theme)
     const dl = new DrawList(context)
     const bodyY = offset.y + this.tabs.size.height
     const bodyHeight = Math.max(0, this.size.height - this.tabs.size.height)
     const active = this._isActivePane()
-    const headerBg = tabsStyle.barBg
+    const headerBg = context.theme.contrastMode === 'high' ? tabsStyle.barBg
+      : lerpColor(tabsStyle.barBg, context.theme.surfaceContent, 0.24)
     const border = active
       ? context.theme.contrastMode === 'high'
         ? context.theme.focusBorder
-        : { ...context.theme.focusBorder, a: Math.min(context.theme.focusBorder.a, 0.45) }
+        : { ...context.theme.focusBorder, a: Math.min(context.theme.focusBorder.a, 0.3) }
       : context.theme.borderSubtle
     const borderWidth = 1
-    dl.fillRect(offset.x, offset.y, this.size.width, this.tabs.size.height, headerBg, 0)
-    const actionWidth = Math.max(this.headerActionWidth, this._canPinToAutoHide() ? style.headerActionWidth : 0)
-    if (actionWidth > 0) {
-      dl.fillRect(
-        offset.x + Math.max(0, this.size.width - actionWidth),
-        offset.y,
-        actionWidth,
-        this.tabs.size.height,
-        headerBg,
-        0,
-      )
-    }
+    paintChromeStrip(dl, context.theme, offset.x, offset.y, this.size.width, this.tabs.size.height, headerBg, false, 'grid')
     dl.fillRect(offset.x, bodyY, this.size.width, bodyHeight, context.theme.surfaceContent, 0)
     dl.line(offset.x, bodyY + 0.5, offset.x + this.size.width, bodyY + 0.5, context.theme.borderSubtle, borderWidth)
     this.paintContentChildren(context, offset)
@@ -2976,8 +2984,8 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
   }
 
   onPointerDown(event: PointerEvent): void {
-    if (!isPrimaryPointerButton(event) || !this._pinButtonHitTest(event.position)) return
-    this._pinPressed = true
+    if (this._pinPressed || !isPrimaryPointerButton(event) || !this._pinButtonHitTest(event.position)) return
+    this._pinPointer = pointerKey(event)
     this.markNeedsPaint()
   }
 
@@ -2990,30 +2998,30 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
 
   onPointerUp(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
+    if (this._pinPressed && this._pinPointer !== pointerKey(event)) return
     const pressed = this._pinPressed
-    this._pinPressed = false
+    this._pinPointer = undefined
     if (!pressed) return
     this.markNeedsPaint()
     if (this._pinButtonHitTest(event.position)) this._pinToAutoHide()
   }
 
-  onPointerCancel(_event: PointerEvent): void {
+  onPointerCancel(event: PointerEvent): void {
+    if (this._pinPressed && this._pinPointer !== pointerKey(event)) return
     if (!this._pinPressed && !this._pinHovered) return
-    this._pinPressed = false
+    this._pinPointer = undefined
     this._pinHovered = false
     this.markNeedsPaint()
   }
 
-  onPointerLeave(_event: PointerEvent): void {
-    if (!this._pinHovered) return
-    this._pinHovered = false
-    this.markNeedsPaint()
+  onPointerLeave(event: PointerEvent): void {
+    this.onPointerCancel(event)
   }
 
   disposeDetached(): void {
     this._dismissTabContextMenu()
     this._pinButtonRect = null
-    this._pinPressed = false
+    this._pinPointer = undefined
     this._pinHovered = false
     this._releaseActiveWindow(false)
     this.tabs.parent = undefined
@@ -3048,16 +3056,11 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
 
   private _canPinToAutoHide(): boolean {
     if (this._group.kind !== 'tool' || this._group.items.length === 0) return false
-    const records = this._group.items
-      .map(window => this._manager.items.find(candidate => candidate.window === window))
-      .filter((candidate): candidate is DockItemRecord => candidate !== undefined)
-    if (records.length !== this._group.items.length) return false
-    return records.every(record =>
-      record.kind === 'tool' &&
-      record.autoHideAllowed &&
-      record.placement.mode === 'docked' &&
-      record.placement.region !== 'center',
-    )
+    return this._group.items.every(window => {
+      const record = this._manager.items.find(candidate => candidate.window === window)
+      return record?.kind === 'tool' && record.autoHideAllowed &&
+        record.placement.mode === 'docked' && record.placement.region !== 'center'
+    })
   }
 
   private _pinToAutoHide(): void {
@@ -3073,21 +3076,16 @@ class RenderWorkbenchTabGroup extends RenderBox implements InteractiveRenderObje
   }
 
   private _paintPinButton(context: PaintContext, offset: Offset): void {
-    if (!this._canPinToAutoHide()) {
+    if (!this._pinAllowed) {
       this._pinButtonRect = null
-      this._pinPressed = false
+      this._pinPointer = undefined
       this._pinHovered = false
       return
     }
     const style = deriveDockWorkbenchStyle(context.theme)
-    const size = style.pinButtonSize
-    const rect = {
-      x: offset.x + this.size.width - size - 5,
-      y: offset.y + Math.max(2, Math.round((this.tabs.size.height - size) / 2)),
-      width: size,
-      height: size,
-    }
+    const rect = dockPinRect(offset, this.size.width, this.tabs.size.height, style)
     this._pinButtonRect = rect
+    if (!rect) return
     paintDockWorkbenchPinButton(context, rect, this._pinHovered || this._pinPressed, this._pinPressed)
   }
 
@@ -3400,6 +3398,7 @@ class RenderWorkbenchRegionTree extends RenderBox {
   private readonly _groupViews = new Map<string, RenderWorkbenchTabGroup>()
   private readonly _splitViews = new Map<string, RenderSplitter>()
   private readonly _unsubscribeDropResolver: () => void
+  private readonly _unsubscribeGuide: () => void
 
   constructor(
     private readonly _manager: DockWorkbenchManager,
@@ -3408,6 +3407,12 @@ class RenderWorkbenchRegionTree extends RenderBox {
     super()
     this._root = root
     this._unsubscribeDropResolver = this._manager.addDropResolver(position => this._hitTestGuide(position))
+    // A floating host has a different paint owner. Invalidate it on movement and once on exit.
+    let showingGuide = false
+    this._unsubscribeGuide = this._manager[dockWorkbenchManagerInternal]().subscribe(change => {
+      if (change === 'guide' || showingGuide) this.markNeedsPaint()
+      showingGuide = this._manager.isDragging
+    })
     this.syncRoot(root)
   }
 
@@ -3473,15 +3478,18 @@ class RenderWorkbenchRegionTree extends RenderBox {
     dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, context.theme.surfaceCanvas, 0)
     this.paintContentChildren(context, offset)
     if (this._manager.isDragging) {
+      dl.pushClip(offset.x, offset.y, this.size.width, this.size.height)
       const target = this._manager.dropTarget
-      if (target && this._nodeContainsGroup(this._root, target.group)) this._paintDropPreview(dl, target)
+      if (target && this._nodeContainsGroup(this._root, target.group)) paintDockPreview(dl, target.zone, target.previewRect ?? dockPreviewRect(target.rect, target.zone))
       const dragPosition = this._manager.dragPosition
       if (dragPosition) this._paintDockGuides(dl, dragPosition, target)
+      dl.popClip()
     }
   }
 
   override dispose(): void {
     this._unsubscribeDropResolver()
+    this._unsubscribeGuide()
     for (const view of this._groupViews.values()) view.dispose()
     this._groupViews.clear()
     for (const splitter of this._splitViews.values()) splitter.disposeKeepingChildren()
@@ -3512,6 +3520,7 @@ class RenderWorkbenchRegionTree extends RenderBox {
     let splitter = this._splitViews.get(node.id)
     if (!splitter) {
       splitter = new RenderSplitter({
+        variant: 'dock',
         first,
         second,
         direction: node.direction,
@@ -3545,16 +3554,9 @@ class RenderWorkbenchRegionTree extends RenderBox {
     const activeGroup = this._groupViewAt(dragPosition)
     if (!activeGroup || activeGroup.tabs.hitTest(dragPosition)) return
     const hits = this._groupGuideHits(activeGroup)
-    const active = hits.some(hit => this._isActiveGuide(hit, target))
-    this._paintDockGuideClusterBackdrop(dl, hits, active)
-    for (const hit of hits) this._paintDockGuideButton(dl, hit, this._isActiveGuide(hit, target))
-  }
-
-  private _paintDropPreview(dl: DrawList, target: DockWorkbenchDropTarget): void {
     const style = deriveDockWorkbenchStyle(this.currentTheme)
-    const overlay = target.previewRect ?? this._previewRect(target.rect, target.zone)
-    dl.fillRect(overlay.x, overlay.y, overlay.width, overlay.height, style.dropPreviewBg, style.guideRadius)
-    dl.strokeRect(overlay.x, overlay.y, overlay.width, overlay.height, style.dropPreviewBorder, 2, style.guideRadius)
+    paintDockGuideCluster(dl, hits, style.floatingGuideClusterPadding)
+    for (const hit of hits) paintDockGuideButton(dl, hit.zone, hit.guideRect, this._isActiveGuide(hit, target), style, false)
   }
 
   private _groupViewAt(position: Offset): RenderWorkbenchTabGroup | null {
@@ -3595,7 +3597,7 @@ class RenderWorkbenchRegionTree extends RenderBox {
       zone,
       rect,
       guideRect,
-      previewRect: this._previewRect(rect, zone),
+      previewRect: zone === 'center' ? rect : dockPreviewRect(rect, zone),
     }
   }
 
@@ -3614,48 +3616,9 @@ class RenderWorkbenchRegionTree extends RenderBox {
     return { x: cx - size / 2, y: cy - size / 2, width: size, height: size }
   }
 
-  private _previewRect(rect: Rect, zone: DockWorkbenchDropZone): Rect {
-    if (zone === 'center') return rect
-    if (zone === 'left') return { x: rect.x, y: rect.y, width: rect.width * 0.38, height: rect.height }
-    if (zone === 'right') return { x: rect.x + rect.width * 0.62, y: rect.y, width: rect.width * 0.38, height: rect.height }
-    if (zone === 'top') return { x: rect.x, y: rect.y, width: rect.width, height: rect.height * 0.38 }
-    return { x: rect.x, y: rect.y + rect.height * 0.62, width: rect.width, height: rect.height * 0.38 }
-  }
-
-  private _paintDockGuideClusterBackdrop(dl: DrawList, hits: DockWorkbenchGuideHit[], active: boolean): void {
-    const style = deriveDockWorkbenchStyle(this.currentTheme)
-    const rect = this._guideClusterRect(hits, style.floatingGuideClusterPadding)
-    dl.fillRect(rect.x, rect.y, rect.width, rect.height, active ? style.groupGuide.clusterActiveBg : style.groupGuide.clusterBg, style.guideRadius)
-    dl.strokeRect(
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height,
-      active ? style.groupGuide.clusterActiveBorder : style.groupGuide.clusterBorder,
-      active ? 2 : 1,
-      style.guideRadius,
-    )
-  }
-
-  private _paintDockGuideButton(dl: DrawList, hit: DockWorkbenchGuideHit, active: boolean): void {
-    const style = deriveDockWorkbenchStyle(this.currentTheme)
-    const rect = hit.guideRect
-    const bg = active ? style.guideButtonActiveBg : style.guideButtonBg
-    const border = active ? style.guideButtonActiveBorder : style.guideButtonBorder
-    dl.fillRect(rect.x, rect.y, rect.width, rect.height, bg, style.guideRadius)
-    dl.strokeRect(rect.x, rect.y, rect.width, rect.height, border, active ? 2 : 1, style.guideRadius)
-  }
-
-  private _guideClusterRect(hits: DockWorkbenchGuideHit[], padding: number): Rect {
-    const left = Math.min(...hits.map(hit => hit.guideRect.x)) - padding
-    const top = Math.min(...hits.map(hit => hit.guideRect.y)) - padding
-    const right = Math.max(...hits.map(hit => hit.guideRect.x + hit.guideRect.width)) + padding
-    const bottom = Math.max(...hits.map(hit => hit.guideRect.y + hit.guideRect.height)) + padding
-    return { x: left, y: top, width: right - left, height: bottom - top }
-  }
-
   private _isActiveGuide(hit: DockWorkbenchGuideHit, target: DockWorkbenchDropTarget | null): boolean {
-    return !!target && target.group === hit.group && target.zone === hit.zone && (target.scope ?? 'group') === hit.scope
+    return !!target && target.zone === hit.zone && (target.scope ?? 'group') === hit.scope &&
+      unwrapDockReadonlyView(target.group) === unwrapDockReadonlyView(hit.group)
   }
 
   private _viewRect(view: RenderWorkbenchTabGroup): Rect {
@@ -3677,6 +3640,7 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   private readonly _groupViews = new Map<string, RenderWorkbenchTabGroup>()
   private readonly _splitViews = new Map<string, RenderSplitter>()
   private readonly _autoHideTabRects = new Map<string, Rect>()
+  private readonly _railItems: Record<AutoHideRegion, DockWorkbenchAutoHideItem[]> = { left: [], right: [], bottom: [] }
   private readonly _autoHideScroll = {
     left: new ScrollController(), right: new ScrollController(), bottom: new ScrollController({ axis: 'x' }),
   }
@@ -3692,7 +3656,8 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   private _autoHideOverlayView: RenderWorkbenchTabGroup | null = null
   private _unsubscribeOverlayHover?: () => void
   private _autoHidePressedItemId: string | null = null
-  private _autoHidePinPressed = false
+  private _autoHidePinPointer?: PointerKey
+  private get _autoHidePinPressed(): boolean { return this._autoHidePinPointer !== undefined }
   private _autoHidePinHovered = false
   private _autoHideHoveredItemId: string | null = null
   private _autoHidePendingItemId: string | null = null
@@ -3712,7 +3677,14 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     this._disposeManagerOnDispose = options.disposeManagerOnDispose ?? false
     this.manager.setDropResolver(position => this._resolveDropTarget(position))
     this.manager.setUnhandledKeyDownHandler(this._windowKeyHandler)
-    this._unsubscribe = this.manager[dockWorkbenchManagerInternal]().subscribe(() => this._syncRenderTree())
+    this._unsubscribe = this.manager[dockWorkbenchManagerInternal]().subscribe(change => {
+      if (change === 'guide') return this.markNeedsPaint()
+      if (change !== 'layout') return this._syncRenderTree()
+      // Quantize the ratios before layout starts. A setter during layout would
+      // schedule a redundant second frame for the same drag position.
+      this._syncWorkbenchSplitterRatios()
+      this.markNeedsLayout()
+    })
     this._syncRenderTree()
   }
 
@@ -3839,16 +3811,23 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     context.ctx.save()
     try {
       context.clipRect(offset.x, offset.y, this.size.width, this.size.height)
+      const panel = this._autoHideOverlayView
+      if (panel && surfaceFinish(context.theme, 'elevated')) {
+        overlayDl.outerShadow(offset.x + panel.offset.x, offset.y + panel.offset.y, panel.size.width, panel.size.height,
+          14, deriveDockWorkbenchStyle(context.theme).guideShadowActiveBg, 0, 1, 3)
+      }
       this._paintAutoHideTabs(context, overlayDl, offset)
     } finally { context.ctx.restore() }
     this._paintAutoHideOverlayPin(context, offset)
     if (this.manager.isDragging) {
       const dragDl = new DrawList(context)
+      dragDl.pushClip(offset.x, offset.y, this.size.width, this.size.height)
       const target = this.manager[dockWorkbenchManagerInternal]().dropTarget
       this._paintDragScrim(dragDl, target)
-      if (target) this._paintDropPreview(dragDl, target)
+      if (target) paintDockPreview(dragDl, target.zone, target.previewRect ?? dockPreviewRect(target.rect, target.zone))
       const dragPosition = this.manager.dragPosition
       if (dragPosition) this._paintDockGuides(dragDl, dragPosition, target)
+      dragDl.popClip()
     }
   }
 
@@ -3877,6 +3856,10 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   }
 
   private _syncRenderTree(): void {
+    // Placements change with the tree, not while a splitter or drop guide moves.
+    const rails = this._railItems
+    rails.left.length = rails.right.length = rails.bottom.length = 0
+    for (const item of this.manager.autoHideItems) rails[item.region].push(item)
     const usedGroups = new Set<string>()
     const usedSplits = new Set<string>()
     const render = this._buildWorkbenchRenderTree(usedGroups, usedSplits)
@@ -3937,7 +3920,9 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     this._handleAutoHidePointerLeave(event)
   }
 
-  onWheel(event: WheelPointerEvent): boolean {
+  onWheel(event: WheelPointerEvent): boolean { return this.applyScroll(event) }
+
+  applyScroll(event: WheelPointerEvent): boolean {
     if (event.ctrlKey || event.metaKey) return false
     for (const [region, layout] of this._autoHideRailLayouts) {
       if (!pointInRect(event.position, layout.rail) || layout.contentSize <= layout.viewportSize) continue
@@ -3952,7 +3937,8 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   private _handleAutoHidePointerDown(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
     if (this._autoHideDismissPointer === pointerKey(event)) this._autoHideDismissPointer = undefined
-    if (this._autoHideScrollPointer !== undefined && this._autoHideScrollPointer !== pointerKey(event)) return
+    const owner = this._autoHideScrollPointer ?? this._autoHidePinPointer
+    if (owner !== undefined && owner !== pointerKey(event)) return
     const scrollButton = this._autoHideScrollButtonAt(event.position)
     if (scrollButton) {
       this._releaseRailPointer()
@@ -3967,8 +3953,8 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
       this.markNeedsPaint()
       return
     }
-    this._autoHidePinPressed = this._autoHidePinButtonHitTest(event.position)
-    if (this._autoHidePinPressed) {
+    if (this._autoHidePinButtonHitTest(event.position)) {
+      this._autoHidePinPointer = pointerKey(event)
       this._clearAutoHideHoverTimer()
       this._clearAutoHideDismissTimer()
       this.markNeedsPaint()
@@ -3992,7 +3978,8 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   }
 
   private _handleAutoHidePointerMove(event: PointerEvent): void {
-    if (this._autoHideScrollPointer !== undefined && this._autoHideScrollPointer !== pointerKey(event)) return
+    const owner = this._autoHideScrollPointer ?? this._autoHidePinPointer
+    if (owner !== undefined && owner !== pointerKey(event)) return
     const scrollButton = this._autoHideScrollButtonAt(event.position)
     if (!this._sameScrollButton(scrollButton, this._autoHideScrollHovered)) {
       this._autoHideScrollHovered = scrollButton
@@ -4048,7 +4035,8 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     if (!isPrimaryPointerButton(event)) return
     const dismissPointer = this._autoHideDismissPointer === pointerKey(event)
     if (dismissPointer) this._autoHideDismissPointer = undefined
-    if (this._autoHideScrollPointer !== undefined && this._autoHideScrollPointer !== pointerKey(event)) return
+    const owner = this._autoHideScrollPointer ?? this._autoHidePinPointer
+    if (owner !== undefined && owner !== pointerKey(event)) return
     if (this._autoHideScrollPressed) {
       const pressed = this._autoHideScrollPressed
       this._autoHideScrollPressed = null
@@ -4063,7 +4051,7 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     }
     if (this._autoHidePinPressed) {
       const pinHit = this._autoHidePinButtonHitTest(event.position)
-      this._autoHidePinPressed = false
+      this._autoHidePinPointer = undefined
       this.markNeedsPaint()
       if (pinHit) this.manager.runWithCommandSource('button', () => this._pinActiveAutoHideOverlay())
       this._autoHidePressedItemId = null
@@ -4093,7 +4081,8 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   }
 
   private _handleAutoHidePointerCancel(event: PointerEvent): void {
-    if (this._autoHideScrollPointer !== undefined && this._autoHideScrollPointer !== pointerKey(event)) return
+    const owner = this._autoHideScrollPointer ?? this._autoHidePinPointer
+    if (owner !== undefined && owner !== pointerKey(event)) return
     const dismissPointer = this._autoHideDismissPointer === pointerKey(event)
     if (dismissPointer) this._autoHideDismissPointer = undefined
     const consumesCancel = this._autoHideScrollPressed !== null || this._autoHidePinPressed ||
@@ -4102,7 +4091,7 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
       dismissPointer
     this._clearAutoHideHoverTimer()
     this._clearAutoHideDismissTimer()
-    this._autoHidePinPressed = false
+    this._autoHidePinPointer = undefined
     this._autoHideScrollPressed = null
     this._autoHideScrollHovered = null
     this._releaseRailPointer()
@@ -4114,9 +4103,11 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   }
 
   private _handleAutoHidePointerLeave(event: PointerEvent): void {
-    if (this._autoHideScrollPointer !== undefined && this._autoHideScrollPointer !== pointerKey(event)) return
+    const owner = this._autoHideScrollPointer ?? this._autoHidePinPointer
+    if (owner !== undefined && owner !== pointerKey(event)) return
     if (this._autoHideScrollHovered) { this._autoHideScrollHovered = null; this.markNeedsPaint() }
-    if (this._autoHidePinHovered) {
+    if (this._autoHidePinHovered || this._autoHidePinPressed) {
+      this._autoHidePinPointer = undefined
       this._autoHidePinHovered = false
       this.markNeedsPaint()
     }
@@ -4224,7 +4215,7 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     }
     this._autoHideOverlayGroup = null
     this._autoHidePinButtonRect = null
-    this._autoHidePinPressed = false
+    this._autoHidePinPointer = undefined
     this._autoHidePinHovered = false
   }
 
@@ -4260,11 +4251,12 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
 
   private _autoHideRailSizes(): DockWorkbenchAutoHideRailSizes {
     const style = deriveDockWorkbenchStyle(this.currentTheme)
-    const sizes: DockWorkbenchAutoHideRailSizes = { left: 0, right: 0, bottom: 0 }
-    for (const item of this.manager.autoHideItems) {
-      sizes[item.region] = style.autoHideRailSize
+    const size = style.autoHideRailSize
+    return {
+      left: this._railItems.left.length ? size : 0,
+      right: this._railItems.right.length ? size : 0,
+      bottom: this._railItems.bottom.length ? size : 0,
     }
-    return sizes
   }
 
   private _autoHideRailRect(region: Exclude<DockRegion, 'center'>, offset: Offset): Rect | null {
@@ -4307,15 +4299,10 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     }
     const overlay = this._autoHideOverlayRect()
     const style = deriveDockWorkbenchStyle(context.theme)
-    const size = style.pinButtonSize
-    const tabHeight = this._autoHideOverlayView.tabs.size.height || 28
-    const rect = {
-      x: offset.x + overlay.x + overlay.width - size - 5,
-      y: offset.y + overlay.y + Math.max(2, Math.round((tabHeight - size) / 2)),
-      width: size,
-      height: size,
-    }
+    const rect = dockPinRect({ x: offset.x + overlay.x, y: offset.y + overlay.y },
+      overlay.width, this._autoHideOverlayView.tabs.size.height, style)
     this._autoHidePinButtonRect = rect
+    if (!rect) return
     paintDockWorkbenchPinButton(context, rect, this._autoHidePinHovered || this._autoHidePinPressed, this._autoHidePinPressed)
   }
 
@@ -4355,29 +4342,15 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
 
   private _paintAutoHideTabs(context: PaintContext, dl: DrawList, offset: Offset): void {
     this._autoHideTabRects.clear()
-    const byRegion = {
-      left: [] as DockWorkbenchAutoHideItem[],
-      right: [] as DockWorkbenchAutoHideItem[],
-      bottom: [] as DockWorkbenchAutoHideItem[],
+    for (const region of ['left', 'right', 'bottom'] as const) {
+      const rect = this._autoHideRailRect(region, offset)
+      if (rect) this._paintAutoHideRail(context, dl, rect, region)
+      this._paintAutoHideRailItems(context, dl, rect, region, this._railItems[region])
     }
-    for (const item of this.manager.autoHideItems) byRegion[item.region].push(item)
-    this._paintAutoHideRail(context, dl, offset, 'left')
-    this._paintAutoHideRail(context, dl, offset, 'right')
-    this._paintAutoHideRail(context, dl, offset, 'bottom')
-    this._paintVerticalAutoHideTabs(context, dl, offset, 'left', byRegion.left)
-    this._paintVerticalAutoHideTabs(context, dl, offset, 'right', byRegion.right)
-    this._paintBottomAutoHideTabs(context, dl, offset, byRegion.bottom)
     this._lastRevealedAutoHideItemId = this.manager.activeAutoHideItemId
   }
 
-  private _paintAutoHideRail(
-    context: PaintContext,
-    dl: DrawList,
-    offset: Offset,
-    region: Exclude<DockRegion, 'center'>,
-  ): void {
-    const rect = this._autoHideRailRect(region, offset)
-    if (!rect) return
+  private _paintAutoHideRail(context: PaintContext, dl: DrawList, rect: Rect, region: AutoHideRegion): void {
     const style = deriveDockWorkbenchStyle(context.theme)
     const bg = style.autoHideRailBg
     const inner = style.autoHideRailInner
@@ -4395,20 +4368,9 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     }
   }
 
-  private _paintVerticalAutoHideTabs(
-    context: PaintContext, dl: DrawList, offset: Offset, region: 'left' | 'right', items: readonly DockWorkbenchAutoHideItem[],
-  ): void {
-    this._paintAutoHideRailItems(context, dl, offset, region, items)
-  }
-
-  private _paintBottomAutoHideTabs(context: PaintContext, dl: DrawList, offset: Offset, items: readonly DockWorkbenchAutoHideItem[]): void {
-    this._paintAutoHideRailItems(context, dl, offset, 'bottom', items)
-  }
-
   private _paintAutoHideRailItems(
-    context: PaintContext, dl: DrawList, offset: Offset, region: AutoHideRegion, items: readonly DockWorkbenchAutoHideItem[],
+    context: PaintContext, dl: DrawList, rail: Rect | null, region: AutoHideRegion, items: readonly DockWorkbenchAutoHideItem[],
   ): void {
-    const rail = this._autoHideRailRect(region, offset)
     const controller = this._autoHideScroll[region]
     if (!rail || !items.length || rail.width <= 0 || rail.height <= 0) {
       this._autoHideRailLayouts.delete(region)
@@ -4418,14 +4380,13 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     const horizontal = region === 'bottom'
     const style = deriveDockWorkbenchStyle(context.theme)
     const gap = Math.max(2, Math.round(context.theme.itemSpacing / 2))
-    const draw = new DrawList(context)
     let cursor = gap + (horizontal ? 1 : 0)
     const entries = items.flatMap(item => {
       const record = this.manager.getItem(item.itemId)
       if (!record) return []
       const metrics = horizontal ? undefined : this._autoHideSideTabMetrics(context, record.title, !!record.icon)
-      const label = this._shortLabel(record.title, style.autoHideSideTabTextMaxLength)
-      const labelWidth = horizontal ? draw.measureText(label, style.autoHideTabFontSize, style.autoHideTabFontFamily, style.autoHideTabFontWeight).width : 0
+      const label = horizontal ? this._shortLabel(record.title, style.autoHideSideTabTextMaxLength) : ''
+      const labelWidth = horizontal ? dl.measureText(label, style.autoHideTabFontSize, style.autoHideTabFontFamily, style.autoHideTabFontWeight).width : 0
       const iconWidth = record.icon ? style.autoHideBottomIconSize + style.autoHideBottomIconGap : 0
       const extent = metrics?.height ?? Math.min(style.autoHideSideTabMaxSize,
         Math.max(style.autoHideSideTabBaseSize, Math.ceil(labelWidth + iconWidth + style.autoHideBottomTextInset * 2)))
@@ -4539,22 +4500,37 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     const bg = resolveBgColor(style.autoHideTabBg, state)
     const border = resolveBgColor(style.autoHideTabBorder, state)
     const text = resolveTextColor(style.autoHideTabText, state)
-    dl.fillRect(rect.x, rect.y, rect.width, rect.height, bg, 0)
-    if (region === 'left' || region === 'right') {
-      dl.strokeRect(rect.x, rect.y, rect.width, rect.height, border, 1, 0)
+    if (region !== 'bottom') {
       const metrics = sideMetrics ?? this._autoHideSideTabMetrics(context, record.title, !!record.icon)
-      if (record.icon) {
-        paintIconGlyph(context, {
-          name: record.icon,
-          x: rect.x + Math.round((rect.width - style.autoHideSideIconSize) / 2),
-          y: rect.y + metrics.padding,
-          size: style.autoHideSideIconSize,
-          color: text,
-        })
+      const lit = active || state.hovered || state.pressed
+      const high = context.theme.contrastMode === 'high'
+      const ink = high ? text : lit ? context.theme.textAccent : context.theme.textSecondary
+      const mid = rect.x + rect.width / 2
+      if (lit && rect.width > 6 && rect.height > 2) {
+        dl.fillAndStrokeRect(rect.x + 3, rect.y + 1, rect.width - 6, rect.height - 2, bg, border, 1,
+          style.guideRadius, active ? surfaceFinish(context.theme, 'selection') : undefined)
       }
-      this._paintVerticalAutoHideLabel(context, metrics.label, rect, metrics.labelCenterY, text, region)
+      if (record.icon) {
+        paintIconGlyph(context, { name: record.icon, x: mid - style.autoHideSideIconSize / 2,
+          y: rect.y + metrics.padding, size: style.autoHideSideIconSize, color: ink })
+      }
+      if (metrics.upright) {
+        const step = style.autoHideTabFontSize + 2
+        let y = rect.y + metrics.labelCenterY - (metrics.label.length - 1) * step / 2
+        for (const char of metrics.label) {
+          dl.fillText(char, mid, y, ink, style.autoHideTabFontSize, style.autoHideTabFontFamily,
+            'center', 'middle', style.autoHideTabFontWeight)
+          y += step
+        }
+      } else this._paintVerticalAutoHideLabel(context, metrics.label, rect, metrics.labelCenterY, ink, region)
+      if (active) dl.fillRect(region === 'left' ? rect.x + 1 : rect.x + rect.width - 3,
+        rect.y + 9, 2, rect.height - 18, context.theme.focusBorder, 1)
+      if (!lit) dl.fillRect(mid - 8, rect.y + rect.height - 1, 16, 1, context.theme.borderSubtle)
       return
     }
+    const finish = active ? surfaceFinish(context.theme, 'selection') : undefined
+    if (finish) dl.fillAndStrokeRect(rect.x, rect.y, rect.width, rect.height, bg, undefined, 0, 0, finish)
+    else dl.fillRect(rect.x, rect.y, rect.width, rect.height, bg, 0)
     dl.strokeRect(rect.x, rect.y, rect.width, rect.height, border, 1, 0)
     const iconX = rect.x + style.autoHideBottomTextInset
     if (record.icon) {
@@ -4569,8 +4545,7 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     const labelX = record.icon ? iconX + style.autoHideBottomIconSize + style.autoHideBottomIconGap : rect.x + style.autoHideBottomTextInset
     const label = this._shortLabel(record.title, style.autoHideSideTabTextMaxLength)
     const availableWidth = Math.max(0, rect.x + rect.width - style.autoHideBottomTextInset - labelX)
-    const draw = new DrawList(context)
-    const fittedLabel = ellipsizeText(label, availableWidth, value => draw.measureText(
+    const fittedLabel = ellipsizeText(label, availableWidth, value => dl.measureText(
       value,
       style.autoHideTabFontSize,
       style.autoHideTabFontFamily,
@@ -4596,17 +4571,19 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   ): DockWorkbenchAutoHideSideTabMetrics {
     const style = deriveDockWorkbenchStyle(context.theme)
     const requestedLabel = this._shortLabel(title, style.autoHideSideTabTextMaxLength)
-    const draw = new DrawList(context)
-    const measure = (value: string): number => draw.measureText(
+    const measure = (value: string): number => TextMeasurer.measureWidth(
       value,
       style.autoHideTabFontSize,
       style.autoHideTabFontFamily,
       style.autoHideTabFontWeight,
-    ).width
-    const padding = Math.max(5, Math.round(context.theme.itemSpacing / 2))
+    )
+    const padding = Math.max(6, context.theme.itemSpacing)
     const iconGap = hasIcon ? Math.max(4, Math.round(context.theme.itemSpacing * 0.75)) : 0
     const iconExtent = hasIcon ? style.autoHideSideIconSize + iconGap : 0
-    const desiredHeight = padding * 2 + iconExtent + measure(requestedLabel)
+    // Compact all-Han labels read top-to-bottom. Keep mixed text and clusters intact.
+    const upright = /^[\u3400-\u9fff]+$/.test(requestedLabel)
+    const step = style.autoHideTabFontSize + 2
+    const desiredHeight = padding * 2 + iconExtent + (upright ? requestedLabel.length * step : measure(requestedLabel))
     const height = Math.min(
       style.autoHideSideTabMaxSize,
       Math.max(style.autoHideSideTabBaseSize, Math.ceil(desiredHeight)),
@@ -4614,7 +4591,9 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     const labelWidth = Math.max(0, height - padding * 2 - iconExtent)
     return {
       height,
-      label: ellipsizeText(requestedLabel, labelWidth, measure),
+      upright,
+      label: upright ? truncateGraphemes(requestedLabel, Math.floor(labelWidth / step), '…')
+        : ellipsizeText(requestedLabel, labelWidth, measure),
       labelCenterY: padding + iconExtent + labelWidth / 2,
       padding,
     }
@@ -4651,7 +4630,7 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
 
   private _shortLabel(value: string, maxLength: number): string {
     if (value.length <= maxLength) return value
-    return `${value.slice(0, Math.max(1, maxLength - 3))}...`
+    return truncateGraphemes(value, maxLength)
   }
 
   private _buildWorkbenchRenderTree(usedGroups: Set<string>, usedSplits: Set<string>): RenderObject {
@@ -4737,6 +4716,7 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     if (!splitter) {
       const pixelRegion = id === 'workbench-left-split' || id === 'workbench-right-split' || id === 'workbench-bottom-split'
       splitter = new RenderSplitter({
+        variant: 'dock',
         first,
         second,
         direction,
@@ -4830,22 +4810,6 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     return this._hitTestGuide(position)
   }
 
-  private _paintDropPreview(dl: DrawList, target: DockWorkbenchDropTarget): void {
-    const style = deriveDockWorkbenchStyle(this.currentTheme)
-    const overlay = target.previewRect ?? dockPreviewRect(target.rect, target.zone)
-    dl.fillRect(overlay.x, overlay.y, overlay.width, overlay.height, style.dropPreviewBg, style.guideRadius)
-    dl.strokeRect(overlay.x, overlay.y, overlay.width, overlay.height, style.dropPreviewBorder, 2, style.guideRadius)
-    dl.strokeRect(
-      overlay.x + 3,
-      overlay.y + 3,
-      Math.max(0, overlay.width - 6),
-      Math.max(0, overlay.height - 6),
-      style.dropPreviewInnerBorder,
-      1,
-      Math.max(0, style.guideRadius - 1),
-    )
-  }
-
   private _paintDragScrim(dl: DrawList, target: DockWorkbenchDropTarget | null): void {
     const style = deriveDockWorkbenchStyle(this.currentTheme)
     const rect = this._workbenchRect()
@@ -4860,63 +4824,27 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     if (activeGroup) {
       this._paintDockGuideCluster(dl, this._groupGuideHits(activeGroup), target)
     }
-    this._paintDockGuideCluster(dl, this._documentAreaGuideHits(), target)
+    this._paintDockGuideCluster(dl, this._documentAreaGuideHits(activeGroup), target)
     this._paintDockGuideCluster(dl, this._workbenchGuideHits(), target)
   }
 
   private _paintDockGuideCluster(dl: DrawList, hits: DockWorkbenchGuideHit[], target: DockWorkbenchDropTarget | null): void {
     const allowed = hits.filter(hit => this._isGuideAllowed(hit))
     if (allowed.length === 0) return
-    this._paintDockGuideClusterBackdrop(dl, allowed, allowed.some(hit => this._isActiveGuide(hit, target)))
-    for (const hit of allowed) {
-      this._paintDockGuideButton(dl, hit, this._isActiveGuide(hit, target))
+    const style = deriveDockWorkbenchStyle(this.currentTheme)
+    const scope = allowed[0]!.scope
+    if (scope !== 'workbench') {
+      paintDockGuideCluster(dl, allowed, (scope === 'document-area' ? style.documentAreaGuide : style.groupGuide).clusterPadding)
     }
-  }
-
-  private _paintDockGuideClusterBackdrop(dl: DrawList, hits: DockWorkbenchGuideHit[], active: boolean): void {
-    const style = deriveDockWorkbenchStyle(this.currentTheme)
-    const scope = hits[0]?.scope ?? 'group'
-    const scopeStyle = scope === 'workbench'
-      ? style.workbenchGuide
-      : scope === 'document-area'
-        ? style.documentAreaGuide
-        : style.groupGuide
-    const padding = scopeStyle.clusterPadding
-    const rect = this._guideClusterRect(hits, padding)
-    dl.fillRect(rect.x, rect.y, rect.width, rect.height, active ? scopeStyle.clusterActiveBg : scopeStyle.clusterBg, style.guideRadius)
-    dl.strokeRect(
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height,
-      active ? scopeStyle.clusterActiveBorder : scopeStyle.clusterBorder,
-      active ? 2 : 1,
-      style.guideRadius,
-    )
-  }
-
-  private _paintDockGuideButton(dl: DrawList, hit: DockWorkbenchGuideHit, active: boolean): void {
-    const style = deriveDockWorkbenchStyle(this.currentTheme)
-    const rect = hit.guideRect
-    const bg = active ? style.guideButtonActiveBg : style.guideButtonBg
-    const border = active ? style.guideButtonActiveBorder : style.guideButtonBorder
-    const icon = active ? style.guideIconActive : style.guideIcon
-    const fill = active ? style.guideIconActiveFill : style.guideIconFill
-    dl.fillRect(rect.x + 1, rect.y + 2, rect.width, rect.height, active ? style.guideShadowActiveBg : style.guideShadowBg, style.guideRadius)
-    dl.fillRect(rect.x, rect.y - 1, rect.width, rect.height, bg, style.guideRadius)
-    dl.strokeRect(rect.x, rect.y - 1, rect.width, rect.height, border, active ? 2 : 1, style.guideRadius)
-    paintDockGuideIcon(dl, hit.zone, {
-      x: rect.x + 8,
-      y: rect.y + 7,
-      width: rect.width - 16,
-      height: rect.height - 15,
-    }, icon, fill)
+    for (const hit of allowed) {
+      paintDockGuideButton(dl, hit.zone, hit.guideRect, this._isActiveGuide(hit, target), style, scope === 'workbench')
+    }
   }
 
   private _isActiveGuide(hit: DockWorkbenchGuideHit, target: DockWorkbenchDropTarget | null): boolean {
     return !!target &&
       target.region === hit.region &&
-      target.group === hit.group &&
+      unwrapDockReadonlyView(target.group) === unwrapDockReadonlyView(hit.group) &&
       target.zone === hit.zone &&
       (target.scope ?? 'group') === hit.scope
   }
@@ -4924,12 +4852,13 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
   private _hitTestGuide(position: Offset): DockWorkbenchGuideHit | null {
     if (this._isAutoHideSurfaceAt(position)) return null
     const activeGroup = this._groupViewAt(position)
-    if (activeGroup && !activeGroup.tabs.hitTest(position)) {
+    if (activeGroup?.tabs.hitTest(position)) return null
+    if (activeGroup) {
       for (const hit of this._groupGuideHits(activeGroup)) {
         if (this._isGuideAllowed(hit) && pointInRect(position, hit.guideRect)) return hit
       }
     }
-    for (const hit of this._documentAreaGuideHits()) {
+    for (const hit of this._documentAreaGuideHits(activeGroup)) {
       if (this._isGuideAllowed(hit) && pointInRect(position, hit.guideRect)) return hit
     }
     for (const hit of this._workbenchGuideHits()) {
@@ -4963,10 +4892,13 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     ]
   }
 
-  private _documentAreaGuideHits(): DockWorkbenchGuideHit[] {
+  private _documentAreaGuideHits(activeGroup?: RenderWorkbenchTabGroup | null): DockWorkbenchGuideHit[] {
+    // With a single document group the two crosses have the same center and different button sizes.
+    const center = this.manager[dockWorkbenchManagerInternal]().regions.center
+    if (activeGroup && center?.type === 'tabs' && unwrapDockReadonlyView(activeGroup.group) === center) return []
     const style = deriveDockWorkbenchStyle(this.currentTheme)
     const arm = dockWorkbenchGuideArm(style)
-    const group = this._firstRegionGroup(this.manager[dockWorkbenchManagerInternal]().regions.center)
+    const group = this._firstRegionGroup(center)
     if (!group) return []
     const rect = this._regionRenderedRect('center')
     if (!rect) return []
@@ -5027,25 +4959,6 @@ export class RenderDockWorkbench extends RenderBox implements InteractiveRenderO
     if (scope === 'workbench') return style.workbenchGuide.buttonSize
     if (scope === 'document-area') return style.documentAreaGuide.buttonSize
     return style.groupGuide.buttonSize
-  }
-
-  private _guideClusterRect(hits: DockWorkbenchGuideHit[], padding: number): Rect {
-    let left = Infinity
-    let top = Infinity
-    let right = -Infinity
-    let bottom = -Infinity
-    for (const hit of hits) {
-      left = Math.min(left, hit.guideRect.x)
-      top = Math.min(top, hit.guideRect.y)
-      right = Math.max(right, hit.guideRect.x + hit.guideRect.width)
-      bottom = Math.max(bottom, hit.guideRect.y + hit.guideRect.height)
-    }
-    return {
-      x: left - padding,
-      y: top - padding,
-      width: right - left + padding * 2,
-      height: bottom - top + padding * 2,
-    }
   }
 
   private _workbenchPreviewRect(rect: Rect, region: Exclude<DockRegion, 'center'>): Rect {

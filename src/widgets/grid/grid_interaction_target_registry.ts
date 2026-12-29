@@ -24,6 +24,7 @@ export type GridCellActivationHandler<T extends Record<string, any>> = (
 export interface GridInteractionTargetCallbacks<
   T extends Record<string, any> = Record<string, any>,
 > {
+  onCellBodyActivate?: (hit: GridCellInteractionHit<T>, event: PointerActivationEvent) => boolean
   onCellBodyDoubleActivate?: GridCellActivationHandler<T>
   onNumberStepperEnter?: GridCellPointerHandler<T>
   onNumberStepperLeave?: GridCellPointerHandler<T>
@@ -102,13 +103,18 @@ export class GridInteractionTargetRegistry<
   private _createCellBodyTarget(columnKey: string): HitTestTarget {
     return {
       onPointerActivate: event => {
-        if (event.clickCount !== 2) return
+        if (event.clickCount !== 2 && !this._callbacks.onCellBodyActivate) return
         const hit = this._activationHit(
           event,
           columnKey,
           'cell-body',
         )
         if (!hit) return
+        if (this._callbacks.onCellBodyActivate?.(hit, event)) {
+          event.stopPropagation()
+          return
+        }
+        if (event.clickCount !== 2) return
         event.stopPropagation()
         this._callbacks.onCellBodyDoubleActivate?.(hit, event)
       },

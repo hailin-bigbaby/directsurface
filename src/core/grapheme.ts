@@ -73,7 +73,28 @@ export function graphemeBoundaries(text: string): number[] {
   return fallbackGraphemeBoundaries(text)
 }
 
-function fallbackGraphemeBoundaries(text: string): number[] {
+/** Sparse UTF-16 boundaries for long-line virtualization. Never split an extended grapheme. */
+export function graphemeChunkBoundaries(text: string, stride: number): number[] {
+  if (!Number.isSafeInteger(stride) || stride < 1) throw new RangeError('Invalid grapheme chunk size')
+  const spans = graphemeSegmenter()?.segment(text)
+  if (!spans) return fallbackGraphemeBoundaries(text, stride)
+  const starts = [0]
+  if (spans.containing) {
+    for (let at = 0; at < text.length;) {
+      if (text.length - at <= stride) break
+      const cluster = spans.containing(at + stride - 1)
+      if (!cluster) break
+      at = cluster.index + cluster.segment.length
+      starts.push(at)
+    }
+  } else {
+    for (const { index } of spans) if (index - starts[starts.length - 1]! >= stride) starts.push(index)
+  }
+  if (starts[starts.length - 1] !== text.length) starts.push(text.length)
+  return starts
+}
+
+function fallbackGraphemeBoundaries(text: string, stride = 1): number[] {
   const boundaries = [0]
   let clusterStart = 0
   let offset = 0
@@ -89,7 +110,7 @@ function fallbackGraphemeBoundaries(text: string): number[] {
       (isRegionalIndicator(codePoint) && regionalIndicatorCount % 2 === 1)
     )
     if (!shouldJoin && offset > clusterStart) {
-      boundaries.push(offset)
+      if (offset - boundaries[boundaries.length - 1]! >= stride) boundaries.push(offset)
       clusterStart = offset
       regionalIndicatorCount = 0
     }

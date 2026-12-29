@@ -1,4 +1,6 @@
 import type { MouseCursor } from '../core/mouse_cursor'
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { paintIconGlyph, type IconName } from './icon'
 import type { RenderBoxOptions } from '../layout/render_box'
 // Button: ImGui 风格按钮，支持 hover/active 状态动画
 
@@ -18,8 +20,6 @@ import { PendingPointerGesture } from '../gestures/pending_pointer_gesture'
 import {
   deriveButtonStyle,
   type ButtonVariant,
-  interpolateBgColor,
-  resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
 import { DefaultThemeMotion, resolveThemeMotion } from '../theme/theme'
@@ -33,6 +33,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     return surfacePaintBounds(super.paintBounds)
   }
 
+  readonly icon?: IconName
   private _label: string
   onClick?: () => void
   private _loading: boolean
@@ -51,6 +52,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   constructor(opts: RenderBoxOptions & {
     cursor?: MouseCursor
     label: string
+    icon?: IconName
     onClick?: () => void
     disabled?: boolean
     loading?: boolean
@@ -59,6 +61,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   }) {
     super({ ...opts, disabled: (opts.disabled ?? false) || (opts.loading ?? false) })
     this._label = opts.label
+    this.icon = opts.icon
     this.onClick = opts.onClick
     this._variant = opts.variant ?? 'default'
     if (opts.cursor !== undefined) this.cursor = opts.cursor
@@ -66,8 +69,8 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     this._loading = opts.loading ?? false
     this.tooltip = opts.tooltip ?? ''
 
-    this._hoverAnim = new AnimationController({ duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
-    this._pressAnim = new AnimationController({ duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
+    this._hoverAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'fastDuration', { duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
+    this._pressAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'fastDuration', { duration: DefaultThemeMotion.fastDuration, curve: Curves.easeOut })
 
     this._pointer = new ButtonPointerInteraction(this, this._interaction, this._pendingGesture, this._hoverAnim, this._pressAnim)
     this._hoverAnim.addListener(() => this.markNeedsPaint())
@@ -161,7 +164,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     const textW = TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily, s.fontWeight)
     const contentW = this.loading
       ? this._loadingContentWidth(s, textW)
-      : textW
+      : textW + (this.icon ? s.fontSize + 7 : 0)
     this.size = constrainSize(constraints, {
       width: contentW + s.paddingH * 2,
       height: s.fontSize + s.paddingV * 2,
@@ -177,19 +180,11 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     const { x, y } = offset
     const { width: w, height: h } = this.size
 
-    const hoverBg = this._interaction.isHovered
-      ? resolveBgColor(s, 'hovered')
-      : this._hoverAnim.value > 0
-        ? interpolateBgColor(s, 'normal', 'hovered', this._hoverAnim.value)
-        : resolveBgColor(s, 'normal')
-    const bg = this._interaction.isDisabled
-      ? resolveBgColor(s, 'disabled')
-      : this._interaction.isPressed
-        ? resolveBgColor(s, 'pressed')
-        : hoverBg
+    const { bg, pressProgress, hoverProgress, controlSurface } = this._pointer.resolveSurface(context.theme, s)
 
     const isBorderlessVariant = this._variant === 'text' || this._variant === 'link'
-    paintControlSurface(
+    // Text actions have no surface at rest. Keep focus, text and hover transitions below.
+    if (!isBorderlessVariant || bg.a > 0 || (s.borderWidth > 0 && s.borderColor.a > 0)) paintControlSurface(
       dl,
       { x, y, width: w, height: h },
       {
@@ -199,14 +194,18 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
         borderRadius: s.borderRadius,
       },
       {
+        theme: context.theme,
+        hoverProgress,
         interactive: !isBorderlessVariant,
+        role: this._variant === 'primary' || this._variant === 'danger' ? this._variant : 'secondary',
         pressed: this._interaction.isPressed,
+        pressProgress,
         disabled: this._interaction.isDisabled,
-        highContrast: context.theme.contrastMode === 'high',
+        ...controlSurface,
       },
     )
     if (this.isFocused && !this.isDisabled) {
-      paintFocusRing(dl, s.focusedBorder, x, y, w, h, s.borderRadius)
+      paintFocusRing(dl, s.focusedBorder, x, y, w, h, s.borderRadius, bg)
     }
 
     const textColor = resolveTextColor(s, this._interaction.isDisabled ? 'disabled' : 'normal')
@@ -245,13 +244,20 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
       }
     } else {
       // 文字居中
-      const textX = x + w / 2
+      const room = Math.max(0, w - s.paddingH * 2)
+      const leading = this.icon && room >= s.fontSize * 2 + 7 ? s.fontSize + 7 : 0
+      const textX = x + (w + leading) / 2
       const textY = y + h / 2
+      if (leading && this.icon) {
+        const labelW = Math.min(room - leading, TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily, s.fontWeight))
+        paintIconGlyph(context, { name: this.icon, color: textColor, size: s.fontSize,
+          x: x + (w - labelW - leading) / 2, y: textY - s.fontSize / 2 })
+      }
       const paintedText = paintSingleLineText(dl, {
         text: this.label,
         x: textX,
         y: textY,
-        maxWidth: Math.max(0, w - s.paddingH * 2),
+        maxWidth: room - leading,
         color: textColor,
         fontSize: s.fontSize,
         fontFamily: s.fontFamily,

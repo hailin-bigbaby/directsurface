@@ -21,8 +21,7 @@ export class Compositor {
   private layerOrder: LayerName[] = []
   // 每层的脏矩形（null 表示全层脏）
   private dirtyRects = new Map<LayerName, DirtyRect | null>()
-  private width: number
-  private height: number
+  private compositionInvalidated = false
   private dpr: number
   private physicalWidth: number
   private physicalHeight: number
@@ -33,8 +32,6 @@ export class Compositor {
     this.screenCanvas = canvas
     this.screenCtx = canvas.getContext('2d')!
     this.dpr = dpr
-    this.width = canvas.width / dpr
-    this.height = canvas.height / dpr
     this.physicalWidth = canvas.width
     this.physicalHeight = canvas.height
 
@@ -42,13 +39,15 @@ export class Compositor {
   }
 
   resize(width: number, height: number, dpr = this.dpr): void {
-    this.width = width
-    this.height = height
+    const w = Math.max(1, Math.round(width * dpr))
+    const h = Math.max(1, Math.round(height * dpr))
+    const unchanged = w === this.physicalWidth && h === this.physicalHeight && dpr === this.dpr
+    if (unchanged && this.screenCanvas.width === w && this.screenCanvas.height === h) return
     this.dpr = dpr
-    this.physicalWidth = Math.max(1, Math.round(width * dpr))
-    this.physicalHeight = Math.max(1, Math.round(height * dpr))
-    this.screenCanvas.width = this.physicalWidth
-    this.screenCanvas.height = this.physicalHeight
+    this.physicalWidth = w
+    this.physicalHeight = h
+    if (this.screenCanvas.width !== this.physicalWidth) this.screenCanvas.width = this.physicalWidth
+    if (this.screenCanvas.height !== this.physicalHeight) this.screenCanvas.height = this.physicalHeight
     for (const name of this.layerOrder) {
       const off = this._createLayerCanvas()
       this.layers.set(name, off)
@@ -69,7 +68,9 @@ export class Compositor {
   }
 
   unregisterLayer(name: LayerName): void {
-    this.layers.delete(name)
+    if (!this.layers.delete(name)) return
+    // The removed layer cannot carry its own damage, even if it was the last one.
+    this.compositionInvalidated = true
     this.dirtyRects.delete(name)
     this.layerOrder = this.layerOrder.filter(layer => layer !== name)
   }
@@ -137,8 +138,8 @@ export class Compositor {
   // 合成到屏幕 Canvas（只重绘脏区域）
   composite(): void {
     const sc = this.screenCtx
-    let hasDirty = false
-    let fullDirty = false
+    let hasDirty = this.compositionInvalidated
+    let fullDirty = this.compositionInvalidated
     let unionDirty: DirtyRect | undefined
     for (const name of this.layerOrder) {
       const dr = this.dirtyRects.get(name)
@@ -174,6 +175,7 @@ export class Compositor {
     }
 
     // 清空脏标记
+    this.compositionInvalidated = false
     for (const name of this.layerOrder) {
       this.dirtyRects.delete(name)
     }

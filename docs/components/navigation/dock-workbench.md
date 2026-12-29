@@ -183,7 +183,7 @@ if (group?.type === 'tabs') {
 
 single floating item 和 floating tab group 都是完整的 runtime root，不是只负责绘制的镜像。它们必须保持：
 
-- 内部 Tab、DataGrid、CodeEditor、TextBox、右键菜单和 pane guide 的全局命中坐标。
+- 内部 Tab、DataGrid、TextBox、右键菜单和 pane guide 的全局命中坐标。
 - 子控件已获得的焦点和 InputComposer / IME 会话；激活窗口不得把焦点抢回窗口根。
 - floating group 提取为 single floating 时，tab drag 不会先清空当前输入焦点；正在进行的 composition 和 DataGrid cell editor 会随 Item 迁移。
 - 与 docked 状态相同的工作台快捷键路由。

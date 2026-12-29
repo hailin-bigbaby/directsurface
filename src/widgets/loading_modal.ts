@@ -1,6 +1,7 @@
+import { paintPanelFill } from '../rendering/surface_material'
 import { runCleanupSteps } from '../core/disposable'
 import type { AnimationClock } from '../animation/animation_clock'
-import { pushSurfaceInnerClip } from './surface_appearance'
+import { paintProgress } from './progress_painter'
 import { PopupManager, type Popup, type PopupContext } from '../core/popup_manager'
 import type { Offset } from '../core/render_object'
 import type { PointerEvent, WheelPointerEvent } from '../gestures/hit_test'
@@ -8,7 +9,6 @@ import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { TextMeasurer } from '../core/text_measurer'
 import { deriveLoadingStyle, deriveModalStyle, deriveProgressBarStyle } from '../theme/component_styles'
-import { lerpColor, rgba } from '../theme/theme'
 import { LoadingOverlayController } from './loading_overlay'
 
 export interface RenderLoadingModalOptions {
@@ -156,7 +156,7 @@ export class RenderLoadingModal implements Popup {
       modal.shadowOffsetX,
       modal.shadowOffsetY,
     )
-    dl.fillRect(panel.x, panel.y, panel.width, panel.height, modal.panelBg, modal.borderRadius)
+    paintPanelFill(dl, context.theme, panel.x, panel.y, panel.width, panel.height, modal.panelBg, modal.borderRadius)
     dl.strokeRect(panel.x, panel.y, panel.width, panel.height, modal.panelBorder, 1, modal.borderRadius)
     dl.pushClip(panel.x + modal.padding, panel.y + modal.padding, panel.width - modal.padding * 2, panel.indicatorHeight)
     this._overlay.paintIndicator(context, {
@@ -168,7 +168,8 @@ export class RenderLoadingModal implements Popup {
     })
     dl.popClip()
     if (this._progress !== undefined) {
-      this._paintProgress(context, panel.x + modal.padding, panel.progressY, panel.width - modal.padding * 2, panel.progressHeight)
+      paintProgress(context, dl, { x: panel.x + modal.padding, y: panel.progressY,
+        width: panel.width - modal.padding * 2, height: panel.progressHeight }, this._progress, { loading: true })
     }
   }
 
@@ -207,48 +208,6 @@ export class RenderLoadingModal implements Popup {
       progressY: (popupContext.viewport.y ?? 0) + (popupContext.viewport.height - height) / 2 + modal.padding + indicatorHeight + progressGap,
       progressHeight,
     }
-  }
-
-  private _paintProgress(context: PaintContext, x: number, y: number, width: number, height: number): void {
-    if (this._progress === undefined || width <= 0 || height <= 0) return
-    const progress = deriveProgressBarStyle(context.theme)
-    const dl = new DrawList(context)
-    const radius = height / 2
-    const fillWidth = Math.max(0, Math.min(width, width * this._progress))
-
-    dl.fillRect(x, y, width, height, progress.trackBg, radius)
-    pushSurfaceInnerClip(dl, { x, y, width, height }, radius)
-    if (fillWidth > 0) {
-      const ctx = context.ctx
-      dl.pushClip(x, y, width, height)
-      ctx.save()
-      const grad = ctx.createLinearGradient(x, y, x, y + height)
-      const fill = progress.fillBg
-      const top = lerpColor(fill, rgba(255, 255, 255), 0.18)
-      grad.addColorStop(0, `rgba(${top.r},${top.g},${top.b},${top.a})`)
-      grad.addColorStop(1, `rgba(${fill.r},${fill.g},${fill.b},${fill.a})`)
-      ctx.fillStyle = grad
-      ctx.beginPath()
-      ctx.roundRect(x, y, fillWidth, height, radius)
-      ctx.fill()
-      ctx.restore()
-      dl.popClip()
-    }
-
-    dl.pushClip(x + 2, y, width - 4, height)
-    dl.fillText(
-      `${Math.round(this._progress * 100)}%`,
-      x + width / 2,
-      y + height / 2,
-      progress.text,
-      progress.labelFontSize,
-      progress.fontFamily,
-      'center',
-      'middle',
-    )
-    dl.popClip()
-    dl.popClip()
-    dl.strokeRect(x, y, width, height, progress.trackBorder, 1, radius)
   }
 
   private _normalizeProgress(progress?: number): number | undefined {

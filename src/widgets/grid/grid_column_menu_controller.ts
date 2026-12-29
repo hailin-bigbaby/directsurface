@@ -301,9 +301,8 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
   }
 
   private _columnTitle(key: string): string {
-    return this._getAllColumns().find(column => column.key === key)?.title ??
-      this._getColumnState().find(entry => entry.key === key)?.key ??
-      key
+    const column = this._getAllColumns().find(entry => entry.key === key)
+    return column?.title?.trim() || (!column?.actions?.length && column?.action?.label.trim()) || key
   }
 
   private _defaultMenuPosition(colIndex: number, viewport: PopupViewport): Offset {

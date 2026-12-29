@@ -1,12 +1,14 @@
+import { RenderScrollBox } from '../layout/render_scroll_box'
 import { isImeCompositionKey } from '../core/keyboard_event'
 // TextArea: 多行文本输入框
 // 支持自动折行（word wrap）、垂直滚动、光标定位、选区、键盘导航、IME 组字
 
 import { unionRect } from '../core/geometry'
-import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
+import { type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import {
+  hitTestScrollbarGeometry,
   paintVBar,
   resolveScrollbarGeometry,
   type ScrollbarGeometry,
@@ -36,7 +38,9 @@ import {
 } from '../theme/component_styles'
 import {
   formFieldPaintContext,
+  fieldCaretBounds,
   paintFormFieldShell,
+  paintFieldActionIcon,
   pointInFormFieldRect,
   resolveFormFieldPlaceholderColor,
   resolveFormFieldTextColor,
@@ -48,7 +52,6 @@ import {
   type ValueEditorBlurListener,
   type ValueEditorValueChangeListener,
 } from './value_editor'
-import { paintIconGlyph } from './icon'
 
 interface CursorPos {
   line: number
@@ -75,7 +78,7 @@ export type TextAreaValueChangeReason =
   | 'undo'
   | 'redo'
 
-export class RenderTextArea extends RenderBox implements
+export class RenderTextArea extends RenderScrollBox implements
   InteractiveRenderObject,
   Focusable,
   GestureArenaMember,
@@ -95,6 +98,7 @@ export class RenderTextArea extends RenderBox implements
   private _lines: string[] = ['']
   private _focused = false
   private _hovered = false
+  private _hoveredClearButton = false
   private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled)
   private _textInput = new TextInputController({ source: this, directionalSelection: true, onInvalidate: () => this._invalidateCaret() })
   private _editSession = new TextEditSession({
@@ -116,6 +120,9 @@ export class RenderTextArea extends RenderBox implements
   private _compositionRange: { start: CursorPos; end: CursorPos } | null = null
   private _selection = new SelectionController({ anchor: 0, focus: 0 })
   private _scrollY = 0
+  // A layout pass can run on every popup paint. Preserve user scrolling
+  // until the next edit or caret movement explicitly requests a reveal.
+  private _manualScroll = false
   private _dragging = false
   private _lastDragX = -1
   private _lastDragY = -1
@@ -202,6 +209,7 @@ export class RenderTextArea extends RenderBox implements
       () => {
         if (!disabled) return
         this._hovered = false
+        this._hoveredClearButton = false
         if (this._focused) this._blur()
         else this._resetPointerInteraction()
       },
@@ -287,7 +295,8 @@ export class RenderTextArea extends RenderBox implements
     this._invalidateAllLines()  // 宽度可能变化，失效缓存
     if (context.pass === 'measure') return
     if (this._focused) {
-      this._editSession.refreshLayout(!!this.parent)
+      if (this._manualScroll) this._clampScrollY()
+      this._editSession.refreshLayout(!!this.parent, !this._manualScroll)
     } else {
       this._clampScrollY()
     }
@@ -350,6 +359,7 @@ export class RenderTextArea extends RenderBox implements
   private _setScrollbarOffset(scrollOffset: number): void {
     const next = Math.max(0, Math.min(this._maxScrollY, scrollOffset))
     if (next === this._scrollY) return
+    this._manualScroll = true
     this._scrollY = next
     if (this._focused) {
       this._editSession.refresh({ scrollToCursor: false })
@@ -392,6 +402,20 @@ export class RenderTextArea extends RenderBox implements
   }
 
   // 把一个逻辑行按宽度折成若干视觉行片段
+  protected wrapIndent = 0
+  protected preferredBreak(_text: string, _start: number, end: number) { return end }
+  protected lineColors(_text: string): readonly {from:number;to:number;color:import('../theme/theme').Color}[] { return [] }
+  protected get composingText() { return this._textInput.composing }
+  protected get visualRows() { return this._getVLines().length }
+  protected advanceTextCaret() {
+    this._moveHorizontal('ArrowRight', false)
+    this._editSession.refresh({ syncComposer: true, resetBlink: true })
+  }
+  protected handleTextKey(_e: KeyboardEvent, _state: () => TextEditSnapshot): boolean { return false }
+  protected insertAtSelection(text: string, back = 0) {
+    this._replaceSelection(text, 'keyboard', undefined, back)
+  }
+
   private _wrapLine(logicLine: number, text: string): VLine[] {
     const maxW = this._innerW
     if (text === '') return [{ logicLine, startCol: 0, text: '' }]
@@ -406,8 +430,12 @@ export class RenderTextArea extends RenderBox implements
       let lo = start + 1, hi = boundaries.length - 1
       while (lo < hi) {
         const mid = (lo + hi + 1) >> 1
-        if (this._measureText(text.slice(startCol, boundaries[mid])) <= maxW) lo = mid
+        if (this._measureText(text.slice(startCol, boundaries[mid])) <= maxW - (start ? this.wrapIndent : 0)) lo = mid
         else hi = mid - 1
+      }
+      if (lo < boundaries.length - 1) {
+        const end = this.preferredBreak(text, startCol, boundaries[lo]!)
+        while (lo > start + 1 && boundaries[lo]! > end) lo--
       }
       result.push({ logicLine, startCol, text: text.slice(startCol, boundaries[lo]) })
       start = lo
@@ -486,6 +514,7 @@ export class RenderTextArea extends RenderBox implements
   }
 
   private _scrollToCursor(): void {
+    this._manualScroll = false
     const lh = this._lineHeight
     const vi = this._cursorToVLine(this._cursor)
     const cursorY = vi * lh
@@ -508,7 +537,7 @@ export class RenderTextArea extends RenderBox implements
 
   private _positionOnLine(vl: VLine, x: number): CursorPos {
     const line = vl.logicLine
-    const col = vl.startCol + this._hitGrapheme(vl.text, x).caret
+    const col = vl.startCol + this._hitGrapheme(vl.text, x - (vl.startCol ? this.wrapIndent : 0)).caret
     return col === vl.startCol + vl.text.length && col < this._lines[line]!.length
       ? { line, col, atWrapEnd: true }
       : { line, col }
@@ -540,7 +569,7 @@ export class RenderTextArea extends RenderBox implements
     const lines = this._getVLines()
     const index = this._cursorToVLine(this._cursor)
     const current = lines[index]!
-    const x = this._cursor.preferredX ?? this._measureText(current.text.slice(0, this._cursor.col - current.startCol))
+    const x = this._cursor.preferredX ?? (current.startCol ? this.wrapIndent : 0) + this._measureText(current.text.slice(0, this._cursor.col - current.startCol))
     const target = lines[index + delta]
     const next = target ? this._positionOnLine(target, x)
       : this._positionOnLine(current, delta < 0 ? 0 : Infinity)
@@ -556,7 +585,7 @@ export class RenderTextArea extends RenderBox implements
     const visualLine = Math.floor((localY + this._scrollY) / this._lineHeight)
     if (visualLine < 0 || visualLine >= vlines.length) return null
     const line = vlines[visualLine]!
-    const { character } = this._hitGrapheme(line.text, localX)
+    const { character } = this._hitGrapheme(line.text, localX - (line.startCol ? this.wrapIndent : 0))
     return character === null ? null : { line: line.logicLine, col: line.startCol + character }
   }
 
@@ -637,7 +666,7 @@ export class RenderTextArea extends RenderBox implements
     const localCol = Math.max(0, Math.min(vline.text.length, visualCol - vline.startCol))
     const g = this.globalOffset
     this._textInput.updateComposerPosition(
-      g.x + inputStyle.padding + this._measureText(vline.text.slice(0, localCol)),
+      g.x + inputStyle.padding + (vline.startCol ? this.wrapIndent : 0) + this._measureText(vline.text.slice(0, localCol)),
       g.y + inputStyle.padding + vi * this._lineHeight - this._scrollY,
     )
   }
@@ -651,7 +680,7 @@ export class RenderTextArea extends RenderBox implements
     const visualCol = this._visualCursorCol(this._cursor)
     const localCol = Math.max(0, Math.min(vline.text.length, visualCol - vline.startCol))
     return {
-      x: origin.x + inputStyle.padding + this._measureText(vline.text.slice(0, localCol)),
+      x: origin.x + inputStyle.padding + (vline.startCol ? this.wrapIndent : 0) + this._measureText(vline.text.slice(0, localCol)),
       y: origin.y + inputStyle.padding + vi * this._lineHeight - this._scrollY + 2,
       height: this._lineHeight - 4,
     }
@@ -662,12 +691,7 @@ export class RenderTextArea extends RenderBox implements
     if (!caret) {
       return { x: this.globalOffset.x, y: this.globalOffset.y, width: 1, height: 1 }
     }
-    return {
-      x: Math.floor(caret.x - 3),
-      y: Math.floor(caret.y - 2),
-      width: 8,
-      height: Math.ceil(caret.height + 4),
-    }
+    return fieldCaretBounds(caret.x, caret.y - 2, caret.height + 4, this._lastCaretDirtyRect)
   }
 
   private _invalidateCaret(): void {
@@ -713,7 +737,7 @@ export class RenderTextArea extends RenderBox implements
     const dl = new DrawList(context)
     const { x, y } = offset
     const { width: w, height: h } = this.size
-    const s = deriveTextInputStyle(context.theme)
+    const s = this._inputStyle()
     const sb = deriveScrollbarStyle(context.theme)
     const lh = this._lineHeight
     const fieldHeight = this._fieldHeight(s)
@@ -731,16 +755,8 @@ export class RenderTextArea extends RenderBox implements
     const px = s.padding
     const sbW = sb.gutterSize  // 始终预留，与 _innerW 一致
     const clearRect = this._clearButtonRect(offset)
-    if (clearRect) {
-      const iconSize = Math.min(s.fontSize, clearRect.w, clearRect.h)
-      paintIconGlyph(context, {
-        name: 'close',
-        x: clearRect.x + (clearRect.w - iconSize) / 2,
-        y: clearRect.y + (clearRect.h - iconSize) / 2,
-        size: iconSize,
-        color: placeholderColor,
-      })
-    }
+    if (clearRect) paintFieldActionIcon(context, clearRect, 'close', placeholderColor,
+      this._hoveredClearButton ? 'hovered' : 'normal')
     dl.pushClip(x + px, y + px, this._innerW, fieldHeight - px * 2)
 
     const textX = x + px
@@ -757,6 +773,7 @@ export class RenderTextArea extends RenderBox implements
       if (lineY + lh < y + px || lineY > y + fieldHeight - px) continue
 
       const { logicLine, startCol, text } = vl
+      const textX = x + px + (startCol ? this.wrapIndent : 0)
       const isLastVLineOfLogic = vi === vlines.length - 1 || vlines[vi + 1]!.logicLine !== logicLine
       // 选区背景
       if (sel) {
@@ -791,7 +808,19 @@ export class RenderTextArea extends RenderBox implements
         }
         if (after) dl.fillText(after, textX + beforeW + composingW, lineY + lh / 2, textColor, s.fontSize, s.fontFamily, 'left', 'middle')
       } else if (text.length > 0) {
-        dl.fillText(text, textX, lineY + lh / 2, textColor, s.fontSize, s.fontFamily, 'left', 'middle')
+        const draw = (from: number, to: number, color: typeof textColor) => {
+          if (to > from) dl.fillText(text.slice(from, to), textX + (from ? this._measureText(text.slice(0, from)) : 0),
+            lineY + lh / 2, color, s.fontSize, s.fontFamily, 'left', 'middle')
+        }
+        let cursor = 0
+        if (!this.disabled && compositionStart < 0) for (const token of this.lineColors(this._lines[logicLine]!)) {
+          const from = Math.max(0, token.from - startCol), to = Math.min(text.length, token.to - startCol)
+          if (to <= from) continue
+          draw(cursor, from, textColor)
+          draw(from, to, token.color)
+          cursor = to
+        }
+        draw(cursor, text.length, textColor)
       }
     }
 
@@ -845,11 +874,14 @@ export class RenderTextArea extends RenderBox implements
     const style = this._inputStyle()
     const fieldHeight = this._fieldHeight(style)
     dl.pushClip(offset.x + style.padding, offset.y + style.padding, this._innerW, fieldHeight - style.padding * 2)
+    const origin = this.globalOffset
+    this._lastCaretDirtyRect = fieldCaretBounds(origin.x + (caret.x - offset.x),
+      origin.y + (caret.y - offset.y) - 2, caret.height + 4, this._lastCaretDirtyRect)
     dl.line(caret.x, caret.y, caret.x, caret.y + caret.height, style.caretColor, 1.5)
     dl.popClip()
   }
 
-  private _inputStyle(): TextInputStyleTokens {
+  protected _inputStyle(): TextInputStyleTokens {
     return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
@@ -914,6 +946,10 @@ export class RenderTextArea extends RenderBox implements
       onKeyDown: (e, session) => {
         if (isImeCompositionKey(e) || this._textInput.composing) return
         this._flushNativeSelection()
+        if (!this.readonly && this.handleTextKey(e, () => this._snapshot())) {
+          e.preventDefault()
+          return
+        }
         const command = historyCommand(e)
         if (command) {
           e.preventDefault()
@@ -1037,7 +1073,7 @@ export class RenderTextArea extends RenderBox implements
     this._applyEdit({ ...result, cursorPos: result.selectionEnd }, reason)
   }
 
-  private _replaceSelection(text: string, reason: 'keyboard' | 'paste', adjacent?: CursorPos): void {
+  private _replaceSelection(text: string, reason: 'keyboard' | 'paste', adjacent?: CursorPos, back = 0): void {
     const value = this.value
     const textToInsert = text.replace(/\r\n?/g, '\n')
     const caret = this._flatOffset(this._cursor)
@@ -1046,7 +1082,7 @@ export class RenderTextArea extends RenderBox implements
       start: this._selection.hasRange ? this._selection.start : Math.min(caret, other),
       end: this._selection.hasRange ? this._selection.end : Math.max(caret, other),
     })
-    const cursorFlat = start + textToInsert.length
+    const cursorFlat = start + Math.max(0, textToInsert.length - back)
     const result = limitTextEdit(value, value.slice(0, start) + textToInsert + value.slice(end),
       cursorFlat, cursorFlat, this.maxLength)
     this._applyEdit({ ...result, cursorPos: result.selectionEnd }, reason)
@@ -1087,6 +1123,7 @@ export class RenderTextArea extends RenderBox implements
     if (!isPrimaryPointerButton(e)) return
     if (this.disabled || !this._hitField(e.position)) return
     if (pointInFormFieldRect(this._clearButtonRect(), e.position)) {
+      this._hoveredClearButton = false
       this._clearValue()
       return
     }
@@ -1161,15 +1198,29 @@ export class RenderTextArea extends RenderBox implements
     this.markNeedsPaint()
   }
 
+  override cursorAt(position: Offset) {
+    if (this.disabled) return this.inactiveCursor()
+    if (!this._hitField(position)) return super.cursorAt(position)
+    if (pointInFormFieldRect(this._clearButtonRect(), position)) return 'pointer'
+    if (hitTestScrollbarGeometry(position, this._scrollbarGeometry())) return 'default'
+    const origin = this.globalOffset
+    const padding = this._inputStyle().padding
+    const x = position.x - origin.x - padding
+    const y = position.y - origin.y - padding
+    return x >= 0 && x < this._innerW && y >= 0 && y < this._viewH ? 'text' : super.cursorAt(position)
+  }
+
   onPointerMove(e: PointerEvent): void {
     if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(e)) return
     const wasHovered = this._hovered
     this._hovered = !this.disabled && this._hitField(e.position)
+    const wasClearHovered = this._hoveredClearButton
+    this._hoveredClearButton = this._hovered && pointInFormFieldRect(this._clearButtonRect(), e.position)
     const scrollbarHoverChanged = this._scrollbarController.updateHover(
       e.position,
       this._scrollbarGeometry(),
     )
-    if (this._hovered !== wasHovered || scrollbarHoverChanged) this.markNeedsPaint()
+    if (this._hovered !== wasHovered || wasClearHovered !== this._hoveredClearButton || scrollbarHoverChanged) this.markNeedsPaint()
 
     if (this._sbDragging) {
       const result = this._scrollbarController.updatePointer(
@@ -1223,7 +1274,7 @@ export class RenderTextArea extends RenderBox implements
     if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(e)) return
     this._pendingGesture.resolveTerminal(
       'rejected',
-      () => { this._hovered = false },
+      () => { this._hovered = this._hoveredClearButton = false },
       () => {
         this._dragging = false
         this._dragStartPosition = undefined
@@ -1236,6 +1287,7 @@ export class RenderTextArea extends RenderBox implements
   onPointerLeave(_e: PointerEvent): void {
     const scrollbarChanged = this._scrollbarController.clearHover()
     if (!this._hovered && !scrollbarChanged) return
+    this._hoveredClearButton = false
     this._hovered = false
     this.markNeedsPaint()
   }
@@ -1285,18 +1337,23 @@ export class RenderTextArea extends RenderBox implements
     )
   }
 
-  onWheel(e: WheelPointerEvent): boolean | void {
+  protected override legacyWheelStep(): number { return this._lineHeight }
+
+  override onWheel(e: WheelPointerEvent): boolean {
     if (this.disabled || !this._hitField(e.position)) return false
     if (e.deltaY === 0) return false
-    if (!this._focused || this._maxScrollY <= 0) return false
-    const lh = this._lineHeight
-    const nextScrollY = Math.max(0, Math.min(this._maxScrollY, this._scrollY + (e.deltaY > 0 ? lh : -lh)))
+    if (!this._focused) return false
+    if (this._maxScrollY <= 0) return true
+    return this.scrollByWheel(e)
+  }
+
+  applyScroll(e: WheelPointerEvent): boolean {
+    if (this.disabled || !this._focused) return false
+    const nextScrollY = Math.max(0, Math.min(this._maxScrollY, this._scrollY + e.deltaY))
     if (nextScrollY === this._scrollY) return true
+    this._manualScroll = true
     this._scrollY = nextScrollY
-    if (this._focused) this._editSession.refresh({
-      scrollToCursor: false,
-    })
-    else this.markNeedsPaint()
+    this._editSession.refresh({ scrollToCursor: false })
     return true
   }
 

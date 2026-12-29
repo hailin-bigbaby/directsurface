@@ -1,10 +1,11 @@
+import { paintPickerSlot } from './picker_selection'
+import { WheelRows } from '../gestures/wheel_scroll'
 import type { Offset } from '../core/render_object'
 import type { WheelPointerEvent } from '../gestures/hit_test'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import {
   resolveBgColor,
-  resolveContrastText,
   type DatePickerStyleTokens,
   type PopupStyleTokens,
 } from '../theme/component_styles'
@@ -46,6 +47,8 @@ export interface TimeSelectionPanelDebugState {
 const VISIBLE_ROWS = 7
 
 export class TimeSelectionPanel {
+  private _wheel?: WheelRows
+  private _wheelSegment?: TimeSegment
   private readonly _controller: TimeSegmentController
   private _hoveredSegment: TimeSegment | null = null
   private _hoveredRow = -1
@@ -95,6 +98,7 @@ export class TimeSelectionPanel {
     fallback: TimeParts = { hour: 0, minute: 0, second: 0 },
     materializeFallback = false,
   ): void {
+    this._wheel = undefined
     this._controller.reset(value, fallback)
     if (materializeFallback && this._controller.parts === null) {
       this._controller.setValue(formatTimeValue(fallback, this.precision))
@@ -119,6 +123,7 @@ export class TimeSelectionPanel {
   }
 
   handleKeyDown(event: KeyboardEvent): boolean {
+    this._wheel = undefined
     return this._controller.handleKeyDown(event)
   }
 
@@ -129,6 +134,7 @@ export class TimeSelectionPanel {
   ): boolean {
     const hit = this._optionAt(point, rect, style)
     if (!hit) return false
+    this._wheel = undefined
     this._controller.activate(hit.segment)
     this._controller.select(hit.segment, hit.value)
     return true
@@ -157,8 +163,19 @@ export class TimeSelectionPanel {
     if (event.deltaY === 0) return false
     const segment = this._segmentAt(event.position, rect, style)
     if (!segment) return false
+    if (!Number.isFinite(event.deltaY)) return false
+    let steps = Math.sign(event.deltaY)
+    if (event.scrollInput === 'pixel') {
+      if (!this._wheel || this._wheelSegment !== segment) this._wheel = new WheelRows()
+      this._wheelSegment = segment
+      steps = this._wheel.take(event, style.cellSize, 0)
+      if (!steps) return true
+    } else {
+      this._wheel = undefined
+    }
     this._controller.activate(segment)
-    this._controller.step(segment, event.deltaY > 0 ? 1 : -1)
+    const count = Math.min(Math.abs(steps), VISIBLE_ROWS)
+    for (let i = 0; i < count; i++) this._controller.step(segment, steps > 0 ? 1 : -1)
     return true
   }
 
@@ -184,22 +201,9 @@ export class TimeSelectionPanel {
     const bodyY = headerY + style.headerHeight
     const parts = this._controller.displayParts
     const hasValue = this._controller.parts !== null
-    const selectionBackground = resolveBgColor(style.cellBg, {
-      selected: true,
-      hovered: false,
-    })
-
-    if (hasValue && selectionBackground.a > 0) {
-      const selectionY = bodyY + Math.floor(VISIBLE_ROWS / 2) * style.cellSize
-      drawList.fillRect(
-        rect.x + style.padding + 2,
-        selectionY + 1,
-        rect.width - style.padding * 2 - 4,
-        style.cellSize - 2,
-        selectionBackground,
-        popupStyle.borderRadius,
-      )
-    }
+    const selectionY = bodyY + Math.floor(VISIBLE_ROWS / 2) * style.cellSize
+    const slotText = hasValue ? paintPickerSlot(drawList, context.theme, rect.x + style.padding + 2,
+      selectionY + 1, rect.width - style.padding * 2 - 4, style.cellSize - 2, true) : style.text
 
     const labels: Record<TimeSegment, string> = {
       hour: '时',
@@ -241,9 +245,7 @@ export class TimeSelectionPanel {
         const cellY = bodyY + row * style.cellSize
         const selected = hasValue && value === parts[segment]
         const hovered = segment === this._hoveredSegment && row === this._hoveredRow
-        const background = selected
-          ? selectionBackground
-          : resolveBgColor(style.cellBg, { selected: false, hovered })
+        const background = resolveBgColor(style.cellBg, { selected: false, hovered })
         if (!selected && background.a > 0) {
           drawList.fillRect(
             cellX,
@@ -258,31 +260,15 @@ export class TimeSelectionPanel {
           String(value).padStart(2, '0'),
           columnX + columnWidth / 2,
           cellY + style.cellSize / 2,
-          selected
-            ? resolveContrastText(
-                context.theme,
-                background,
-                style.contrastText,
-                context.theme.surfacePopup,
-              )
-            : style.text,
+          selected ? slotText : style.text,
           style.fontSize,
           style.fontFamily,
           'center',
           'middle',
+          selected ? 600 : 400,
         )
       }
 
-      if (column > 0) {
-        drawList.line(
-          columnX,
-          headerY + style.padding,
-          columnX,
-          rect.y + TimeSelectionPanel.height(style) - style.padding,
-          style.separator,
-          1,
-        )
-      }
     }
   }
 
@@ -335,16 +321,12 @@ export class TimeSelectionPanel {
     const cycleLength = normalizedStep === 0 ? 1 : max / greatestCommonDivisor(max, normalizedStep)
     const count = Math.min(VISIBLE_ROWS, cycleLength)
     const selectedIndex = Math.floor(count / 2)
-    const values = Array.from(
-      { length: count },
-      (_, index) => wrap(selected + (index - selectedIndex) * step, max),
-    )
     const before = Math.floor((VISIBLE_ROWS - count) / 2)
-    return [
-      ...Array.from({ length: before }, () => null),
-      ...values,
-      ...Array.from({ length: VISIBLE_ROWS - before - count }, () => null),
-    ]
+    const values = new Array<number | null>(VISIBLE_ROWS).fill(null)
+    for (let i = 0; i < count; i++) {
+      values[before + i] = wrap(selected + (i - selectedIndex) * step, max)
+    }
+    return values
   }
 
   private _stepFor(segment: TimeSegment): number {

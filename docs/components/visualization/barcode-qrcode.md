@@ -345,5 +345,4 @@ Code 128 只支持 ASCII 32-127。中文文本应使用二维码，或先由业�
 ## 相关文档
 
 - [ImagePreview 图片预览](./image-preview.md)
-- [MarkdownViewer 文档查看器](./markdown-viewer.md)
 - 文档编辑器性能和虚拟绘制

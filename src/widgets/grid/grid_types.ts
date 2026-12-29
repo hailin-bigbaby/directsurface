@@ -1,3 +1,6 @@
+import type { GridAction } from './grid_action_types'
+import type { BadgeStatus } from '../../theme/component_styles'
+import type { IconName } from '../icon'
 import type { RenderObject } from '../../core/render_object'
 import type { BoxConstraints, Offset } from '../../core/render_object'
 import type { RenderBoxOptions } from '../../layout/render_box'
@@ -17,6 +20,17 @@ export interface GridColumnBase<T extends Record<string, any> = any> {
   hidden?: boolean
   widthMode?: GridColumnWidthMode
   align?: 'left' | 'center' | 'right'
+  headerAlign?: 'left' | 'center' | 'right'
+  /** RenderDataGrid only. A nonempty list takes precedence over action. */
+  actions?: readonly GridAction<T>[]
+  actionOverflow?: 'menu' | 'clip'
+  /** Action columns are read-only. Invoke via the action button or Enter/Space on its cell. */
+  action?: {
+    label: string
+    appearance?: 'button' | 'quiet'
+    invoke(row: T): void
+    disabled?(row: T): boolean
+  }
   /** Wrap displayed text at the actual column width. */
   wrapText?: boolean
   /** Include this column when measuring row height (implies wrapping). */
@@ -379,7 +393,17 @@ export interface GridRowStyleOverride {
   fontFamily?: string
 }
 
+/** Compact read-mode decoration. Display text remains the copy, search and export value. */
+export type GridCellContent =
+  | { kind: 'badge'; status: BadgeStatus; dot?: boolean }
+  | { kind: 'chip'; selected?: boolean }
+  | { kind: 'progress'; fraction: number }
+  | { kind: 'icon'; icon: IconName; color?: Color }
+  | { kind: 'symbol'; glyph: string; color?: Color }
+  | { kind: 'rowSelection' }
+
 export interface GridCellStyleOverride extends GridRowStyleOverride {
+  content?: GridCellContent
   align?: 'left' | 'center' | 'right'
 }
 
@@ -537,6 +561,8 @@ export interface DataGridOptions<T extends Record<string, any>> extends RenderBo
   filterRowHeight?: number
   /** Minimum body row height, also used for group rows. */
   rowHeight?: number
+  /** Distribute spare body height over this many rows, respecting rowHeight as a minimum. */
+  fitRows?: number
   /** Enable automatic height for all non-checkbox columns unless opted out. */
   autoRowHeight?: boolean
   /** Maximum automatic row height. Defaults to no limit. */

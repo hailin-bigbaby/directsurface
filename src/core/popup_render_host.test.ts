@@ -1,3 +1,5 @@
+import { AnimationClock } from '../animation/animation_clock'
+import { ImGuiLightTheme } from '../theme/default_theme'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FocusManager } from './focus_manager'
 import { RenderObject, type BoxConstraints } from './render_object'
@@ -433,6 +435,20 @@ describe('PopupRenderHost', () => {
     }))
     expect(member.rejectGesture).toHaveBeenCalledWith(0)
     expect(host.getDebugSnapshot(0).sequenceEnded).toBe(true)
+  })
+
+  it('stops a pending wheel animation when a later sample misses the hosted list', () => {
+    const { host, scroll } = popupScrollButtonScene()
+    const clock = new AnimationClock()
+    host.setContext({ theme: ImGuiLightTheme, animationClock: clock, viewport: { width: 320, height: 240, dpr: 1 } })
+    try {
+      expect(host.handleWheel({ ...wheelEvent(20, 20, 48), scrollInput: 'step' })).toBe(true)
+      expect(scroll.scrollY).toBe(12)
+      expect(host.handleWheel({ ...wheelEvent(250, 20, 48), scrollInput: 'step' })).toBe(false)
+      clock.tick(0)
+      clock.tick(200)
+      expect(scroll.scrollY).toBe(12)
+    } finally { host.dispose() }
   })
 
   it('routes wheel to the deepest hosted target only when hit-tested', () => {

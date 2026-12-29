@@ -445,29 +445,20 @@ const menuSearchBox = new RenderSearchBox({
 
 ## 搜索下一处模式
 
-对于 MarkdownViewer、PlainTextEditor、DataGrid 列搜索这类“同一个关键词连续跳转”的场景，推荐：
+对于 PlainTextEditor、DataGrid 列搜索这类“同一个关键词连续跳转”的场景，推荐：
 
 - `onChange` 更新关键字并重置当前结果。
 - `onSearch` 执行下一处。
 - Enter 不失焦，由 `RenderSearchBox` 默认行为保证。
 
 ```ts
-const contentMarkdownViewer = new RenderMarkdownViewer({
-  markdown: '# 文档\n\n正文',
-})
+import { RenderPlainTextEditor, RenderSearchBox } from 'directsurface'
 
-const contentSearchBox = new RenderSearchBox({
+const editor = new RenderPlainTextEditor({ value: 'Document text' })
+const search = new RenderSearchBox({
   value: '',
   placeholder: '搜索当前文档',
-  onChange: value => {
-    state.contentQuery = value
-    contentMarkdownViewer.searchQuery = value
-  },
-  onSearch: () => {
-    const results = contentMarkdownViewer.getSearchResults()
-    if (results.length === 0) return
-    contentMarkdownViewer.scrollToSearchResult(results[0]!.id)
-  },
+  onSearch: query => { editor.controller.findNext(query) },
 })
 ```
 
@@ -521,7 +512,6 @@ TextBox 是单行输入，聚焦后需要同步共享 textarea、测量光标和
 - [DatePicker](./date-picker.md)：日期时间输入。
 - [ComboBox](../selector/combo-box.md)：单选下拉。
 - [DataGrid](../data/data-grid.md)：查询结果表格。
-- [MarkdownViewer](../visualization/markdown-viewer.md)：文档搜索和阅读。
 
 ## 提交与插入校验
 

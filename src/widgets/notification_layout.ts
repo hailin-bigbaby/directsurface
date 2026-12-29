@@ -5,6 +5,8 @@ import { fitSingleLineText } from '../rendering/text_painter'
 
 export interface NotificationLayoutInput {
   viewport: PopupViewport
+  placement?: 'topRight' | 'topCenter' | 'bottomRight'
+  topInset?: number
   preferredCardWidth: number
   itemHeights: readonly number[]
   spacing: number
@@ -36,6 +38,9 @@ export interface NotificationToastMeasureInput {
   messageFontSize: number
   messageLineHeight: number
   fontFamily: string
+  actionGap?: number
+  footerActions?: boolean
+  secondaryWidth?: number
   actionSize?: { width: number; height: number }
   closeSize?: number
 }
@@ -46,6 +51,7 @@ export interface NotificationToastLayoutModel {
   iconRect: Rect
   titleRect: Rect
   messageRect: Rect
+  secondaryRect?: Rect
   actionRect?: Rect
   closeRect?: Rect
 }
@@ -55,10 +61,12 @@ export function calculateNotificationLayout(input: NotificationLayoutInput): Not
   const viewportY = input.viewport.y ?? 0
   const availableWidth = Math.max(0, input.viewport.width - input.margin * 2)
   const cardWidth = Math.min(input.preferredCardWidth, availableWidth)
-  const x = viewportX + input.viewport.width - input.margin - cardWidth
+  const x = input.placement === 'topCenter'
+    ? viewportX + (input.viewport.width - cardWidth) / 2
+    : viewportX + input.viewport.width - input.margin - cardWidth
   const bottom = viewportY + input.viewport.height - input.margin
   const placements: NotificationPlacement[] = []
-  let y = viewportY + input.margin
+  let y = viewportY + input.margin + (input.topInset ?? 0)
   const candidateCount = Math.min(input.itemHeights.length, Math.max(0, input.maxVisible))
   for (let index = 0; index < candidateCount; index += 1) {
     const height = Math.max(0, input.itemHeights[index] ?? 0)
@@ -67,7 +75,8 @@ export function calculateNotificationLayout(input: NotificationLayoutInput): Not
       index,
       rect: {
         x,
-        y,
+        y: input.placement === 'bottomRight'
+          ? bottom - (y - viewportY - input.margin - (input.topInset ?? 0)) - height : y,
         width: cardWidth,
         height,
       },
@@ -78,6 +87,28 @@ export function calculateNotificationLayout(input: NotificationLayoutInput): Not
 }
 
 export function measureNotificationToastLayout(input: NotificationToastMeasureInput): NotificationToastLayoutModel {
+  const gapSize = input.actionGap ?? 6
+  const inlineWidth = input.cardWidth - input.padding * 3 - input.iconSize - input.accentWidth - (input.closeSize ?? 0)
+  if (input.actionSize && (input.footerActions || input.secondaryWidth !== undefined ||
+      inlineWidth < input.actionSize.width + input.messageFontSize * 3)) {
+    const header = measureNotificationToastLayout({ ...input, actionSize: undefined })
+    const { padding, cardWidth, actionSize } = input
+    const available = Math.max(0, cardWidth - 2 * padding)
+    const gap = input.secondaryWidth === undefined ? 0 : gapSize
+    const stack = input.secondaryWidth !== undefined && input.secondaryWidth + actionSize.width + gap > available
+    const width = stack ? available : Math.min(actionSize.width, available)
+    const secondaryWidth = stack ? available : input.secondaryWidth ?? 0
+    const extra = stack ? actionSize.height + gap : 0
+    const x = cardWidth - padding - width
+    const y = header.cardHeight
+    return {
+      ...header,
+      cardHeight: y + extra + actionSize.height + padding,
+      actionRect: { x, y: y + extra, width, height: actionSize.height },
+      secondaryRect: input.secondaryWidth === undefined ? undefined
+        : { x: stack ? padding : x - gap - secondaryWidth, y, width: secondaryWidth, height: actionSize.height },
+    }
+  }
   const contentLeft = input.accentWidth + input.padding
   const textLeft = contentLeft + input.iconSize + input.padding
   const contentRight = Math.max(textLeft, input.cardWidth - input.padding)
@@ -133,7 +164,7 @@ export function measureNotificationToastLayout(input: NotificationToastMeasureIn
     ? undefined
     : {
         x: closeX,
-        y: Math.max(0, input.padding / 2),
+        y: Math.max(0, titleY + (input.titleHeight - input.closeSize) / 2),
         width: input.closeSize,
         height: input.closeSize,
       }

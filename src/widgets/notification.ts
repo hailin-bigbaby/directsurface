@@ -41,6 +41,7 @@ export class NotificationManager extends PopupSurfaceShell {
     super(surface)
     this._notificationSurface = surface
     this._store = new NotificationStore({
+      measureCapacity: true,
       onChange: () => this._handleStoreChange(),
       exitDuration: () => resolveThemeMotion(this._context().theme).slowDuration,
     })
@@ -91,7 +92,7 @@ export class NotificationManager extends PopupSurfaceShell {
   }
 
   override onEscape(event: KeyboardEvent): boolean {
-    const current = this._store.newestFirst.find(entry => entry.dismissible)
+    const current = this._store.newestFirst.find(entry => entry.dismissible && entry.state !== 'closing' && !entry.countdown.isPausedBy('capacity'))
     if (!current) return false
     event.preventDefault()
     return this._store.close(current.id, 'dismiss')
@@ -176,9 +177,9 @@ export class NotificationManager extends PopupSurfaceShell {
   private _syncSurface(popupContext: PopupContext): void {
     if (this._surfaceKey === this._surfaceSignature(popupContext) && !this._notificationSurface.needsLayout) return
     const viewport = popupViewportRect(popupContext)
+    const revision = this._revision
     const measured = this._measureReconciledLayout(popupContext)
     if (!this.hasItems || this._disposed) return
-    const revision = this._revision
     const viewportOffset = { x: viewport.x, y: viewport.y }
     this._notificationSurface.offset = viewportOffset
     this._notificationSurface.sync(
@@ -189,10 +190,12 @@ export class NotificationManager extends PopupSurfaceShell {
       viewportOffset,
       {
         close: id => { this._store.close(id, 'dismiss') },
-        invokeAction: id => { this._store.invokeAction(id) },
+        invokeAction: (id, secondary) => { this._store.invokeAction(id, secondary) },
         pause: (id, source, paused) => this._store.setPaused(id, source, paused),
+        moved: () => this._refreshObservedHover(),
         markVisible: id => this._store.markVisible(id),
       },
+      popupContext.animationClock,
     )
     this._notificationSurface.layout({
       minWidth: viewport.width,
@@ -209,38 +212,36 @@ export class NotificationManager extends PopupSurfaceShell {
   }
 
   private _measureReconciledLayout(popupContext: PopupContext) {
-    let measured = this._measureLayout(popupContext)
-    for (let attempt = 0; attempt < this.maxVisible + 2; attempt += 1) {
-      const measuredIds = measured.presentations.map(presentation => presentation.entry.id)
-      this._store.reconcileCapacity(measured.layout.effectiveCapacity)
-      const currentIds = this._store.newestFirst.map(entry => entry.id)
-      if (
-        measuredIds.length === currentIds.length &&
-        measuredIds.every((id, index) => id === currentIds[index])
-      ) return measured
-      measured = this._measureLayout(popupContext)
-    }
-    return measured
-  }
-
-  private _measureLayout(popupContext: PopupContext) {
     const style = this._style(popupContext.theme)
     const widthLayout = calculateNotificationLayout({
       viewport: popupContext.viewport,
+      placement: style.placement, topInset: style.topInset,
       preferredCardWidth: style.cardWidth,
       itemHeights: [],
       spacing: style.cardSpacing,
       margin: style.margin,
       maxVisible: this.maxVisible,
     })
-    const presentations = measureNotificationToastPresentations(
+    const candidates = measureNotificationToastPresentations(
       this._store.newestFirst,
       style,
       popupContext.theme,
       widthLayout.cardWidth,
     )
+    const byId = new Map(candidates.map(candidate => [candidate.entry.id, candidate]))
+    let free = popupContext.viewport.height - 2 * style.margin - style.topInset
+    const visible = this._store.selectVisible(this.maxVisible, entry => {
+      const height = byId.get(entry.id)!.layout.cardHeight
+      const minWidth = style.padding * 3 + style.iconBoxSize + style.accentWidth +
+        (entry.dismissible ? style.controlSize + style.actionGap : 0) + style.fontSize * 2
+      if (widthLayout.cardWidth < minWidth || height > free) return false
+      free -= height + style.cardSpacing
+      return true
+    })
+    const presentations = visible.map(entry => byId.get(entry.id)!)
     const layout = calculateNotificationLayout({
       viewport: popupContext.viewport,
+      placement: style.placement, topInset: style.topInset,
       preferredCardWidth: style.cardWidth,
       itemHeights: presentations.map(presentation => presentation.layout.cardHeight),
       spacing: style.cardSpacing,

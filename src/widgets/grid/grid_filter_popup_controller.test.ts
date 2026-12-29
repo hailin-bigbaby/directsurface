@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { InputComposer } from '../../core/input_composer'
 import { PopupManager } from '../../core/popup_manager'
 import { DrawList } from '../../rendering/draw_list'
+import { resolveHairlineWidth } from '../../rendering/pixel_geometry'
 import { PaintContext } from '../../rendering/paint_context'
 import { ImGuiDarkTheme } from '../../theme/default_theme'
 import { deriveGridFilterPopupStyle, deriveScrollbarStyle } from '../../theme/component_styles'
@@ -31,7 +32,7 @@ afterEach(() => {
 })
 
 describe('GridFilterPopupController', () => {
-  it('clips the footer to the rounded panel and restores its outline afterward', () => {
+  it('clips the footer inside the rounded panel border without drawing a second outline', () => {
     PopupManager.instance.setContextProvider(popupContext)
     const bounds = { x: 10, y: 20, w: 300, h: 280 }
     const popup = new GridFilterPopup({
@@ -68,8 +69,10 @@ describe('GridFilterPopupController', () => {
     const footerPaint = fillRect.mock.calls.findIndex(call =>
       call[0] === footer.x && call[1] === footer.y && call[2] === footer.w && call[3] === footer.h
     )
+    const inset = resolveHairlineWidth(ctx, 1)
     const panelClip = roundedClip.mock.calls.findIndex(call =>
-      call[0] === bounds.x && call[1] === bounds.y && call[2] === bounds.w && call[3] === bounds.h && (call[4] ?? 0) > 0
+      call[0] === bounds.x + inset && call[1] === bounds.y + inset &&
+      call[2] === bounds.w - 2 * inset && call[3] === bounds.h - 2 * inset && (call[4] ?? 0) > 0
     )
     const panelOutlines = strokeRect.mock.calls.map((call, index) => ({ call, index })).filter(({ call }) =>
       call[0] === bounds.x && call[1] === bounds.y && call[2] === bounds.w && call[3] === bounds.h && (call[6] ?? 0) > 0
@@ -83,8 +86,7 @@ describe('GridFilterPopupController', () => {
     )
     expect(initial).toBeGreaterThanOrEqual(0)
     expect(panelPaint.mock.invocationCallOrder[initial]!).toBeLessThan(roundedClip.mock.invocationCallOrder[panelClip]!)
-    expect(panelOutlines).toHaveLength(1)
-    expect(strokeRect.mock.invocationCallOrder[panelOutlines[0]!.index]!).toBeGreaterThan(fillRect.mock.invocationCallOrder[footerPaint]!)
+    expect(panelOutlines).toHaveLength(0)
     popup.dispose()
   })
 

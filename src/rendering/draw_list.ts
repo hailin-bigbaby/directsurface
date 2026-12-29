@@ -1,5 +1,6 @@
 // DrawList: low-level Canvas 2D drawing primitives with ImGui-style helpers.
 
+import { focusStyle } from '../theme/focus_style'
 import { colorToCSS, type Color } from '../theme/theme'
 import { formatCanvasFont, textCacheKey, TextMeasurer } from '../core/text_measurer'
 import type { PaintContext } from './paint_context'
@@ -7,6 +8,8 @@ import { withCanvasState } from './canvas_state'
 import { BoundedCache } from '../core/bounded_cache'
 import {
   createLinePixelSnapper,
+  pixelAxes,
+  resolveFocusWidth,
   resolveHairlineWidth,
   snapLineToPixels,
   snapPointToPixels,
@@ -14,9 +17,17 @@ import {
   snapStrokeRectToPixels,
 } from './pixel_geometry'
 
+export interface SurfaceSheenOptions {
+  diagonal?: boolean
+  edgeDepth?: number
+  topColor: Color
+  bottomColor: Color
+}
+
 export interface RoundedSurfaceOptions {
   bottomBorderColor?: Color
   topHighlightColor?: Color
+  sheen?: SurfaceSheenOptions
   hairline?: boolean
 }
 
@@ -30,6 +41,8 @@ export interface FocusHaloOptions {
 export interface DrawLineSegment { x1: number; y1: number; x2: number; y2: number }
 
 export interface DrawListStats {
+  sheenGradients: number
+  sheenFills: number
   fillRect: number
   strokeRect: number
   fillText: number
@@ -44,6 +57,8 @@ export interface DrawListStats {
 }
 
 const emptyStats = (): DrawListStats => ({
+  sheenGradients: 0,
+  sheenFills: 0,
   fillRect: 0,
   strokeRect: 0,
   fillText: 0,
@@ -62,8 +77,7 @@ const FONT_CACHE_CAPACITY = 256
 
 
 // Canvas shadow parameters are device pixels, unlike path geometry.
-function shadowScale(ctx: CanvasRenderingContext2D) {
-  const t = ctx.getTransform?.()
+function shadowScale(ctx: CanvasRenderingContext2D, t: DOMMatrix | null | undefined = ctx.getTransform?.()) {
   return t ? { x: Math.hypot(t.a, t.b ?? 0), y: Math.hypot(t.c ?? 0, t.d) } : { x: 1, y: 1 }
 }
 
@@ -87,26 +101,37 @@ export function supportsCanvasShadow(ctx: CanvasRenderingContext2D): boolean {
   return Object.prototype.hasOwnProperty.call(ctx, 'shadowBlur')
 }
 
+type OpticalPlacement = { baseline: 'alphabetic' | 'middle', offset: number }
+
 export class DrawList {
   private ctx: CanvasRenderingContext2D
+  // Adjacent cells in a row often share the same vertical axis. Never share across contexts.
+  private _sheens?: BoundedCache<string, CanvasGradient>
+  private _lastSheen?: { stop: number; x: number; width: number; y: number; height: number; top: string; bottom: string; gradient: CanvasGradient }
   private _fillStyle: string | CanvasGradient | CanvasPattern | null = null
   private _strokeStyle: string | CanvasGradient | CanvasPattern | null = null
   private _actualFillStyle: CanvasRenderingContext2D['fillStyle'] | null = null
   private _actualStrokeStyle: CanvasRenderingContext2D['strokeStyle'] | null = null
-  private _actualFont = ''
-  private _font = ''
+  private readonly context: PaintContext
+  // Non-browser adapters can expose a cheap, normalized font property.
+  private static readonly _contextFonts = new WeakMap<object, { requested: string, actual: string }>()
   private _lineWidth = NaN
   private _textAlign: CanvasTextAlign | null = null
   private _textBaseline: CanvasTextBaseline | null = null
   private static _colorCache = new BoundedCache<string, string>(COLOR_CACHE_CAPACITY)
   private static _fontCache = new BoundedCache<string, string>(FONT_CACHE_CAPACITY)
-  private static _opticalMiddleCaches = new WeakMap<object, BoundedCache<string, number>>()
+  private static _opticalMiddleCaches = new WeakMap<object, BoundedCache<string, OpticalPlacement>>()
+  private static _opticalRevision = -1
   private static _profileEnabled = false
   private static _stats: DrawListStats = emptyStats()
 
-  constructor(context: PaintContext) {
+  /** Scene painters supply zoom-compensated widths. UI outlines snap to device pixels. */
+  constructor(context: PaintContext, private readonly strokeSpace: 'ui' | 'geometry' = 'ui') {
     this.ctx = context.ctx
+    this.context = context
   }
+
+  get theme() { return this.context.theme }
 
   static setProfiling(enabled: boolean): void {
     DrawList._profileEnabled = enabled
@@ -118,7 +143,7 @@ export class DrawList {
   }
 
   static clearOpticalCache(): void {
-    DrawList._opticalMiddleCaches = new WeakMap<object, BoundedCache<string, number>>()
+    DrawList._opticalMiddleCaches = new WeakMap()
   }
 
   static getStats(): DrawListStats {
@@ -161,6 +186,49 @@ export class DrawList {
     c.drawImage(image, rect.x, rect.y, rect.w, rect.h)
   }
 
+  private _surfaceSheen(x: number, y: number, width: number, height: number, sheen?: SurfaceSheenOptions): CanvasGradient | undefined {
+    const ctx = this.ctx
+    if (!sheen || height <= 2 || typeof ctx.createLinearGradient !== 'function' ||
+      (sheen.topColor.a <= 0 && sheen.bottomColor.a <= 0)) return
+    // Vertical finishes can share a gradient across a row. Diagonal reflections are local.
+    if (!sheen.diagonal) { x = 0; width = 0 }
+    const top = this._colorToCSS(sheen.topColor)
+    const bottom = this._colorToCSS(sheen.bottomColor)
+    const stop = sheen.edgeDepth === undefined ? 0.48 : Math.max(0, Math.min(0.48, sheen.edgeDepth / height))
+    const previous = this._lastSheen
+    this._count('sheenFills')
+    if (previous && previous.x === x && previous.width === width && previous.y === y && previous.height === height &&
+      previous.stop === stop && previous.top === top && previous.bottom === bottom) return previous.gradient
+    // Keep native gradient handles local to this draw list. Alternating cell states
+    // on the same row can still reuse their gradient.
+    // A field normally paints one surface. Promote the first entry only when
+    // this draw list actually sees a second distinct gradient.
+    let key: string | undefined
+    if (previous) {
+      if (!this._sheens) {
+        this._sheens = new BoundedCache<string, CanvasGradient>(16)
+        this._sheens.set([previous.x, previous.width, previous.y, previous.height,
+          previous.stop, previous.top, previous.bottom].join('|'), previous.gradient)
+      }
+      key = [x, width, y, height, stop, top, bottom].join('|')
+      const cached = this._sheens.get(key)
+      if (cached) {
+        this._lastSheen = { stop, x, width, y, height, top, bottom, gradient: cached }
+        return cached
+      }
+    }
+    const gradient = ctx.createLinearGradient(x, y, x + width, y + height)
+    gradient.addColorStop(0, top)
+    // Avoid a grey band where a white highlight fades towards transparent black.
+    gradient.addColorStop(stop, this._colorToCSS({ ...sheen.topColor, a: 0 }))
+    gradient.addColorStop(1 - stop, this._colorToCSS({ ...sheen.bottomColor, a: 0 }))
+    gradient.addColorStop(1, bottom)
+    this._count('sheenGradients')
+    if (key !== undefined) this._sheens?.set(key, gradient)
+    this._lastSheen = { stop, x, width, y, height, top, bottom, gradient }
+    return gradient
+  }
+
   fillAndStrokeRect(
     x: number,
     y: number,
@@ -173,11 +241,12 @@ export class DrawList {
     options?: RoundedSurfaceOptions,
   ): void {
     const c = this.ctx
-    const outer = this._snapRect(x, y, w, h)
+    const axes = pixelAxes(c)
+    const outer = snapRectToPixels(c, x, y, w, h, axes)
     if (outer.w <= 0 || outer.h <= 0) return
     const hasBorder = !!borderColor && borderColor.a > 0 && Number.isFinite(lineWidth) && lineWidth > 0
     const rawLineWidth = hasBorder
-      ? (options?.hairline === false ? lineWidth : resolveHairlineWidth(c, lineWidth))
+      ? (options?.hairline === false ? this._focusWidth(lineWidth) : resolveHairlineWidth(c, lineWidth, axes))
       : 0
     const effectiveLineWidth = hasBorder ? Math.min(rawLineWidth, outer.w, outer.h) : 0
     const clampedRadius = Math.max(0, Math.min(rounding, outer.w / 2, outer.h / 2))
@@ -193,16 +262,26 @@ export class DrawList {
       const fh = Math.max(0, outer.h - fillInset * 2)
       const fr = Math.max(0, clampedRadius - fillInset)
       this._count('fillRect')
-      this._setFillStyle(this._colorToCSS(fillColor))
+      const baseFill = this._colorToCSS(fillColor)
+      this._setFillStyle(baseFill)
+      const sheen = this._surfaceSheen(fx, fy, fw, fh, options?.sheen)
       if (fr > 0) {
-        this._save()
         c.beginPath()
         c.roundRect(fx, fy, fw, fh, fr)
         c.fill()
-        this._restore()
-        this._invalidateState()
       } else {
         c.fillRect(fx, fy, fw, fh)
+      }
+      if (sheen) {
+        // The overlay only changes fillStyle. Restore it without pushing a
+        // complete canvas state (including native clips and font state).
+        try {
+          c.fillStyle = sheen
+          if (fr > 0) c.fill()
+          else c.fillRect(fx, fy, fw, fh)
+        } finally {
+          c.fillStyle = baseFill
+        }
       }
     }
 
@@ -218,12 +297,12 @@ export class DrawList {
         this._setStrokeStyle(this._colorToCSS(borderColor))
         this._setLineWidth(effectiveLineWidth)
         if (sr > 0) {
-          this._save()
-          c.beginPath()
-          c.roundRect(sx, sy, sw, sh, sr)
+          // The rounded fill already follows this exact stroke centerline.
+          if (!(fillColor.a > 0)) {
+            c.beginPath()
+            c.roundRect(sx, sy, sw, sh, sr)
+          }
           c.stroke()
-          this._restore()
-          this._invalidateState()
         } else {
           c.strokeRect(sx, sy, sw, sh)
         }
@@ -247,7 +326,7 @@ export class DrawList {
     }
 
     if (options?.topHighlightColor && options.topHighlightColor.a > 0 && outer.w > 2 && outer.h > 2 && typeof c.rect === 'function' && typeof c.clip === 'function') {
-      const hlWidth = resolveHairlineWidth(c, 1)
+      const hlWidth = resolveHairlineWidth(c, 1, axes)
       const inset = hasBorder ? effectiveLineWidth : 0
       const hx = outer.x + inset + hlWidth / 2
       const hy = outer.y + inset + hlWidth / 2
@@ -282,10 +361,12 @@ export class DrawList {
   ): void {
     if (w <= 2 || h <= 2 || color.a <= 0) return
     const c = this.ctx
-    const inset = options?.inset ?? 0.5
-    const ringWidth = options?.ringWidth ?? 1.5
-    const haloWidth = options?.haloWidth ?? 3
-    const haloAlpha = options?.haloAlpha ?? Math.min(0.24, Math.max(0.12, color.a * 0.2))
+    const defaults = focusStyle(this.theme).control
+    const inset = options?.inset ?? defaults.inset
+    const ringWidth = options?.ringWidth === 0 ? 0 : this._focusWidth(options?.ringWidth ?? defaults.ringWidth)
+    const haloWidth = defaults.haloWidth ? options?.haloWidth ?? defaults.haloWidth : 0
+    const haloAlpha = options?.haloAlpha ?? defaults.haloAlpha
+    if (!ringWidth && !(haloWidth > 0 && haloAlpha > 0)) return
     const outer = this._snapRect(x, y, w, h)
     const rx = outer.x + inset
     const ry = outer.y + inset
@@ -303,7 +384,7 @@ export class DrawList {
       else c.rect(rx, ry, rw, rh)
       c.stroke()
     }
-    if (ringWidth > 0) {
+    if (ringWidth > 0 && outer.w > ringWidth && outer.h > ringWidth) {
       const strokeInset = ringWidth / 2
       const sx = outer.x + strokeInset
       const sy = outer.y + strokeInset
@@ -321,13 +402,25 @@ export class DrawList {
     this._invalidateState()
   }
 
+  private _focusWidth(width: number): number {
+    return resolveFocusWidth(this.ctx, width)
+  }
+
+  private _thinStroke(width: number, color: Color, axes: ReturnType<typeof pixelAxes>): number {
+    const snapped = this.strokeSpace === 'ui' && width <= 1 ? resolveHairlineWidth(this.ctx, width, axes) : width
+    // Preserve coverage of fine separators when promoted to one device pixel.
+    this._setStrokeStyle(this._colorToCSS(snapped > width ? { ...color, a: color.a * width / snapped } : color))
+    this._setLineWidth(snapped)
+    return snapped
+  }
+
   strokeRect(x: number, y: number, w: number, h: number, color: Color, lineWidth = 1, rounding = 0): void {
     if (!Number.isFinite(lineWidth) || lineWidth <= 0) return
     const c = this.ctx
     this._count('strokeRect')
-    this._setStrokeStyle(this._colorToCSS(color))
-    this._setLineWidth(lineWidth)
-    const rect = this._snapStrokeRect(x, y, w, h, lineWidth)
+    const axes = pixelAxes(c)
+    lineWidth = this._thinStroke(lineWidth, color, axes)
+    const rect = snapStrokeRectToPixels(c, x, y, w, h, lineWidth, axes)
     if (rounding > 0) {
       this._save()
       c.beginPath()
@@ -435,18 +528,27 @@ export class DrawList {
     this._invalidateState()
   }
 
-  fillTopRoundedRect(x: number, y: number, w: number, h: number, color: Color, rounding = 0): void {
+  fillTopRoundedRect(x: number, y: number, w: number, h: number, color: Color, rounding = 0, sheen?: SurfaceSheenOptions): void {
     const c = this.ctx
     this._count('fillRect')
     this._save()
     const rect = this._snapRect(x, y, w, h)
     c.fillStyle = this._colorToCSS(color)
+    const overlay = this._surfaceSheen(rect.x, rect.y, rect.w, rect.h, sheen)
     if (rounding > 0) {
       c.beginPath()
       c.roundRect(rect.x, rect.y, rect.w, rect.h, [rounding, rounding, 0, 0])
       c.fill()
+      if (overlay) {
+        c.fillStyle = overlay
+        c.fill()
+      }
     } else {
       c.fillRect(rect.x, rect.y, rect.w, rect.h)
+      if (overlay) {
+        c.fillStyle = overlay
+        c.fillRect(rect.x, rect.y, rect.w, rect.h)
+      }
     }
     this._restore()
     this._invalidateState()
@@ -470,7 +572,8 @@ export class DrawList {
     const rect = this._snapRect(x, y, w, h)
     if (rect.w <= 0 || rect.h <= 0) return
     this._save()
-    const scale = shadowScale(c)
+    const transform = c.getTransform?.() ?? null
+    const scale = shadowScale(c, transform)
     const extent = Math.max(blur * 2 + Math.abs(offsetX), blur * 2 + Math.abs(offsetY), 1)
     const hasExteriorClip = typeof c.rect === 'function' && typeof c.clip === 'function'
     if (hasExteriorClip) {
@@ -486,7 +589,6 @@ export class DrawList {
     if (behind) {
       c.globalCompositeOperation = 'destination-over'
     }
-    const transform = typeof c.getTransform === 'function' ? c.getTransform() : null
     const canShiftCaster = hasExteriorClip &&
       transform !== null &&
       Math.abs(transform.b) < 1e-6 &&
@@ -576,9 +678,9 @@ export class DrawList {
     const font = this._fontString(fontSize, fontFamily, fontWeight, fontStyle)
     this._setFont(font)
     this._setTextAlign(align)
-    this._setTextBaseline(baseline)
-    const opticalY = baseline === 'middle' ? y + this._opticalMiddleOffset(font, fontSize) : y
-    const pos = snapPointToPixels(c, x, opticalY)
+    const placement = baseline === 'middle' ? this._opticalPlacement(font, fontSize) : undefined
+    this._setTextBaseline(placement?.baseline ?? baseline)
+    const pos = snapPointToPixels(c, x, y + (placement?.offset ?? 0))
     c.fillText(text, pos.x, pos.y)
   }
 
@@ -622,9 +724,13 @@ export class DrawList {
     if (!Number.isFinite(lineWidth) || lineWidth <= 0) return
     const c = this.ctx
     this._count('line')
-    this._setStrokeStyle(this._colorToCSS(color))
-    this._setLineWidth(lineWidth)
-    const line = this._snapLine(x1, y1, x2, y2, lineWidth)
+    const axes = x1 === x2 || y1 === y2 ? pixelAxes(c) : null
+    if (axes) lineWidth = this._thinStroke(lineWidth, color, axes)
+    else {
+      this._setStrokeStyle(this._colorToCSS(color))
+      this._setLineWidth(lineWidth)
+    }
+    const line = createLinePixelSnapper(c, lineWidth, axes)(x1, y1, x2, y2)
     c.beginPath()
     c.moveTo(line.x1, line.y1)
     c.lineTo(line.x2, line.y2)
@@ -635,9 +741,9 @@ export class DrawList {
   strokeSegments(segments: readonly DrawLineSegment[], color: Color, lineWidth = 1): void {
     if (!segments.length || !Number.isFinite(lineWidth) || lineWidth <= 0) return
     const c = this.ctx
-    this._setStrokeStyle(this._colorToCSS(color))
-    this._setLineWidth(lineWidth)
-    const snap = createLinePixelSnapper(c, lineWidth)
+    const axes = pixelAxes(c)
+    lineWidth = this._thinStroke(lineWidth, color, axes)
+    const snap = createLinePixelSnapper(c, lineWidth, axes)
     c.beginPath()
     let hasSegments = false
     for (const segment of segments) {
@@ -715,10 +821,10 @@ export class DrawList {
     if (!Number.isFinite(lineWidth) || lineWidth <= 0) return
     const c = this.ctx
     this._count('path')
-    this._setStrokeStyle(this._colorToCSS(color))
-    this._setLineWidth(lineWidth)
+    const axes = pixelAxes(c)
+    lineWidth = this._thinStroke(lineWidth, color, axes)
     c.beginPath()
-    const center = snapPointToPixels(c, cx, cy)
+    const center = snapPointToPixels(c, cx, cy, axes)
     c.arc(center.x, center.y, r, 0, Math.PI * 2)
     c.stroke()
   }
@@ -785,10 +891,25 @@ export class DrawList {
   }
 
   private _setFont(font: string): void {
-    if (this._font === font && this.ctx.font === this._actualFont) return
+    // Set the cached shorthand directly. This also works after external writes,
+    // restore(), reset() or bitmap resize, without intercepting canvas methods.
+    if (this.context.browserFontSetter) {
+      this.ctx.font = font
+      this._count('fontChanges')
+      return
+    }
+    const current = this.ctx.font
+    if (current === font) return
+    const state = DrawList._contextFonts.get(this.ctx)
+    if (state?.requested === font && current === state.actual) return
     this.ctx.font = font
-    this._font = font
-    this._actualFont = this.ctx.font
+    const actual = this.ctx.font
+    if (actual !== font) {
+      if (state) {
+        state.requested = font
+        state.actual = actual
+      } else DrawList._contextFonts.set(this.ctx, { requested: font, actual })
+    }
     this._count('fontChanges')
   }
 
@@ -823,7 +944,6 @@ export class DrawList {
   private _invalidateState(): void {
     this._fillStyle = null
     this._strokeStyle = null
-    this._font = ''
     this._lineWidth = NaN
     this._textAlign = null
     this._textBaseline = null
@@ -849,52 +969,49 @@ export class DrawList {
     return font
   }
 
-  private _opticalMiddleOffset(font: string, fontSize: number): number {
+  private _opticalPlacement(font: string, fontSize: number): OpticalPlacement {
+    if (DrawList._opticalRevision !== TextMeasurer.revision) {
+      DrawList.clearOpticalCache()
+      DrawList._opticalRevision = TextMeasurer.revision
+    }
     let cache = DrawList._opticalMiddleCaches.get(this.ctx)
     if (!cache) {
-      cache = new BoundedCache<string, number>(FONT_CACHE_CAPACITY)
+      cache = new BoundedCache<string, OpticalPlacement>(FONT_CACHE_CAPACITY)
       DrawList._opticalMiddleCaches.set(this.ctx, cache)
     }
-    const cacheKey = `${TextMeasurer.revision}|${font}`
-    const cached = cache.get(cacheKey)
+    const cached = cache.get(font)
     if (cached !== undefined) return cached
-    let offset = 0
-    if (typeof this.ctx.measureText === 'function' && Number.isFinite(fontSize) && fontSize > 0) {
-      const mMiddle = this.ctx.measureText('Ag中')
-      const ascent = mMiddle?.actualBoundingBoxAscent
-      const descent = mMiddle?.actualBoundingBoxDescent
-      if (typeof ascent === 'number' && typeof descent === 'number' && Number.isFinite(ascent) && Number.isFinite(descent) && (ascent > 0 || descent > 0)) {
-        // Detect canvas contexts whose measureText always reports
-        // alphabetic-baseline metrics regardless of ctx.textBaseline.
-        this.ctx.textBaseline = 'alphabetic'
-        const mAlpha = this.ctx.measureText('Ag中')
-        this.ctx.textBaseline = 'middle'
-        this._textBaseline = 'middle'
-        const baselineAgnostic = mAlpha?.actualBoundingBoxAscent === ascent && mAlpha?.actualBoundingBoxDescent === descent
-        let raw = 0
-        if (baselineAgnostic) {
-          const fontAscent = mMiddle?.fontBoundingBoxAscent
-          const fontDescent = mMiddle?.fontBoundingBoxDescent
-          if (
-            typeof fontAscent === 'number' &&
-            typeof fontDescent === 'number' &&
-            Number.isFinite(fontAscent) &&
-            Number.isFinite(fontDescent) &&
-            (fontAscent > 0 || fontDescent > 0)
-          ) {
-            raw = ((ascent - descent) - (fontAscent - fontDescent)) / 2
-          } else if (Math.abs(ascent - descent) <= fontSize * 0.4) {
-            raw = (ascent - descent) / 2
-          }
-        } else {
-          raw = (ascent - descent) / 2
-        }
-        const limit = fontSize * 0.15
-        offset = Math.max(-limit, Math.min(limit, raw))
-      }
+    const placement = this._measurePlacement(fontSize)
+    cache.set(font, placement)
+    return placement
+  }
+
+  private _measurePlacement(size: number): OpticalPlacement {
+    const middle: OpticalPlacement = { baseline: 'middle', offset: 0 }
+    if (!Number.isFinite(size) || size <= 0 || typeof this.ctx.measureText !== 'function') return middle
+    this._setTextBaseline('middle')
+    const m = this.ctx.measureText('Ag中')
+    const a = m?.actualBoundingBoxAscent, d = m?.actualBoundingBoxDescent
+    if (!Number.isFinite(a) || !Number.isFinite(d) || !(a > 0 || d > 0)) return middle
+    this._setTextBaseline('alphabetic')
+    const alpha = this.ctx.measureText('Ag中')
+    const top = alpha.actualBoundingBoxAscent, bottom = alpha.actualBoundingBoxDescent
+    const distinct = top !== a || bottom !== d
+    if (distinct && Number.isFinite(top) && Number.isFinite(bottom) && top > 0 && bottom >= 0 &&
+        Number.isFinite(alpha.fontBoundingBoxAscent) && alpha.fontBoundingBoxAscent > 0)
+      return { baseline: 'alphabetic', offset: (top - bottom) / 2 }
+
+    // Some adapters only return alphabetic metrics. Subtract their baseline
+    // shift when available, otherwise retain the bounded legacy correction.
+    let raw = (a - d) / 2
+    if (!distinct) {
+      const up = m.fontBoundingBoxAscent, down = m.fontBoundingBoxDescent
+      if (Number.isFinite(up) && Number.isFinite(down) && (up > 0 || down > 0))
+        raw = ((a - d) - (up - down)) / 2
+      else if (Math.abs(a - d) > size * 0.4) raw = 0
     }
-    cache.set(cacheKey, offset)
-    return offset
+    middle.offset = Math.max(-size * 0.15, Math.min(size * 0.15, raw))
+    return middle
   }
 
   private _snapRect(x: number, y: number, w: number, h: number) {

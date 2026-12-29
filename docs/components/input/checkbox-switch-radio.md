@@ -204,6 +204,8 @@ const switcher = new RenderSwitch({
 
 ## Switch 布局和绘制
 
+禁用时仍用滑块位置和弱化的轨道颜色表达开关值。禁用不改变 `checked`。
+
 - 宽度 = trackWidth + 可选 labelWidth + itemSpacing。
 - 高度使用主题 `controlHeight`。
 - track 背景从 off/on 颜色按 toggle 动画插值。
@@ -313,6 +315,8 @@ const option: RadioOption = {
 - `dispose()` 会释放所有选项动画。
 
 ## RadioGroup 布局和绘制
+
+银白精致和深空石墨默认使用外环与内点。可通过主题的 `components.radioMark` 选择 `ring` 或 `solid`。实心透镜效果需要同时启用 `components.indicator = 'lens'`，高对比度下保留外环。
 
 水平：
 

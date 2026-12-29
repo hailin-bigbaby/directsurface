@@ -17,6 +17,9 @@ export interface AdaptiveSidebarPanelOptions extends RenderPanelOptions {
   side?: AdaptiveSidebarSide
   breakpoint?: number
   sidebarWidth?: number
+  /** Proportion of available width, clamped between minSidebarWidth and sidebarWidth. */
+  sidebarRatio?: number
+  minSidebarWidth?: number
   collapsedSidebarWidth?: number
   gap?: number
 }
@@ -55,6 +58,8 @@ export class RenderAdaptiveSidebarPanel extends RenderPanel {
   private _side: AdaptiveSidebarSide
   private _breakpoint: number
   private _sidebarWidth: number
+  private readonly _sidebarRatio?: number
+  private readonly _minSidebarWidth: number
   private _collapsedSidebarWidth: number
   private _gap?: number
   private _debugState: AdaptiveSidebarDebugState
@@ -69,6 +74,8 @@ export class RenderAdaptiveSidebarPanel extends RenderPanel {
     this._side = options.side ?? 'left'
     this._breakpoint = normalizeNonNegative(options.breakpoint, DEFAULT_BREAKPOINT)
     this._sidebarWidth = normalizeNonNegative(options.sidebarWidth, DEFAULT_SIDEBAR_WIDTH)
+    this._sidebarRatio = options.sidebarRatio === undefined ? undefined : Math.min(1, normalizeNonNegative(options.sidebarRatio, 0))
+    this._minSidebarWidth = normalizeNonNegative(options.minSidebarWidth, 0)
     this._collapsedSidebarWidth = normalizeNonNegative(
       options.collapsedSidebarWidth,
       DEFAULT_COLLAPSED_SIDEBAR_WIDTH,
@@ -192,7 +199,10 @@ export class RenderAdaptiveSidebarPanel extends RenderPanel {
         contentConstraints.minWidth,
         naturalContentWidth + (hasSidebar ? configuredSidebarWidth + themedGap : 0),
       )
-    const sidebarWidth = hasSidebar ? Math.min(availableWidth, configuredSidebarWidth) : 0
+    const preferred = finiteWidth && this._sidebarRatio !== undefined && resolvedMode === 'expanded'
+      ? Math.max(this._minSidebarWidth, Math.round(availableWidth * this._sidebarRatio))
+      : configuredSidebarWidth
+    const sidebarWidth = hasSidebar ? Math.min(availableWidth, configuredSidebarWidth, preferred) : 0
     const gap = hasSidebar && sidebarWidth < availableWidth ? themedGap : 0
     const contentWidth = Math.max(0, availableWidth - sidebarWidth - gap)
     const maxHeight = contentConstraints.maxHeight

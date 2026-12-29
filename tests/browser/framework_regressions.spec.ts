@@ -45,8 +45,11 @@ test('rounded navigation outlines keep equal edge coverage inside a clipped view
     return samples
   })
   for (const sample of samples) {
+    const physical = sample.width === 1
+      ? Math.max(1, sample.scale < 1.75 ? Math.floor(sample.scale) : Math.round(sample.scale))
+      : sample.scale * sample.width
     for (const edge of sample.edges) {
-      expect(Math.abs(edge - 255 * sample.scale * sample.width), JSON.stringify(sample)).toBeLessThanOrEqual(2)
+      expect(Math.abs(edge - 255 * physical), JSON.stringify(sample)).toBeLessThanOrEqual(2)
     }
   }
   await page.screenshot({ path: info.outputPath('navigation-outline.png'), fullPage: true })
@@ -537,7 +540,7 @@ test('DrawList repairs real Canvas state and ignores invalid stroke widths', asy
     return { pixels, stroke, text, unchanged: canvas.toDataURL() === before }
   })
   expect(result).toEqual({ pixels: [[255, 0, 0, 255], [0, 0, 255, 255], [255, 0, 0, 255]],
-    stroke: { color: '#ff0000', width: 2 }, text: { sameFont: true, align: 'left', baseline: 'middle' }, unchanged: true })
+    stroke: { color: '#ff0000', width: 2 }, text: { sameFont: true, align: 'left', baseline: 'alphabetic' }, unchanged: true })
 })
 
 test('TextBox native readonly blocks typing and resets between sessions', async ({ page }) => {
@@ -879,18 +882,24 @@ test('text and circles match device-aligned native Canvas across DPR and transfo
             expected.fillStyle = expected.strokeStyle = 'rgb(16,88,224)'
             if (primitive === 'text') {
               dl.fillText('Ag', x, y, color, 16, 'Arial', 'left', 'middle')
-              expected.font = '16px Arial'; expected.textAlign = 'left'; expected.textBaseline = 'middle'
+              expected.font = '16px Arial'; expected.textAlign = 'left'; expected.textBaseline = 'alphabetic'
               // Middle-aligned labels center the probe's ink before device snapping.
               const metrics = expected.measureText('Ag中')
               const shift = (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2
-              const center = y + Math.max(-2.4, Math.min(2.4, shift))
+              const center = y + shift
               expected.fillText('Ag', px, (Math.round(d * center + f) - f) / d)
             } else {
               if (primitive === 'fill-circle') dl.fillCircle(x, y, radius, color)
               else dl.strokeCircle(x, y, radius, color, 1)
               expected.beginPath(); expected.arc(px, py, radius, 0, Math.PI * 2)
               if (primitive === 'fill-circle') expected.fill()
-              else { expected.lineWidth = 1; expected.stroke() }
+              else {
+                const scale = Math.min(Math.abs(a), Math.abs(d))
+                const pixels = scale < 1.75 ? Math.floor(scale) : Math.round(scale)
+                expected.lineWidth = Math.max(1, pixels) / scale
+                expected.globalAlpha = Math.min(1, 1 / expected.lineWidth)
+                expected.stroke()
+              }
             }
             const actual = ctx.getImageData(0, 0, canvas.width, canvas.height).data
             const wanted = expected.getImageData(0, 0, reference.width, reference.height).data
@@ -929,9 +938,12 @@ test('batched segments match native combined-path rendering across transforms', 
           const color = { r: 12, g: 66, b: 120, a: alpha }
           if (batch) dl.strokeSegments(lines, color, 1)
           else {
-            ctx.strokeStyle = `rgba(12,66,120,${alpha})`; ctx.lineWidth = 1
+            ctx.strokeStyle = `rgba(12,66,120,${alpha})`
+            const pixels = Math.max(1, scale < 1.75 ? Math.floor(scale) : Math.round(scale))
+            ctx.lineWidth = pixels / scale
+            ctx.strokeStyle = `rgba(12,66,120,${alpha * Math.min(1, 1 / ctx.lineWidth)})`
             ctx.beginPath()
-            const phase = scale <= 1 || Math.round(scale) % 2 === 1 ? 0.5 : 0
+            const phase = pixels % 2 === 1 ? 0.5 : 0
             for (const line of lines) {
               const x1 = (Math.round(line.x1 * scale + 0.25) - 0.25) / scale
               const x2 = (Math.round(line.x2 * scale + 0.25) - 0.25) / scale

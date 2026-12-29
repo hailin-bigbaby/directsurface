@@ -1,4 +1,5 @@
 import { hitTestGrapheme } from './grapheme'
+import { editGeometry, type EditFont, type EditGeometry } from './edit_geometry'
 import type { TextInputController } from './text_input_controller'
 import { resolveWordSelectionRange, type TextSelectionRange } from './text_selection'
 
@@ -8,53 +9,41 @@ export interface SingleLineEditableTextLayout {
   suffix: string
   totalWidth: number
   caretOffset: number
+  geometry?: EditGeometry
 }
 
 export function resolveSingleLineEditableTextLayout(opts: {
   controller: TextInputController
   displayText: string
+  font?: EditFont
   measureText: (text: string) => number
 }): SingleLineEditableTextLayout {
   const { controller, displayText, measureText } = opts
-  if (!controller.composing || !controller.compositionText) {
-    return {
-      prefix: displayText,
-      compositionText: '',
-      suffix: '',
-      totalWidth: measureText(displayText),
-      caretOffset: measureText(displayText.slice(0, controller.cursorPos)),
-    }
-  }
-
-  const hasSelection = controller.selStart !== controller.selEnd
-  const start = hasSelection
-    ? Math.min(controller.selStart, controller.selEnd)
-    : controller.cursorPos
-  const end = hasSelection
-    ? Math.max(controller.selStart, controller.selEnd)
-    : controller.cursorPos
-  const prefix = displayText.slice(0, start)
-  const suffix = displayText.slice(end)
-  const prefixWidth = measureText(prefix)
-  const compositionWidth = measureText(controller.compositionText)
-
-  return {
-    prefix,
-    compositionText: controller.compositionText,
-    suffix,
-    totalWidth: prefixWidth + compositionWidth + measureText(suffix),
-    caretOffset: prefixWidth + compositionWidth,
-  }
+  const compositionText = controller.composing ? controller.compositionText : ''
+  const selected = controller.selStart !== controller.selEnd
+  const start = selected ? Math.min(controller.selStart, controller.selEnd) : controller.cursorPos
+  const end = selected ? Math.max(controller.selStart, controller.selEnd) : controller.cursorPos
+  const prefix = compositionText ? displayText.slice(0, start) : displayText
+  const suffix = compositionText ? displayText.slice(end) : ''
+  const preview = compositionText ? prefix + compositionText + suffix : displayText
+  const edge = compositionText ? prefix.length + compositionText.length : controller.cursorPos
+  const totalWidth = measureText(preview)
+  const geometry = editGeometry(controller, preview, opts.font, totalWidth,
+    !!compositionText || edge < preview.length || selected)
+  const caretOffset = geometry?.caret(edge) ??
+    (edge === preview.length ? totalWidth : measureText(preview.slice(0, edge)))
+  return { prefix, compositionText, suffix, totalWidth, geometry, caretOffset }
 }
 
 export interface SingleLineTextInputDelegate {
   controller: TextInputController
   getDisplayText: () => string
+  getFont?: () => EditFont | undefined
   /** Original text for same-length masking, e.g. password fields. */
   getSourceText?: () => string
   measureText: (text: string) => number
   getViewportWidth: () => number
-  getViewportOffsetX?: () => number
+  getViewportOffsetX?: (textWidth: number) => number
   getTextOrigin: () => { x: number; y: number }
 }
 
@@ -84,6 +73,11 @@ export class SingleLineTextInput {
   private _hit(localX: number) {
     const display = this._delegate.getDisplayText()
     const text = this._delegate.getSourceText?.() ?? display
+    if (text === display && this._delegate.getFont) {
+      const line = editGeometry(this._delegate.controller, display, this._delegate.getFont(),
+        this._delegate.measureText(display), true)
+      if (line) return line.hit(localX)
+    }
     return hitTestGrapheme(text, localX, end => this._delegate.measureText(display.slice(0, end)))
   }
 
@@ -135,16 +129,15 @@ export class SingleLineTextInput {
     return charIdx
   }
 
-  scrollToCursor(): SingleLineCursorRevealResult {
+  layout(): SingleLineEditableTextLayout {
+    const d = this._delegate
+    return resolveSingleLineEditableTextLayout({ controller: d.controller, font: d.getFont?.(), displayText: d.getDisplayText(), measureText: d.measureText })
+  }
+
+  scrollToCursor(layout = this.layout()): SingleLineCursorRevealResult {
     const controller = this._delegate.controller
-    const displayText = this._delegate.getDisplayText()
-    const layout = resolveSingleLineEditableTextLayout({
-      controller,
-      displayText,
-      measureText: this._delegate.measureText,
-    })
     const cursorX = layout.caretOffset
-    const rawViewportOffsetX = this._delegate.getViewportOffsetX?.() ?? 0
+    const rawViewportOffsetX = this._delegate.getViewportOffsetX?.(layout.totalWidth) ?? 0
     const viewportOffsetX = Number.isFinite(rawViewportOffsetX)
       ? Math.max(0, rawViewportOffsetX)
       : 0
@@ -192,13 +185,14 @@ export class SingleLineTextInput {
     const displayText = this._delegate.getDisplayText()
     const layout = resolveSingleLineEditableTextLayout({
       controller,
+      font: this._delegate.getFont?.(),
       displayText,
       measureText: this._delegate.measureText,
     })
     const cursorOffsetX = (
       layout.compositionText
         ? layout.caretOffset
-        : this._delegate.measureText(displayText.slice(0, charIndex))
+        : layout.geometry?.caret(charIndex) ?? this._delegate.measureText(displayText.slice(0, charIndex))
     ) - controller.scrollX
 
     controller.updateComposerPosition(x + cursorOffsetX, y)

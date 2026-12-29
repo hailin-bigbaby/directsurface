@@ -33,7 +33,7 @@ export {
   type AppPromptDialogOptions,
   type AppRuntimeDebugController,
 } from './app/app_overlay_service'
-export { DirectSurfaceFontFamily, loadDirectSurfaceFonts } from './app/font_loader'
+export { DirectSurfaceFontFamily, loadDirectSurfaceFonts, isSourceHanReady, sourceHanWebPath, type DirectSurfaceFontOptions } from './app/font_loader'
 export {
   RenderLayoutInspectorPanel,
   RenderLayoutInspectorView,
@@ -417,6 +417,7 @@ export {
   ObsidianDarkTheme,
 } from './theme/default_theme'
 export {
+  SilverLightTheme, GraphiteDarkTheme,
   ModernCompactLightTheme,
   PorcelainLightTheme,
 } from './theme/modern_theme'
@@ -534,57 +535,6 @@ export {
   type ItemsControlVirtualizationOptions,
 } from './widgets/items_control'
 export { RenderListView, type ListViewItem } from './widgets/list_view'
-export {
-  markdownBlockToPlainText,
-  markdownBlocksToPlainText,
-  markdownDocumentToPlainText,
-  markdownInlinesToPlainText,
-  parseMarkdown,
-  parseInlines,
-  type MarkdownBlock,
-  type MarkdownBlockquoteBlock,
-  type MarkdownCodeBlock,
-  type MarkdownDeleteInline,
-  type MarkdownDocument,
-  type MarkdownEmphasisInline,
-  type MarkdownFlavor,
-  type MarkdownHardBreakInline,
-  type MarkdownHeadingBlock,
-  type MarkdownHtmlBlock,
-  type MarkdownHtmlInline,
-  type MarkdownImageInline,
-  type MarkdownInline,
-  type MarkdownLinkInline,
-  type MarkdownLinkReference,
-  type MarkdownListBlock,
-  type MarkdownListItem,
-  type MarkdownParseOptions,
-  type MarkdownParagraphBlock,
-  type MarkdownSoftBreakInline,
-  type MarkdownStrongInline,
-  type MarkdownTableAlignment,
-  type MarkdownTableBlock,
-  type MarkdownTextInline,
-  type MarkdownThematicBreakBlock,
-} from './widgets/markdown_parser'
-export {
-  RenderMarkdownViewer,
-  normalizeMarkdownAnchor,
-  collectMarkdownDocumentHeadings,
-  createMarkdownHeadingSlug,
-  type MarkdownDocumentHeadingItem,
-  type MarkdownHeadingOutlineItem,
-  type MarkdownSearchResult,
-  type MarkdownViewerCodeBlockDebugState,
-  type MarkdownViewerTableDebugState,
-  type MarkdownLinkClickEvent,
-  type MarkdownViewerAppearance,
-  type MarkdownViewerDebugState,
-  type MarkdownViewerLinkDebugTarget,
-  type MarkdownViewerShrinkWrap,
-  type MarkdownViewerViewportState,
-  type RenderMarkdownViewerOptions,
-} from './widgets/markdown_viewer'
 export { RenderMenuBar, type MenuBarItem } from './widgets/menu_bar'
 export { RenderNavigationMenu, type NavigationMenuEntry, type NavigationMenuGroup, type NavigationMenuItem, type NavigationMenuItemStatus } from './widgets/navigation_menu'
 export {
@@ -721,51 +671,7 @@ export {
   type PlainTextEditorLineTokenProviderInput,
   type RenderPlainTextEditorOptions,
 } from './widgets/plain_text_editor'
-export {
-  RenderCodeEditor,
-  type CodeEditorCodeAction,
-  type CodeEditorCodeActionKind,
-  type CodeEditorAcceptSuggestionOnEnter,
-  type CodeEditorCompletionActivation,
-  type CodeEditorCompletionContext,
-  type CodeEditorCompletionInvocationReason,
-  type CodeEditorCompletionItem,
-  type CodeEditorCompletionPresentation,
-  type CodeEditorCompletionKind,
-  type CodeEditorCompletionList,
-  type CodeEditorCompletionResult,
-  type CodeEditorCompletionTriggerKind,
-  type CodeEditorContextMenuRequest,
-  type CodeEditorDebugState,
-  type CodeEditorDiagnostic,
-  type CodeEditorDiagnosticAnalysis,
-  type CodeEditorDiagnosticRequest,
-  type CodeEditorDiagnosticSourceStatus,
-  type CodeEditorDiagnosticSeverity,
-  type CodeEditorHover,
-  type CodeEditorHoverLink,
-  type CodeEditorHoverSection,
-  type CodeEditorHoverSectionKind,
-  type CodeEditorHoverSectionPriority,
-  type CodeEditorInlayHint,
-  type CodeEditorLanguageAdapter,
-  type CodeEditorLocation,
-  type CodeEditorReference,
-  type CodeEditorSelectionRange,
-  type CodeEditorSemanticToken,
-  type CodeEditorSignature,
-  type CodeEditorSignatureHelp,
-  type CodeEditorSignatureHelpContext,
-  type CodeEditorSignatureHelpTriggerKind,
-  type CodeEditorSignatureParameter,
-  type CodeEditorTextEdit,
-  type MaybePromise,
-  type RenderCodeEditorOptions,
-} from './widgets/code_editor'
-
-
-
-
+export type MaybePromise<T> = T | Promise<T>
 export {
   PlainTextEditorController,
   lineIntersectsSelection,
@@ -1367,3 +1273,18 @@ export {
   type DocumentNavigationUpdateContext, type DocumentNavigationUpdateOptions,
   type DocumentNavigationPreparation,
 } from './navigation/document_navigation'
+
+export { withApplicationFonts } from './theme/application_fonts'
+export { deriveComponentPolicy, type ComponentPolicy, type ResolvedComponentPolicy } from './theme/component_policy'
+export { RenderPropertyInspector } from './widgets/property_inspector'
+export type { ChipTone } from './widgets/chip'
+export type { GridCellContent } from './widgets/grid/grid_types'
+export type {
+  GridActionValue, GridActionBase, GridButtonAction, GridDropdownAction,
+  GridSplitAction, GridAction, GridActionMenuEntry,
+} from './widgets/grid/grid_action_types'
+export { createFontResolver, describeFont, type FontChain, type FontRole, type FontDescriptor, type FontRequest } from './core/font_chain'
+export { FontResources, type FontResource } from './core/font_resources'
+export { resolveThemeFonts } from './theme/theme_foundations'
+export { RenderScrollBox } from './layout/render_scroll_box'
+export type { ScrollPolicy, ScrollTarget } from './gestures/wheel_scroll'

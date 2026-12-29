@@ -1,3 +1,4 @@
+import { createInteractionTransition } from '../animation/interaction_transition'
 import { isImeCompositionKey } from '../core/keyboard_event'
 import { pointInRect } from '../core/geometry'
 import { AnimationController } from '../animation/animation_controller'
@@ -19,6 +20,7 @@ import type { ModalButton, DialogIntent } from './modal'
 import type { RenderObject } from '../core/render_object'
 import { RenderTextBox } from './text_field'
 import { FocusManager } from '../core/focus_manager'
+import { InputComposer } from '../core/input_composer'
 
 export class RenderPromptModal extends RenderBox implements Popup {
   static override debugTypeName = 'RenderPromptModal'
@@ -89,7 +91,14 @@ export class RenderPromptModal extends RenderBox implements Popup {
       },
     })
     this._field.parent = this
-    this._fadeAnim = new AnimationController({ duration: DefaultThemeMotion.normalDuration, curve: Curves.easeOut })
+    // Route dialog keys before the text session. Printable keys, including
+    // a space in the field, remain with the editor.
+    this.addKeyboardEventListener('keydown', event => {
+      if (event.isComposing || event.defaultPrevented || !this.visible ||
+          PopupManager.instance.current !== this || InputComposer.activeComposing) return
+      this._routeDialogKey(event)
+    }, { capture: true })
+    this._fadeAnim = createInteractionTransition(() => PopupManager.instance.contextFor(this), 'normalDuration', { duration: DefaultThemeMotion.normalDuration, curve: Curves.easeOut })
     this._fadeAnim.addListener(() => PopupManager.instance.requestPaint())
     // Visibility can traverse children; publish it only after the field exists.
     this.visible = opts.visible ?? false
@@ -148,17 +157,21 @@ export class RenderPromptModal extends RenderBox implements Popup {
   }
 
   onEscape(event: KeyboardEvent): boolean {
-    event.preventDefault()
-    this.hide(null)
-    return true
+    if (isImeCompositionKey(event) || InputComposer.activeComposing) return true
+    return this._routeDialogKey(event)
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (!this.visible || isImeCompositionKey(event)) return false
-    const layout = this._layout(PopupManager.instance.context)
-    if (this._scroller.key(event, layout)) return true
+    if (!this.visible || isImeCompositionKey(event) || InputComposer.activeComposing) return false
+    if (event.key === 'PageDown' || event.key === 'PageUp')
+      return this._scroller.key(event, this._layout(PopupManager.instance.context))
+    return this._routeDialogKey(event)
+  }
+
+  private _routeDialogKey(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'preventDefault'>): boolean {
     if (event.key === 'Tab') {
       event.preventDefault()
+      const layout = this._layout(PopupManager.instance.context)
       const count = this.buttons.length + 1
       this._focusIndex = ((this._focusIndex + 1 + (event.shiftKey ? -1 : 1) + count) % count) - 1
       if (this._focusIndex < 0) {
@@ -182,7 +195,7 @@ export class RenderPromptModal extends RenderBox implements Popup {
   }
 
   onWheel(event: WheelPointerEvent, context = PopupManager.instance.context): boolean {
-    this._scroller.wheel(event, this._layout(context))
+    this._scroller.wheel(event, this._layout(context), this, context)
     return true
   }
 

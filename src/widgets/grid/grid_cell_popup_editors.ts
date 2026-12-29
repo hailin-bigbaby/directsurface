@@ -1,3 +1,4 @@
+import { runCleanupSteps } from '../../core/disposable'
 import type { PopupAnchorTarget } from '../../core/popup_anchor'
 import { DatePickerPopup } from '../date_picker'
 import { parseISOCalendarDate, type CalendarDate } from '../calendar_date'
@@ -211,12 +212,14 @@ export class GridCellPopupEditors<T extends Record<string, any> = any> {
   }
 
   dispose(): void {
-    this._dropdownPopup.dispose()
-    this._dropdownGridPopup.dispose()
-    this._datePickerPopup.dispose()
-    this._dropTreePopup.close()
-    this._dropTreeGridPopup.close()
-    this._activeSessionToken = null
+    runCleanupSteps([
+      () => this._dropdownPopup.dispose(),
+      () => this._dropdownGridPopup.dispose(),
+      () => this._datePickerPopup.dispose(),
+      () => this._dropTreePopup.close(),
+      () => this._dropTreeGridPopup.close(),
+      () => { this._activeSessionToken = null },
+    ])
   }
 
   private _openLookupPopup(

@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PipelineOwner } from '../core/render_object'
 import { PaintContext } from '../rendering/paint_context'
+import { DrawList } from '../rendering/draw_list'
+import { GraphiteDarkTheme, SilverLightTheme } from '../theme/modern_theme'
+import { deriveSelectionSurface } from '../theme/selection_style'
+import { paintTreeHierarchy, treeNodeSlots } from './tree_surface'
 import { KeyboardBindingController } from '../core/keyboard_binding_controller'
 import { FocusManager } from '../core/focus_manager'
 import { TextMeasurer } from '../core/text_measurer'
@@ -78,6 +82,97 @@ function paintTree(
   tree.paint(new PaintContext(ctx, theme), { x: 0, y: 0 })
   return { fillStyles, strokeStyles, textStyles, lineSegments }
 }
+
+describe('polished tree rows', () => {
+  it('keeps guides outside the selection and neutralizes the row when focus leaves', () => {
+    const surface = vi.spyOn(DrawList.prototype, 'fillAndStrokeRect')
+    try {
+      for (const theme of [SilverLightTheme, GraphiteDarkTheme]) {
+        const tree = new RenderTreeView({
+          roots: [{ key: 'root', label: 'src', children: makeRoots(1) }],
+          defaultExpandedKeys: ['root'],
+        })
+        tree.selectedKey = 'node-0'
+        layout(tree, 280, 100, theme)
+        tree.focusIn()
+        surface.mockClear()
+        const { lineSegments } = paintTree(tree, theme)
+        const row = surface.mock.calls.find(call => call[5] === theme.focusBorder)!
+        expect(row).toBeDefined()
+        expect(row[0]).toBeGreaterThan(tree.indentWidth)
+        expect(row[0] + row[2]).toBeLessThan(280)
+        expect(row[8]?.sheen).toBeDefined()
+        expect(lineSegments.some(([x, y, endX, endY]) => x === endX && x < row[0] && endY > y)).toBe(true)
+        tree.focusOut()
+        const inactive = deriveSelectionSurface(theme, true, false, false)!
+        expect(paintTree(tree, theme).fillStyles).toContain(colorToCSS(inactive.fill))
+        expect(tree.selectedKey).toBe('node-0')
+        tree.dispose()
+      }
+    } finally {
+      surface.mockRestore()
+    }
+  })
+
+  it('limits automatic dividers to check trees and pickers, indenting sibling boundaries only', () => {
+    for (const mode of ['check', 'picker', 'navigation'] as const) {
+      const tree = new RenderTreeView({
+        pickerRows: mode === 'picker', selectionMode: mode === 'check' ? 'check' : 'single',
+        roots: [{ key: 'root', label: 'Root', children: makeRoots(2) }, { key: 'last', label: 'Last' }],
+        defaultExpandedKeys: ['root'], lineStyle: 'none',
+      })
+      layout(tree, 220, 180, SilverLightTheme)
+      const lines = paintTree(tree, SilverLightTheme).lineSegments.filter(([x, y, end, bottom]) => y === bottom && end - x > 120)
+      if (mode === 'navigation') expect(lines).toHaveLength(0)
+      else {
+        expect(lines).toHaveLength(3)
+        expect(lines[1]![0] - lines[0]![0]).toBe(tree.indentWidth)
+        expect(lines[2]![0]).toBe(lines[0]![0])
+      }
+      tree.dispose()
+    }
+  })
+
+  it('aligns mixed sibling slots and ends branches at the last visible child', () => {
+    const tree = new RenderTreeView({ selectionMode: 'check', defaultExpandedKeys: ['a', 'b'], roots: [
+      { key: 'a', label: 'A', children: [
+        { key: 'leaf', label: 'Leaf' },
+        { key: 'b', label: 'B', checkable: false, icon: 'folder', children: [{ key: 'c', label: 'C' }] },
+      ] },
+    ] })
+    layout(tree, 300, 160, SilverLightTheme)
+    const [, leaf, branch, child] = (tree as any)._flatNodes
+    const row = (node: unknown) => (tree as any)._rowLayout(node, 0, 0, SilverLightTheme)
+    expect(row(leaf).textX).toBe(row(branch).textX)
+    expect(row(branch).checkboxRect).toBeNull()
+    const line = vi.fn()
+    const style = deriveTreeStyle(SilverLightTheme)
+    const draw = (node: typeof branch) => paintTreeHierarchy({ line } as unknown as DrawList, node,
+      0, 26, style.indentWidth, row(node).arrowX, style, 'branch')
+    draw(branch)
+    expect(line.mock.calls[0]!.slice(0, 4)).toEqual([row(leaf).arrowX - style.indentWidth, 0,
+      row(leaf).arrowX - style.indentWidth, 13])
+    line.mockClear()
+    draw(child)
+    expect(line).toHaveBeenCalledTimes(2)
+    expect(line.mock.calls[0]![0]).toBe(row(branch).arrowX)
+    tree.dispose()
+  })
+
+  it('reserves separate checkbox and arrow hit areas with aligned child icons', () => {
+    for (const before of [false, true]) {
+      const parent = treeNodeSlots(10, 4, 26, 18, 16, 5, before)
+      const sibling = treeNodeSlots(10, 4, 26, 18, 16, 5, before, false)
+      expect(sibling.checkboxRect).toBeNull()
+      expect(parent.iconX).toBe(sibling.iconX)
+      expect(parent.arrowX).toBe(sibling.arrowX)
+      expect(parent.iconX).toBe(49)
+      if (before) expect(parent.checkboxRect!.x + 16).toBeLessThan(parent.arrowLeft)
+      else expect(parent.checkboxRect!.x).toBe(parent.arrowX + 9)
+    }
+    expect(treeNodeSlots(10, 4, 4, 18, 16, 5, false).checkboxRect).toBeNull()
+  })
+})
 
 function paintTreeTextValues(tree: RenderTreeView, theme = ImGuiDarkTheme): string[] {
   const textValues: string[] = []
@@ -250,7 +345,8 @@ describe('RenderTreeView virtualization and scrolling', () => {
       tree.onWheel({ pointerId: 0, position: { x: 10, y: 10 }, type: 'wheel', deltaX: 0, deltaY: 1 })
     }
 
-    const maxScrollY = Math.max(0, tree.debugState().totalContentH - 50)
+    const { totalContentH, viewportHeight } = tree.debugState()
+    const maxScrollY = Math.max(0, totalContentH - viewportHeight)
     expect(tree.debugState().scrollY).toBe(maxScrollY)
 
     for (let i = 0; i < 20; i++) {
@@ -262,7 +358,8 @@ describe('RenderTreeView virtualization and scrolling', () => {
 
   it('does not consume wheel when the tree does not overflow', () => {
     const tree = new RenderTreeView({ roots: makeRoots(2) })
-    layout(tree)
+    layout(tree, 160, ImGuiDarkTheme.dataRowHeight * 2)
+    expect(tree.debugState().showVBar).toBe(false)
 
     const consumed = tree.onWheel({
       pointerId: 0,
@@ -304,7 +401,8 @@ describe('RenderTreeView virtualization and scrolling', () => {
 
   it('does not consume horizontal wheel input in a vertical tree', () => {
     const tree = new RenderTreeView({ roots: makeRoots(20) })
-    layout(tree)
+    layout(tree, 180, 50)
+    expect(tree.debugState().showHBar).toBe(false)
 
     expect(tree.onWheel({
       pointerId: 0,
@@ -535,21 +633,6 @@ describe('RenderTreeView context menus and painted targets', () => {
     tree.dispose()
   })
 
-  it('can open a context menu without changing the current selection', () => {
-    const menu = vi.fn(() => true)
-    const tree = new RenderTreeView({
-      roots: [{ key: 'first', label: 'First' }, { key: 'second', label: 'Second' }],
-      selectOnContextMenu: false,
-      onContextMenuRequest: menu,
-    })
-    tree.selectedKey = 'second'
-    layout(tree, 160, 80)
-    expect(tree.onContextMenu({ x: 8, y: 10 })).toBe(true)
-    expect(menu).toHaveBeenCalledWith(expect.objectContaining({ node: expect.objectContaining({ key: 'first' }) }))
-    expect(tree.selectedKey).toBe('second')
-    tree.dispose()
-  })
-
   it('focuses and selects a pointer target without toggling its arrow', () => {
     const requests: unknown[] = []
     const onSelect = vi.fn()
@@ -668,7 +751,7 @@ describe('RenderTreeView theme contexts', () => {
     tree.markNeedsLayout()
     owner.flushLayout()
 
-    expect(tree.debugState().rowHeight).toBe(nextTheme.fontSize + nextTheme.framePadding * 1.5)
+    expect(tree.debugState().rowHeight).toBe(nextTheme.dataRowHeight)
     expect(tree.debugState().indentWidth).toBe(nextTheme.fontSize + 4)
 
     tree.dispose()
@@ -679,7 +762,7 @@ describe('RenderTreeView theme contexts', () => {
     layout(tree, 160, 80, ImGuiDarkTheme)
     const before = tree.debugState()
 
-    layout(tree, 160, 80, { ...ImGuiLightTheme, fontSize: ImGuiLightTheme.fontSize + 2 })
+    layout(tree, 160, 80, { ...ImGuiLightTheme, fontSize: ImGuiLightTheme.fontSize + 2, dataRowHeight: before.rowHeight + 4 })
     const after = tree.debugState()
 
     expect(after.rowHeight).toBeGreaterThan(before.rowHeight)
@@ -696,6 +779,7 @@ describe('RenderTreeView theme contexts', () => {
     const style = deriveTreeStyle(ImGuiLightTheme)
     layout(tree, 140, 80, ImGuiLightTheme)
     tree.selectedKey = 'leaf'
+    expect(paintTree(tree, ImGuiLightTheme).strokeStyles).toContain(colorToCSS(resolveTextColor(style.arrowText, 'normal')))
     ;(tree as any)._hoveredKey = 'root'
     ;(tree as any)._focused = true
     ;(tree as any)._focusedIndex = 0
@@ -705,7 +789,7 @@ describe('RenderTreeView theme contexts', () => {
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.rowBg, 'hovered')))
     expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.rowBg, 'selected')))
     expect(painted.strokeStyles).toContain(colorToCSS(resolveBgColor(style.rowBorder, 'focused')))
-    expect(painted.strokeStyles).toContain(colorToCSS(resolveTextColor(style.arrowText, 'normal')))
+    expect(painted.strokeStyles).toContain(colorToCSS(resolveTextColor(style.arrowText, 'hovered')))
     expect(painted.textStyles).toContain(colorToCSS(resolveTextColor(style.labelText, 'selected')))
 
     tree.dispose()
@@ -774,6 +858,7 @@ describe('RenderTreeView theme contexts', () => {
 
   it('paints hierarchy connector lines for nested visible nodes', () => {
     const tree = new RenderTreeView({
+      lineStyle: 'branch',
       roots: [{
         key: 'root',
         label: 'Root',
@@ -939,7 +1024,7 @@ describe('RenderTreeView keyboard semantics', () => {
     })
     layout(tree, 160, 80)
 
-    tree.onDoubleClick({ x: 40, y: 25 })
+    tree.onDoubleClick({ x: 40, y: tree.debugState().rowHeight * 1.5 })
 
     expect(tree.selectedKey).toBe('node-1')
     expect(onActivate).toHaveBeenCalledOnce()
@@ -1090,7 +1175,7 @@ describe('RenderTreeView check mode', () => {
     })
     layout(tree, 180, 80)
 
-    tree.onPointerDown({ pointerId: 0, position: { x: 30, y: 5 }, type: 'down' })
+    tree.onPointerDown({ pointerId: 0, position: { x: 30, y: tree.debugState().rowHeight / 2 }, type: 'down' })
 
     expect(tree.checkedKeys).toEqual(['leaf-a', 'leaf-b'])
     expect(tree.halfCheckedKeys).toEqual([])
@@ -1145,7 +1230,7 @@ describe('RenderTreeView check mode', () => {
     })
     layout(tree, 180, 80)
 
-    tree.onPointerDown({ pointerId: 0, position: { x: 80, y: 25 }, type: 'down' })
+    tree.onPointerDown({ pointerId: 0, position: { x: 80, y: tree.debugState().rowHeight * 1.5 }, type: 'down' })
     window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }))
 
     expect(tree.checkedKeys).toEqual(['leaf-a'])
@@ -1170,7 +1255,7 @@ describe('RenderTreeView check mode', () => {
     })
     layout(tree, 180, 80)
 
-    tree.onPointerDown({ pointerId: 0, position: { x: 80, y: 25 }, type: 'down' })
+    tree.onPointerDown({ pointerId: 0, position: { x: 80, y: tree.debugState().rowHeight * 1.5 }, type: 'down' })
     window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }))
 
     expect(tree.checkedKeys).toEqual(['leaf-a'])
@@ -1667,3 +1752,18 @@ describe('TreeView owned check navigation', () => {
     parent.dispose()
   })
 })
+
+  it('can open a context menu without changing the current selection', () => {
+    const menu = vi.fn(() => true)
+    const tree = new RenderTreeView({
+      roots: [{ key: 'first', label: 'First' }, { key: 'second', label: 'Second' }],
+      selectOnContextMenu: false,
+      onContextMenuRequest: menu,
+    })
+    tree.selectedKey = 'second'
+    layout(tree, 160, 80)
+    expect(tree.onContextMenu({ x: 8, y: 10 })).toBe(true)
+    expect(menu).toHaveBeenCalledWith(expect.objectContaining({ node: expect.objectContaining({ key: 'first' }) }))
+    expect(tree.selectedKey).toBe('second')
+    tree.dispose()
+  })

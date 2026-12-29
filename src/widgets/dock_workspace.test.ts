@@ -823,6 +823,7 @@ describe('RenderDockWorkspace', () => {
     const workspace = new RenderDockWorkspace({ manager: new DockWindowManager() })
     const style = deriveDockWorkbenchStyle(ImGuiDarkTheme)
     const dl = {
+      theme: ImGuiDarkTheme, fillAndStrokeRect: vi.fn(), outerShadow: vi.fn(),
       fillRect: vi.fn(),
       strokeRect: vi.fn(),
       line: vi.fn(),
@@ -836,9 +837,8 @@ describe('RenderDockWorkspace', () => {
     }
 
     ;(workspace as any)._paintDropPreview(dl, target, style)
-    expect(dl.fillRect).toHaveBeenCalledWith(20, 10, 80, 40, style.dropPreviewBg, 3)
-    expect(dl.strokeRect).toHaveBeenCalledWith(20, 10, 80, 40, style.dropPreviewBorder, 1, 3)
-
+    expect(dl.fillAndStrokeRect.mock.calls[0]!.slice(0, 4)).toEqual([20, 10, 80, 40])
+    dl.fillAndStrokeRect.mockClear()
     dl.fillRect.mockClear()
     dl.strokeRect.mockClear()
     ;(workspace as any)._paintDockGuideButton(dl, {
@@ -850,9 +850,10 @@ describe('RenderDockWorkspace', () => {
       guideRect: { x: 40, y: 30, width: 36, height: 36 },
     }, true, style)
 
-    expect(dl.fillRect).toHaveBeenNthCalledWith(1, 40, 30, 36, 36, style.guideShadowActiveBg, 5)
-    expect(dl.fillRect).toHaveBeenNthCalledWith(2, 40, 29, 36, 36, style.guideButtonActiveBg, 5)
-    expect(dl.strokeRect).toHaveBeenCalledWith(40, 29, 36, 36, style.guideButtonActiveBorder, 2, 5)
+    expect(dl.fillAndStrokeRect.mock.calls[0]!.slice(0, 6)).toEqual([
+      40, 30, 36, 36, ImGuiDarkTheme.accentPrimary, ImGuiDarkTheme.focusBorder,
+    ])
+    expect(dl.line).toHaveBeenCalled()
   })
 
   it('uses workspace guides to split the whole root layout', () => {

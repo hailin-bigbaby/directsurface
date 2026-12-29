@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AnimationClock } from '../animation/animation_clock'
 import { OverlayInvalidator } from '../core/overlay_invalidator'
 import { PopupManager } from '../core/popup_manager'
 import { deriveNotificationStyle } from '../theme/component_styles'
@@ -20,6 +21,52 @@ afterEach(() => {
 })
 
 describe('NotificationManager lifecycle', () => {
+  it('skips a tall retry without deleting either it or the shorter message and restores it after resize', () => {
+    const manager = new NotificationManager()
+    const viewport = { width: 500, height: 110, dpr: 1 }
+    setPopupTestContext(ImGuiDarkTheme, viewport)
+    const short = manager.notify({ type: 'success', title: 'Saved' })
+    const tall = manager.notify({ type: 'error', title: 'Retry', message: 'Network error',
+      action: { label: 'Retry', onInvoke: vi.fn() } })
+    const sync = () => manager.hitTest({ x: 0, y: 0 }, PopupManager.instance.context)
+    sync()
+    const surface = (manager as any)._notificationSurface
+    expect(surface._cards).toHaveLength(1)
+    expect(surface._cards[0].entry.id).toBe(short.id)
+    expect(tall.closed).toBe(false)
+    viewport.height = 500
+    sync()
+    expect(surface._cards).toHaveLength(2)
+    expect(surface._cards[0].entry.id).toBe(tall.id)
+    manager.dispose()
+  })
+
+  it('moves the real hit rectangle with the stack and releases the clock', () => {
+    const clock = new AnimationClock()
+    PopupManager.instance.setContextProvider(() => ({ animationClock: clock, theme: ImGuiDarkTheme,
+      viewport: { width: 800, height: 600, dpr: 1 } }))
+    const manager = new NotificationManager()
+    const add = (title: string) => {
+      manager.notify({ type: 'error', title })
+      manager.hitTest({ x: 0, y: 0 }, PopupManager.instance.context)
+    }
+    add('First')
+    clock.tick(0)
+    clock.tick(500)
+    const surface = (manager as any)._notificationSurface
+    const card = surface._cards[0]
+    const top = card.offset.y
+    add('Second')
+    clock.tick(510)
+    clock.tick(545)
+    expect(card.offset.y).toBeGreaterThan(top)
+    expect(surface.notificationAt({ x: card.globalOffset.x + 12, y: card.globalOffset.y + 10 })).toBe(card.entry.id)
+    clock.tick(1000)
+    expect(card.offset.y).toBe(top + surface._cards[0].size.height + manager.cardSpacing)
+    manager.dispose()
+    expect(clock.subscriberCount).toBe(0)
+  })
+
   it('auto-closes and removes notifications with disposable timers', () => {
     vi.useFakeTimers()
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))

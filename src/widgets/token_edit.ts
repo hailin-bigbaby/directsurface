@@ -27,9 +27,9 @@ import {
   type TextInputStyleTokens,
 } from '../theme/component_styles'
 import type { ResolvedTheme } from '../theme/theme'
-import { measureChipLayout, paintChip } from './chip'
+import { measureChipLayout, paintChip, type ChipTone } from './chip'
 import { DropdownPopup, type DropdownOption } from './dropdown'
-import type { FormFieldRect, FormFieldStatus } from './form_field_shell'
+import { fieldInlineGap, type FormFieldRect, type FormFieldStatus } from './form_field_shell'
 import { RenderTextBox } from './text_field'
 import {
   ValueEditorEventEmitter,
@@ -37,7 +37,7 @@ import {
   type ValueEditorValueChangeListener,
 } from './value_editor'
 
-export interface TokenEditOption extends DropdownOption {}
+export interface TokenEditOption extends DropdownOption { tone?: ChipTone }
 
 export interface TokenEditToken {
   value: string
@@ -45,6 +45,7 @@ export interface TokenEditToken {
 }
 
 export interface RenderTokenEditOptions extends RenderBoxOptions {
+  frameless?: boolean
   options?: TokenEditOption[]
   values?: string[]
   placeholder?: string
@@ -57,6 +58,8 @@ export interface RenderTokenEditOptions extends RenderBoxOptions {
   readonly?: boolean
   status?: FormFieldStatus
   maxVisibleItems?: number
+  /** Suggestions follow the field width by default. Set a numeric limit to override it. */
+  maxPopupWidth?: number
 }
 
 interface TokenChipLayout {
@@ -99,6 +102,8 @@ class TokenTextBox extends RenderTextBox implements InteractiveRenderObject {
     })
   }
 
+  protected override get frameless(): boolean { return this._tokenEdit.frameless }
+
   override focusIn(): void {
     super.focusIn()
     this._tokenEdit.handleInputFocus()
@@ -108,21 +113,30 @@ class TokenTextBox extends RenderTextBox implements InteractiveRenderObject {
     return false
   }
 
+  // Share only within one paint. Focus, font or value changes never reuse stale hit geometry.
+  private _paintChips?: ReturnType<RenderTokenEdit['resolveChipLayout']>
+
+  override performPaint(context: PaintContext, offset: Offset): void {
+    const previous = this._paintChips
+    this._paintChips = this._tokenEdit.resolveChipLayout(this.resolvedTheme, this.size.height)
+    try { super.performPaint(context, offset) }
+    finally { this._paintChips = previous }
+  }
+
   protected override leadingContentWidth(style: TextInputStyleTokens, fieldHeight: number): number {
-    return this._tokenEdit.resolveChipLayout(this.themeForLayoutMetrics(), fieldHeight, style).width
+    return this._paintChips?.width ?? this._tokenEdit.resolveChipLayout(this.resolvedTheme, fieldHeight, style).width
   }
 
   protected override paintLeadingContent(context: PaintContext, rect: FormFieldRect | null): void {
     if (!rect) return
-    const layout = this._tokenEdit.resolveChipLayout(
-      context.theme,
-      rect.h + this._tokenEdit.fieldVerticalPadding(context.theme) * 2,
-    )
+    const layout = this._paintChips
+    if (!layout) return
     const y = rect.y + (rect.h - layout.height) / 2
     for (const chip of layout.chips) {
       const overflow = chip.value === null
       paintChip(context, {
         label: chip.label,
+        tone: chip.value === null ? undefined : this._tokenEdit.toneFor(chip.value),
         rect: {
           x: rect.x + chip.x,
           y,
@@ -321,6 +335,7 @@ export class RenderTokenEdit extends RenderBox implements
   private _splitOnEnter: boolean
   private _onChange?: (values: string[], tokens: TokenEditToken[]) => void
   private _maxVisibleItems: number
+  private readonly _maxPopupWidth?: number
   private _syncingPopup = false
   private _suppressPopupSync = false
   private _suppressEditorBlur = false
@@ -332,8 +347,15 @@ export class RenderTokenEdit extends RenderBox implements
     readonly TokenEditToken[]
   >()
 
+  readonly frameless: boolean
+
+  toneFor(value: string): ChipTone | undefined {
+    return this._options.find(option => option.value === value)?.tone
+  }
+
   constructor(options: RenderTokenEditOptions = {}) {
     super(options)
+    this.frameless = options.frameless ?? false
     this._options = [...(options.options ?? [])]
     this._allowCustomTokens = options.allowCustomTokens ?? false
     this._maxTokens = normalizeMaxTokens(options.maxTokens)
@@ -345,6 +367,7 @@ export class RenderTokenEdit extends RenderBox implements
       : DEFAULT_TOKEN_SEPARATORS
     this._onChange = options.onChange
     this._maxVisibleItems = Math.max(1, Math.floor(options.maxVisibleItems ?? 8))
+    this._maxPopupWidth = Number.isFinite(options.maxPopupWidth) ? options.maxPopupWidth : undefined
     this._input = new TokenTextBox(this, {
       placeholder: this._values.length > 0 ? '' : this._placeholder,
       disabled: options.disabled ?? false,
@@ -628,32 +651,41 @@ export class RenderTokenEdit extends RenderBox implements
     fieldHeight: number,
     style: TextInputStyleTokens = deriveTextInputStyle(theme),
   ): { chips: TokenChipLayout[]; width: number; height: number } {
-    const chipHeight = Math.min(fieldHeight, Math.max(18, Math.min(fieldHeight - 6, style.lineHeight)))
-    const available = Math.max(
-      0,
-      this._input.size.width - style.padding * 2 - MINIMUM_QUERY_WIDTH - TOKEN_GAP,
-    )
-    if (available <= 0 || this._values.length === 0) {
+    const chipHeight = this.frameless ? Math.max(0, fieldHeight - 4)
+      : Math.min(fieldHeight, Math.max(18, Math.min(fieldHeight - 6, style.lineHeight)))
+    // Focusing a remove button must not move it between pointer down and up.
+    if (!this._values.length) return { chips: [], width: 0, height: chipHeight }
+    const queryWidth = this.query
+      ? Math.min(MINIMUM_QUERY_WIDTH, Math.max(style.fontSize * 2, this.query.length * style.fontSize))
+      : style.fontSize
+    const available = Math.max(0, this._input.size.width - style.padding * 2 - queryWidth - fieldInlineGap(style))
+    if (available <= 0) {
       return { chips: [], width: 0, height: chipHeight }
     }
 
-    const tokens = this.tokens
     const chips: TokenChipLayout[] = []
     let cursor = 0
     let hiddenCount = 0
-    const overflowWidth = (count: number) =>
-      measureChipLayout(theme, `+${count}`, { height: chipHeight }).width
+    // Reserve a stable count slot across fractional glyph advances on Canvas and Skia.
+    const overflowWidth = (count: number) => Math.max(Math.ceil(style.fontSize * 2.6),
+      measureChipLayout(theme, `+${count}`, { height: chipHeight }).width)
 
-    for (let index = 0; index < tokens.length; index += 1) {
-      const token = tokens[index]!
-      const metrics = measureChipLayout(theme, token.label, {
+    for (let index = 0; index < this._values.length; index += 1) {
+      const token = this._resolveToken(this._values[index]!)
+      let metrics = measureChipLayout(theme, token.label, {
         removable: !this.disabled && !this.readonly,
         height: chipHeight,
       })
-      const remaining = tokens.length - index - 1
+      const remaining = this._values.length - index - 1
       const reserve = remaining > 0 ? overflowWidth(remaining) + TOKEN_GAP : 0
+      const room = available - reserve
+      if (index === 0 && metrics.width > room && room >= style.fontSize * 4.5) {
+        const shrink = metrics.width - room
+        metrics = { ...metrics, width: room, removeRect: metrics.removeRect
+          ? { ...metrics.removeRect, x: metrics.removeRect.x - shrink } : null }
+      }
       if (cursor + metrics.width + reserve > available) {
-        hiddenCount = tokens.length - index
+        hiddenCount = this._values.length - index
         break
       }
       chips.push({
@@ -807,7 +839,7 @@ export class RenderTokenEdit extends RenderBox implements
       return
     }
     if (this._popup.visible) {
-      this._popup.updateOptions(suggestions, suggestions[0]!.value)
+      this._popup.updateOptions(suggestions, null)
       this._input.markNeedsPaint()
       return
     }
@@ -815,10 +847,11 @@ export class RenderTokenEdit extends RenderBox implements
     try {
       this._popup.open({
         options: suggestions,
-        selectedValue: suggestions[0]!.value,
+        selectedValue: null,
         anchor: this,
         searchable: false,
         maxVisibleItems: this._maxVisibleItems,
+        maxPopupWidth: this._maxPopupWidth ?? 'anchor',
         keepOpenOnAnchorPointerDown: true,
         onSelect: value => {
           this._addTokens([value])

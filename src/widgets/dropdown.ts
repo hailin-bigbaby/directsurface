@@ -1,3 +1,5 @@
+import { paintFocusOutline } from '../rendering/focus_ring'
+import { deriveComponentPolicy } from '../theme/component_policy'
 import { isImeCompositionKey } from '../core/keyboard_event'
 // Dropdown/Select: 下拉选择组件
 // 架构：触发器（RenderComboBox）+ 独立弹出层（DropdownPopup）
@@ -27,7 +29,6 @@ import {
   resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
-import type { TextInputStyleTokens } from '../theme/component_styles'
 import { constrainSize, RenderObject } from '../core/render_object'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { HitTestResult, isPrimaryPointerButton, type PointerEvent as PopupPointerEvent, type WheelPointerEvent } from '../gestures/hit_test'
@@ -55,12 +56,12 @@ import {
   type ValueEditorValueChangeListener,
 } from './value_editor'
 import {
-  layoutFormFieldInlineContent,
   formFieldPaintContext,
+  pointInField,
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
-import { paintTriggerFieldShell } from './trigger_field_shell'
+import { layoutDropdownTrigger, paintTriggerFieldShell, triggerPaintBounds } from './trigger_field_shell'
 
 export interface DropdownOption {
   value: string
@@ -99,12 +100,14 @@ export function resolveDropdownPopupLayout(opts: {
   const viewportX = Number.isFinite(viewport.x) ? viewport.x : 0
   const viewportY = Number.isFinite(viewport.y) ? viewport.y : 0
   const viewportMaxW = Math.max(48, viewportW - DROPDOWN_POPUP_VIEWPORT_PADDING * 2)
-  const configuredMaxW = Math.max(48, opts.maxPopupWidth ?? DEFAULT_DROPDOWN_POPUP_MAX_WIDTH)
-  const w = Math.min(
-    Math.max(48, opts.anchorRect.w, opts.minPopupWidth ?? 0, opts.desiredWidth),
-    viewportMaxW,
-    configuredMaxW,
-  )
+  const mode = deriveComponentPolicy(opts.context.theme).popupWidth
+  const anchor = opts.anchorRect.w
+  const content = opts.desiredWidth
+  const preferred = mode === 'anchor' ? anchor : mode === 'content' ? content : Math.max(anchor, content)
+  const automaticLimit = mode === 'content' ? DEFAULT_DROPDOWN_POPUP_MAX_WIDTH
+    : Math.max(anchor, DEFAULT_DROPDOWN_POPUP_MAX_WIDTH)
+  const w = Math.min(Math.max(48, opts.minPopupWidth ?? 0, preferred),
+    viewportMaxW, Math.max(48, opts.maxPopupWidth ?? automaticLimit))
   let x = opts.anchorRect.x
   if (x + w > viewportX + viewportW - DROPDOWN_POPUP_VIEWPORT_PADDING) {
     x = viewportX + viewportW - DROPDOWN_POPUP_VIEWPORT_PADDING - w
@@ -149,8 +152,8 @@ export class DropdownPopup extends PopupShell {
   private _searchable = false
   private _maxVisibleItems = 8
   private _minPopupWidth?: number
-  private _maxPopupWidth?: number
-  private _selectedValue = ''
+  private _maxPopupWidth?: number | 'anchor'
+  private _selectedValue: string | null = null
   private _clearable = false
   private _keepOpenOnAnchorPointerDown = false
   private readonly _rowsScroll = new OptionRowScroll(
@@ -201,12 +204,13 @@ export class DropdownPopup extends PopupShell {
 
   open(opts: {
     options: DropdownOption[]
-    selectedValue: string
+    /** null opens a suggestion list with keyboard focus but no committed selection. */
+    selectedValue: string | null
     anchor: PopupAnchor
     searchable: boolean
     maxVisibleItems: number
     minPopupWidth?: number
-    maxPopupWidth?: number
+    maxPopupWidth?: number | 'anchor'
     clearable?: boolean
     keepOpenOnAnchorPointerDown?: boolean
     ownerInput?: boolean
@@ -238,7 +242,9 @@ export class DropdownPopup extends PopupShell {
     this._ownerInput = opts.ownerInput ?? false; this._candidateActivated = false
     this._searchText = ''
     this._hoveredValue = ''
-    this._keyboardIndex = this._filteredOptions.findIndex(o => o.value === opts.selectedValue)
+    this._keyboardIndex = opts.selectedValue === null
+      ? this._firstEnabledIndex()
+      : this._filteredOptions.findIndex(o => o.value === opts.selectedValue)
     this._rowsScroll.offset = 0
     this._scrollToKeyboard()
     this.openPopup({ owner: resolvePopupAnchorTarget(opts.anchor), ...(this._ownerInput ? { interactionMode: 'nonmodal' as const } : {}) })
@@ -436,7 +442,7 @@ export class DropdownPopup extends PopupShell {
     const dropdownStyle = deriveDropdownStyle(context.theme)
     const scrollbarStyle = deriveScrollbarStyle(context.theme)
     const scrollbarReserve = hasScrollbar ? scrollbarStyle.gutterSize + 6 : 0
-    const checkReserve = this._optionCheckSize(dropdownStyle.itemHeight) + 8
+    const checkReserve = this._selectedValue === null ? 0 : this._optionCheckSize(dropdownStyle.itemHeight) + 8
     return Math.max(0, rect.w - dropdownStyle.padding * 4 - checkReserve - scrollbarReserve)
   }
 
@@ -515,7 +521,7 @@ export class DropdownPopup extends PopupShell {
   }
 
   private _canClearSelectedOption(): boolean {
-    return this._clearable && this._selectedValue.length > 0
+    return this._clearable && !!this._selectedValue
   }
 
   private _activeIndex(): number {
@@ -570,7 +576,7 @@ export class DropdownPopup extends PopupShell {
     const scrollbarReserve = this._filteredOptions.length > this._maxVisibleItems
       ? deriveScrollbarStyle(context.theme).gutterSize + 6
       : 0
-    const checkReserve = this._optionCheckSize(itemH) + 8
+    const checkReserve = this._selectedValue === null ? 0 : this._optionCheckSize(itemH) + 8
     return resolveDropdownPopupLayout({
       context,
       anchorRect,
@@ -580,7 +586,7 @@ export class DropdownPopup extends PopupShell {
       rowHeight: itemH,
       extraHeight: searchH + popupStyle.padding * 2 + (this._filteredOptions.length === 0 && this._emptyText ? itemH : 0),
       minPopupWidth: this._minPopupWidth,
-      maxPopupWidth: this._maxPopupWidth,
+      maxPopupWidth: this._maxPopupWidth === 'anchor' ? anchorRect.w : this._maxPopupWidth,
     })
   }
 
@@ -742,7 +748,7 @@ export class DropdownPopup extends PopupShell {
     if (!this.visible || !this.hitTest(event.position, context)) return false
     const maxScroll = this._rowsScroll.max()
     if (maxScroll <= 0 || event.deltaY === 0) return false
-    this._rowsScroll.wheel(event.deltaY)
+    this._rowsScroll.wheel(event, deriveDropdownStyle(context.theme).itemHeight)
     return true
   }
 
@@ -821,7 +827,7 @@ export class DropdownPopup extends PopupShell {
       }
 
       if (isKbSelected && !opt.disabled && itemW > 2 && itemDrawH > 2) {
-        dl.strokeRect(itemX, itemY, itemW, itemDrawH, context.theme.focusBorder, 1.5, dropdown.itemRadius)
+        paintFocusOutline(dl, context.theme, itemX, itemY, itemW, itemDrawH, context.theme.focusBorder, dropdown.itemRadius)
       }
       const textColor = resolveTextColor(dropdown.itemText, itemState)
       const fontWeight = isSelected && !opt.disabled ? 500 : undefined
@@ -908,6 +914,7 @@ export class RenderComboBox extends RenderBox implements
   Focusable,
   GestureArenaMember,
   ValueEditor<string, ComboBoxValueChangeReason, DropdownOption | null> {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   static override debugTypeName = 'RenderComboBox'
   private _options: DropdownOption[]
   private _value: string
@@ -933,6 +940,7 @@ export class RenderComboBox extends RenderBox implements
   private readonly _textInput = new TextInputController({ source: this, onInvalidate: () => this.markNeedsPaint() })
   private readonly _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
+    getFont: () => deriveDropdownStyle(this.themeForLayoutMetrics()),
     getDisplayText: () => this._displayText(),
     measureText: text => this._measureText(text),
     getViewportWidth: () => this._triggerLayout().valueRect.w,
@@ -941,7 +949,7 @@ export class RenderComboBox extends RenderBox implements
   private readonly _searchSession = new SearchFieldSession({
     input: this._textInput,
     line: this._singleLineInput,
-    hit: point => this._hitField(point),
+    hit: point => pointInField(this, point),
     enabled: () => !this.disabled && !this.readonly,
     disposed: () => this._disposed,
     searchable: () => this.searchable,
@@ -1163,6 +1171,9 @@ export class RenderComboBox extends RenderBox implements
     const dropdown = deriveDropdownStyle(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, w, {
+      editable: this.searchable,
+      // A non-editable trigger keeps its normal surface during transient read-only locks.
+      readonly: readonlyVisual && this.searchable,
       height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._searchSession.focused,
       hovered: readonlyVisual ? false : this._hovered,
@@ -1278,7 +1289,7 @@ export class RenderComboBox extends RenderBox implements
   onPointerDown(e: PointerEvent): void {
     if (this._searchSession.ignores(e)) return
     if (!isPrimaryPointerButton(e)) return
-    if (this.disabled || this.readonly || this._disposed || !this._hitField(e.position)) return
+    if (this.disabled || this.readonly || this._disposed || !pointInField(this, e.position)) return
     const layout = this._triggerLayout()
     if (pointInFormFieldRect(layout.clearRect, e.position)) {
       this._clearValue()
@@ -1356,13 +1367,8 @@ export class RenderComboBox extends RenderBox implements
   }
 
   private _triggerLayout() {
-    const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
-      prefixText: this.prefixText,
-      suffixText: this.suffixText,
-      showClearButton: this._showClearButton(),
-      reserveTrailingWidth: deriveDropdownStyle(this.themeForLayoutMetrics()).fontSize,
-    })
+    return layoutDropdownTrigger(this.themeForLayoutMetrics(), this.globalOffset, this.size,
+      this.prefixText, this.suffixText, this._showClearButton())
   }
 
   private _clearValue(): void {
@@ -1411,15 +1417,6 @@ export class RenderComboBox extends RenderBox implements
 
   onPointerLeave(_e: PointerEvent): void {
     this._searchSession.leave()
-  }
-
-  private _hitField(position: Offset): boolean {
-    const g = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= g.x &&
-      position.x <= g.x + this.size.width &&
-      position.y >= g.y &&
-      position.y <= g.y + fieldHeight
   }
 
   override detach(): void {
@@ -1490,7 +1487,7 @@ export class RenderComboBox extends RenderBox implements
   }
 
   private _selectWord(position: Offset): void {
-    if (!this.searchable || this.disabled || this.readonly || this._disposed || !this._hitField(position)) return
+    if (!this.searchable || this.disabled || this.readonly || this._disposed || !pointInField(this, position)) return
     if (!pointInFormFieldRect(this._triggerLayout().valueRect, position)) return
     this.requestFocus()
     this._searchSession.resetSelection()
@@ -1507,14 +1504,10 @@ export class RenderComboBox extends RenderBox implements
     const path = new HitTestResult()
     if (!super.hitTestPath(point, path)) return false
     const layout = this._triggerLayout()
-    const text = this._hitField(point) && pointInFormFieldRect(layout.valueRect, point) &&
+    const text = pointInField(this, point) && pointInFormFieldRect(layout.valueRect, point) &&
       !pointInFormFieldRect(layout.clearRect, point) && !pointInFormFieldRect(layout.trailingRect, point)
     for (const entry of path.path) result.add(entry.target === this ? { ...entry, key: text ? this._textActivationKey : 'combo-field' } : entry)
     return true
-  }
-
-  private _inputStyle(): TextInputStyleTokens {
-    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
 }

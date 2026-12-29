@@ -1,3 +1,4 @@
+import { runCleanupSteps } from '../core/disposable'
 import { pointInRect } from '../core/geometry'
 import { FocusManager, type Focusable } from '../core/focus_manager'
 import type { Offset, Rect } from '../core/render_object'
@@ -16,7 +17,9 @@ import {
   resolveSingleLineTextOriginX,
 } from '../rendering/single_line_text_renderer'
 import { deriveGridCellStyle } from '../theme/component_styles'
-import { paintNumberStepper, resolveNumberStepperDirection } from './number_stepper'
+import { propertyEditorInsets } from '../theme/property_grid_style'
+import { pushSurfaceInnerClip } from './surface_appearance'
+import { paintNumberStepper, resolveNumberStepperDirection, resolveNumberStepperWidth } from './number_stepper'
 import type { PropertyGridRow } from './property_grid'
 
 export interface PropertyGridInlineEditState {
@@ -48,7 +51,7 @@ export interface PropertyGridInlineEditingControllerOptions {
   owner: Focusable
   getRowByKey: (key: string) => PropertyGridRow | undefined
   getValueRect: (key: string) => Rect | undefined
-  getTextMetrics: () => { fontSize: number; fontFamily: string; paddingH: number }
+  getTextMetrics: () => { inspector?: boolean; fontSize: number; fontFamily: string; paddingH: number }
   getNumberStepperWidth: () => number
   measureText: (text: string, fontSize: number, fontFamily: string) => number
   commitValue: (row: PropertyGridRow, nextValue: unknown, displayValue?: unknown) => boolean
@@ -61,7 +64,6 @@ interface NumberStepperPress {
   readonly pointerKey: PointerKey
   readonly sessionKey: object
   readonly direction: 'up' | 'down'
-  inside: boolean
 }
 
 const strictNumberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
@@ -83,6 +85,7 @@ export class PropertyGridInlineEditingController {
   readonly input = new TextInputController({ onInvalidate: () => this._markNeedsPaint() })
   readonly singleLineInput = new SingleLineTextInput({
     controller: this.input,
+    getFont: () => this._getTextMetrics(),
     getDisplayText: () => this._state?.draftText ?? '',
     measureText: text => this._measureDraft(text),
     getViewportWidth: () => this._textViewportWidth(),
@@ -296,25 +299,20 @@ export class PropertyGridInlineEditingController {
     return false
   }
 
-  handlePointerDown(event: PointerEvent): boolean {
+  handlePointerDown(event: PointerEvent, stepperOnly = false): boolean {
     const state = this._state
     if (!state || state.suspended) return false
     const rect = this._getValueRect(state.rowKey)
     if (!rect || !pointInRect(event.position, rect)) return false
     this.session.focusComposer()
     if (state.editor === 'number') {
-      const direction = resolveNumberStepperDirection(
-        event.position,
-        toStepperRect(rect),
-        this._numberStepperWidth(),
-      )
+      const direction = this._stepperAt(event.position)
       if (direction) {
         const key = pointerKey(event)
         this._stepperPress = {
           pointerKey: key,
           sessionKey: state.sessionKey,
           direction,
-          inside: true,
         }
         state.numberStepperHovered = direction
         state.numberStepperPressed = direction
@@ -324,6 +322,7 @@ export class PropertyGridInlineEditingController {
         return true
       }
     }
+    if (stepperOnly) return false
     if ((event.clickCount ?? 1) >= 2) {
       this.singleLineInput.selectWordFromGlobal(event.position.x, { syncComposer: true })
       state.dragging = false
@@ -336,21 +335,34 @@ export class PropertyGridInlineEditingController {
     return true
   }
 
+  private _stepperAt(position: Offset) {
+    const state = this._state
+    if (!state || state.suspended || state.editor !== 'number') return null
+    const rect = this._getValueRect(state.rowKey)
+    return rect ? resolveNumberStepperDirection(position, propertyEditorFrame(rect), this._numberStepperWidth()) : null
+  }
+
+  updateHover(position?: Offset): void {
+    const state = this._state
+    if (!state || this._stepperPress || state.editor !== 'number') return
+    const next = position && !state.dragging ? this._stepperAt(position) : null
+    if (next === state.numberStepperHovered) return
+    state.numberStepperHovered = next
+    this._markNeedsPaint()
+  }
+
   handlePointerMove(event: PointerEvent): boolean {
     const state = this._state
     if (!state || state.suspended) return false
     if (this._stepperPress) {
       if (this._stepperPress.pointerKey !== pointerKey(event)) return false
-      const rect = this._getValueRect(state.rowKey)
-      const hovered = rect
-        ? resolveNumberStepperDirection(event.position, toStepperRect(rect), this._numberStepperWidth())
-        : null
-      this._stepperPress.inside = hovered === this._stepperPress.direction
+      const hovered = this._stepperAt(event.position)
       state.numberStepperHovered = hovered
-      state.numberStepperPressed = this._stepperPress.inside ? this._stepperPress.direction : null
+      state.numberStepperPressed = hovered === this._stepperPress.direction ? hovered : null
       this._markNeedsPaint()
       return true
     }
+    this.updateHover(event.position)
     if (!state.dragging) return false
     this.singleLineInput.setSelectionFromGlobal(event.position.x, {
       extend: true,
@@ -367,19 +379,23 @@ export class PropertyGridInlineEditingController {
       if (this._stepperPress.pointerKey !== pointerKey(event)) return false
       const press = this._stepperPress
       this._stepperPress = null
-      state.numberStepperHovered = null
+      const released = this._stepperAt(event.position)
+      state.numberStepperHovered = event.pointerType === 'touch' ? null : released
       state.numberStepperPressed = null
-      event.releasePointerCapture?.()
-      if (press.sessionKey === state.sessionKey && press.inside) {
-        this.stepNumber(press.direction === 'up' ? 1 : -1)
-      }
-      this._markNeedsPaint()
+      runCleanupSteps([
+        () => {
+          event.releasePointerCapture?.()
+          if (press.sessionKey === state.sessionKey && released === press.direction) {
+            this.stepNumber(press.direction === 'up' ? 1 : -1)
+          }
+        },
+        () => this._markNeedsPaint(),
+      ])
       return true
     }
     if (!state.dragging) return false
     state.dragging = false
-    event.releasePointerCapture?.()
-    this._markNeedsPaint()
+    runCleanupSteps([() => event.releasePointerCapture?.(), () => this._markNeedsPaint()])
     return true
   }
 
@@ -391,8 +407,10 @@ export class PropertyGridInlineEditingController {
     state.dragging = false
     state.numberStepperHovered = null
     state.numberStepperPressed = null
-    event.releasePointerCapture?.()
-    if (hadPointerState) this._markNeedsPaint()
+    runCleanupSteps([
+      () => event.releasePointerCapture?.(),
+      () => { if (hadPointerState) this._markNeedsPaint() },
+    ])
     return hadPointerState
   }
 
@@ -434,34 +452,28 @@ export class PropertyGridInlineEditingController {
     const theme = context.theme
     const editStyle = deriveGridCellStyle(theme)
     const metrics = this._getTextMetrics()
-    const stepperWidth = state.editor === 'number' ? this._numberStepperWidth(context) : 0
+    const frame = propertyEditorFrame(rect)
+    if (frame.w <= 2 || frame.h <= 2) return
+    const radius = Math.min(propertyEditorInsets.radius, frame.w / 2, frame.h / 2)
+    const stepperWidth = state.editor === 'number' ? resolveNumberStepperWidth(frame.w, this._numberStepperWidth(context)) : 0
     const textRect = {
       x: rect.x + metrics.paddingH,
       y: rect.y,
       width: Math.max(0, rect.width - metrics.paddingH * 2 - stepperWidth),
       height: rect.height,
     }
-    dl.fillRect(rect.x + 1, rect.y + 3, Math.max(0, rect.width - 2), Math.max(0, rect.height - 6), editStyle.editBg, 3)
+    dl.fillRect(frame.x, frame.y, frame.w, frame.h, editStyle.editBg, radius)
+    pushSurfaceInnerClip(dl, { x: frame.x, y: frame.y, width: frame.w, height: frame.h }, radius)
     dl.pushClip(textRect.x, rect.y + 2, textRect.width, Math.max(0, rect.height - 4))
-    const layout = resolveSingleLineEditableTextLayout({
-      controller: this.input,
-      displayText: state.draftText,
-      measureText: text => this._measureDraft(text),
-    })
-    const textX = resolveSingleLineTextOriginX({
-      contentX: textRect.x,
-      contentWidth: textRect.width,
-      textWidth: layout.totalWidth,
-      align: state.editor === 'number' ? 'right' : 'left',
-    }) - this.input.scrollX
-    paintSingleLineEditableText({
+    const textEnd = paintSingleLineEditableText({
       dl,
       controller: this.input,
       displayText: state.draftText,
       measureText: text => this._measureDraft(text),
       fontSize: metrics.fontSize,
       fontFamily: metrics.fontFamily,
-      textX,
+      textX: { contentX: textRect.x, contentWidth: textRect.width,
+        align: state.editor === 'number' && !metrics.inspector ? 'right' : 'left' },
       textY: rect.y + rect.height / 2,
       lineTop: rect.y + 6,
       lineBottom: rect.y + rect.height - 6,
@@ -473,34 +485,35 @@ export class PropertyGridInlineEditingController {
       showSelection: !state.suspended,
       showCaret: !state.suspended,
     })
+    if (metrics.inspector && state.editor === 'number' && state.row.unit && !this.input.composing &&
+        !state.draftText.trim().endsWith(state.row.unit)) {
+      dl.fillText(state.row.unit, textEnd + 5, rect.y + rect.height / 2,
+        theme.textSecondary, metrics.fontSize, metrics.fontFamily, 'left', 'middle')
+    }
     dl.popClip()
     if (stepperWidth > 0) {
       paintNumberStepper(dl, {
         rect: {
-          x: rect.x + rect.width - stepperWidth,
-          y: rect.y,
+          x: frame.x + frame.w - stepperWidth,
+          y: frame.y,
           w: stepperWidth,
-          h: rect.height,
+          h: frame.h,
         },
         tokens: editStyle.numberStepper,
         hovered: state.numberStepperHovered,
         pressed: state.numberStepperPressed,
       })
     }
-    dl.strokeRect(
-      rect.x + 1,
-      rect.y + 3,
-      Math.max(0, rect.width - 2),
-      Math.max(0, rect.height - 6),
-      state.suspended ? theme.borderControl : editStyle.editBorder,
-      1,
-      3,
-    )
+    dl.popClip()
+    dl.strokeRect(frame.x, frame.y, frame.w, frame.h,
+      state.suspended ? theme.borderControl : editStyle.editBorder, 1, radius)
   }
 
   dispose(): void {
-    this.endEdit({ restoreFocus: false })
-    this.input.dispose()
+    runCleanupSteps([
+      () => this.endEdit({ restoreFocus: false }),
+      () => this.input.dispose(),
+    ])
   }
 
   private _startSession(options: {
@@ -637,7 +650,7 @@ export class PropertyGridInlineEditingController {
       contentX,
       contentWidth,
       textWidth: layout.totalWidth,
-      align: state.editor === 'number' ? 'right' : 'left',
+      align: state.editor === 'number' && !metrics.inspector ? 'right' : 'left',
     })
   }
 
@@ -709,6 +722,7 @@ function formatNumberDraft(value: number, decimals: number): string {
   return value.toFixed(decimals).replace(/(?:\.0+|(\.\d*?)0+)$/, '$1')
 }
 
-function toStepperRect(rect: Rect): { x: number; y: number; w: number; h: number } {
-  return { x: rect.x, y: rect.y, w: rect.width, h: rect.height }
+export function propertyEditorFrame(rect: Rect): { x: number; y: number; w: number; h: number } {
+  const { x, y } = propertyEditorInsets
+  return { x: rect.x + x, y: rect.y + y, w: Math.max(0, rect.width - 2 * x), h: Math.max(0, rect.height - 2 * y) }
 }

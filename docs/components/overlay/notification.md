@@ -1,6 +1,6 @@
 # Notification 通知
 
-`NotificationManager` 是应用内非阻塞 Toast 管理器。它在当前绑定窗口的 viewport 右上角显示结果反馈，最多保留 3 条，并支持自动关闭、显式 key 替换、更新、关闭按钮和一个业务操作。
+`NotificationManager` 是应用内非阻塞 Toast 管理器。它默认在当前绑定窗口的 viewport 右上角显示结果反馈，最多同时显示 3 条，并支持自动关闭、显式 key 替换、更新、关闭按钮和最多两个业务操作。
 
 
 ## 选择边界
@@ -80,6 +80,7 @@ interface NotificationOptions {
     onInvoke: () => void | Promise<void>
     closeOnInvoke?: boolean
   }
+  secondaryAction?: NotificationOptions['action']
   onClose?: (reason: NotificationCloseReason) => void
   onActionError?: (error: unknown) => void
 }
@@ -95,7 +96,7 @@ interface NotificationOptions {
 | `error` | 持续显示 |
 | 含 action | 持续显示 |
 
-显式 `duration` 优先于默认值。新通知默认可关闭；action 最多一个，执行成功后默认以 `action` 原因关闭。`closeOnInvoke: false` 可让通知在操作成功后继续显示。
+显式 `duration` 优先于默认值。新通知默认可关闭。设置主操作 `action` 后，可添加 `secondaryAction`（例如“查看详情”）。两个操作共用执行锁，各自执行成功后默认以 `action` 原因关闭。`closeOnInvoke: false` 可让通知在操作成功后继续显示。
 
 ## Handle 与更新
 
@@ -128,7 +129,7 @@ handle.update({
 })
 ```
 
-`update()` 和 `close()` 只对当前 generation 生效。使用同一 key 再次 `notify()` 会创建新 generation，并让旧 handle 永久失效；框架不会根据标题或正文自动去重。
+`update()` 和 `close()` 只对当前 generation 生效。使用同一 key 再次 `notify()` 会创建新 generation，并让旧 handle 永久失效。指定 key 的通知不参与自动合并。
 
 ## 宿主与运行时
 
@@ -141,28 +142,31 @@ handle.update({
 ## 容量与布局
 
 - 新消息位于最上方；
-- 最多显示 3 条，超出时完成最旧项；
-- 卡片高度根据“仅标题、一行正文、两行正文”自适应，并受主题最小高度和最大高度约束；
+- 优先保留执行中、带操作、错误、警告、普通、退出中的消息。同级按最近活动排序，放不下的卡片不占用显示名额。
+- 内容区按标题及最多两行正文自适应。操作区默认在底部，双操作在底部排列，空间不足时改为上下两行；
 - 正文超过两行时省略，不继续增高；不存在的 action 不占用横向或纵向空间；
-- 不同高度的 Toast 按各自实际高度堆叠，viewport 较矮时只保留从最新消息开始能够连续完整放下的卡片；
+- 不同高度的 Toast 按各自实际高度堆叠，viewport 较矮时按上述优先级缩减至可完整显示的数量；
 - 卡片会在窄 viewport 中收窄，不绘制到 viewport 外；
 - 标题最多一行，正文最多两行，超出部分省略；
 - 标题避让关闭图标，正文按实际存在的操作和关闭控件宽度避让，不使用固定大块留白；
 - 常见 ASCII 标识符优先整体换行，中文标点不单独留在第二行行首；
-- 不存在隐藏等待队列，避免过期反馈稍后重新出现。
+- 同一入口下，未设置 key、操作和回调且内容、类型、时长及可关闭性相同的限时消息合并计数、移至最新位置并重新计时，超过 99 次显示 99+。合并后共享 ID 和生命周期，如需独立控制请指定不同的 key。
+- 主题组件策略 `notificationIndicator` 支持 `badge` 和 `stripe`，高对比模式使用色条。单操作可通过 `notificationActionLayout` 选择 `footer` 或 `inline`。
+- 空间不足时，执行中的通知始终保留，另可暂存 20 条待操作通知。暂存期间暂停计时，空间恢复时自动显示。其余放不下的通知以 overflow 结束。
+- 通过主题组件策略 notificationPlacement 选择 topRight、topCenter、bottomRight。notificationTopInset 为顶部预留额外空间。
 
 ## 交互与焦点
 
 可操作 Toast 使用 `nonmodal` overlay：卡片和按钮能够接收 pointer，但不会成为 `PopupManager.current`，Toast 出现时不会主动改变编辑器焦点。
 
-新 `notify()` Toast 使用原位淡入，使视觉位置与 pointer 命中几何在进入动画期间保持一致。旧 `show()` 的纯信息 Toast 保留滑入动画。操作使用轻量文字按钮，关闭使用稳定命中尺寸的 `close` IconButton。
+两个入口统一原位淡入。宿主动效时钟驱动堆叠位移，点击区域跟随卡片。操作使用轻量文字按钮，关闭使用稳定命中尺寸的 `close` IconButton。
 
 - 鼠标或笔悬停、内部焦点和页面不可见期间暂停自动关闭计时；
 - 不可关闭且无 action 的 passive 通知也观察悬停，但不拦截点击、不获取焦点；触摸不会留下持续悬停状态；
 - 指针离开 Canvas、被取消或窗口失焦时释放对应悬停暂停；多个指针独立计数，卡片重新排列后按实际覆盖位置更新暂停；
-- action Promise pending 时按钮禁用，避免重复执行；
+- 异步操作暂停倒计时。触发操作的按钮显示加载状态，另一按钮禁用。失败或保留卡片时恢复剩余时间；
 - Enter 和 Space 执行当前按钮；
-- Escape 只在焦点已进入 Toast 时关闭该 Toast；
+- Escape 在焦点已进入可关闭的 Toast 时关闭该 Toast；
 - Modal 活跃时 Toast 不接收 pointer；
 - Toast 关闭后，在焦点仍属于该 Toast 时恢复先前有效的页面焦点。
 

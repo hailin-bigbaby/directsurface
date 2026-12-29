@@ -1,8 +1,9 @@
+import { TextMeasurer } from '../core/text_measurer'
 import { attachLayoutChild } from '../layout/child_attachment'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import { RenderBox, resolveChildLayout } from '../layout/render_box'
 import type { PaintContext } from '../rendering/paint_context'
-import { deriveLayoutStyle } from '../theme/component_styles'
+import { deriveLabeledFieldStyle, deriveLayoutStyle } from '../theme/component_styles'
 import {
   RenderFormField,
   FormFieldRow,
@@ -266,13 +267,28 @@ export class RenderFormPanel extends RenderBox {
       ? constraints.maxWidth
       : Math.max(constraints.minWidth, columnCount * this._minColumnWidth + Math.max(0, columnCount - 1) * columnGap)
     const columnWidth = Math.max(0, (availableWidth - Math.max(0, columnCount - 1) * columnGap) / columnCount)
+    // Reserve one label lane per column, without stealing the minimum editor width.
+    const labelLanes: number[] = []
+    if (this._labelPlacement === 'adaptive') {
+      const style = deriveLabeledFieldStyle(context.theme)
+      const base = this._labelWidth ?? style.labelWidth
+      for (let i = 0; i < visibleChildren.length; i++) {
+        const field = visibleChildren[i]!
+        const slot = placements[i]!
+        if (slot.columnSpan !== 1 || this._resolveFieldLabelPlacement(field, columnWidth) !== 'inline') continue
+        const desired = Math.ceil(TextMeasurer.measureWidth(field.label + (field.required ? ' *' : ''),
+          style.labelFontSize, context.theme.fontFamily, style.labelFontWeight))
+        const cap = Math.max(base, Math.floor(columnWidth * .38))
+        labelLanes[slot.column] = Math.max(labelLanes[slot.column] ?? base, Math.min(desired, cap))
+      }
+    }
     const rowHeights: number[] = []
     const rows: FormFieldRow[] = []
 
     for (let index = 0; index < visibleChildren.length; index += 1) {
       const child = visibleChildren[index]!
       const placement = placements[index]!
-      child.setParentLabelWidthOverride(this._labelWidth, { markNeedsLayout: false })
+      child.setParentLabelWidthOverride(labelLanes[placement.column] ?? this._labelWidth, { markNeedsLayout: false })
       child.setParentLabelOverflowOverride('ellipsis', { markNeedsLayout: false })
       const childWidth = placement.columnSpan * columnWidth + Math.max(0, placement.columnSpan - 1) * columnGap
       child.setParentLabelPlacementOverride(

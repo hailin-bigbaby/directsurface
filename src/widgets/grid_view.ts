@@ -1,9 +1,13 @@
+import { runCleanupSteps } from '../core/disposable'
+import { RenderScrollBox } from '../layout/render_scroll_box'
+import { GridActionController } from './grid/grid_action_controller'
+import { layoutActions, partAt, sameAction, valueFor, type ActionPart } from './grid/grid_action_layout'
+import { actionBounds, gridLabelWidth, type GridActionTarget } from './grid/grid_cell_content'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import type { CopyableSelection } from '../core/clipboard'
 import { PopupManager } from '../core/popup_manager'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset, type Rect } from '../core/render_object'
-import { RenderBox } from '../layout/render_box'
 import type { PaintContext } from '../rendering/paint_context'
 import { TextMeasurer } from '../core/text_measurer'
 import type { InteractiveRenderObject, PointerEvent, WheelPointerEvent } from '../gestures/recognizers'
@@ -95,6 +99,7 @@ import type {
 } from './grid/grid_types'
 
 export type {
+  GridCellContent,
   EditState,
   GridCellPopupDebugState,
   GridCellDisplayTextArgs,
@@ -224,8 +229,10 @@ export {
 } from './grid/data_grid_form_binding'
 
 export class RenderDataGrid<T extends Record<string, any> = any>
-  extends RenderBox implements InteractiveRenderObject, Focusable, CopyableSelection {
+  extends RenderScrollBox implements InteractiveRenderObject, Focusable, CopyableSelection {
   static override debugTypeName = 'RenderDataGrid'
+  // Moving an ancestor between pointer down and hit testing changes the target.
+  readonly revealOnPointerFocus = false
 
   private static readonly AUTO_FIT_SAMPLE_LIMIT = 200
   private static readonly AUTO_FIT_MAX_WIDTH = 480
@@ -254,6 +261,13 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   private readonly _filterPopupController: GridFilterPopupController<T>
   private readonly _columnMenuController: GridColumnMenuController<T>
   private readonly _shell: GridViewShellController<T>
+  private readonly _actions = new GridActionController<T>(this, () => this.markNeedsPaint())
+  private _hasActionGroups = false
+  private _hoveredAction?: GridActionTarget<T>
+  private _actionSample?: {
+    position: Offset; source: 'cursor' | 'hover'; row: T; column: GridColumnDef<T>; part?: ActionPart<T>
+  }
+  private _pressedAction?: GridActionTarget<T>
   private readonly _interactionTargets: GridInteractionTargetRegistry<T>
   private _defaultColumnState: GridColumnState[]
 
@@ -306,6 +320,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
   constructor(options: DataGridOptions<T>) {
     super(options)
+    this.configureActions(options.columns)
     this._disabled = options.disabled ?? false
     this._readonly = options.readonly ?? false
     this._editable = options.editable ?? false
@@ -358,17 +373,24 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
     this.viewport = new GridViewport<T>({
       rowHeight: options.rowHeight,
+      fitRows: options.fitRows,
       headerHeight: options.headerHeight,
       filterRowHeight: this._filterRowVisible ? this._filterRowHeight : 0,
       footerHeight: this._footerHeight,
       reserveScrollbars: options.reserveScrollbars,
-      onScrollChange: scrollY => this.onScrollChange?.(scrollY),
+      autoHorizontalGutter: options.reserveScrollbars === undefined,
+      onScrollChange: scrollY => {
+        this._actions.reset()
+        this.onScrollChange?.(scrollY)
+      },
     })
 
+    this.viewport.onHorizontalScroll = () => this._actions.reset()
     let shell!: GridViewShellController<T>
     const controllers = createGridControllerBundle<T>({
       owner: this,
       onRevealItem: (index, col) => this.deferRowReveal(index, col),
+      onProjectionChange: () => this._actions.reset(),
       onCancelPendingReveal: () => this.cancelPendingRowReveal(),
       dataModel: this.dataModel,
       viewport: this.viewport,
@@ -458,6 +480,26 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     this.stateController = controllers.stateController
     this.pointer = controllers.pointer
     this._interactionTargets = new GridInteractionTargetRegistry<T>({
+      onCellBodyActivate: (hit, event) => {
+        const column = this.visibleColumns[hit.columnIndex]
+        if (hit.pressedAction !== undefined || column?.actions?.length) {
+          if (!hit.pressedAction || event.clickCount !== 1) return true
+          const refresh = () => this.actionParts(hit.visibleItemIndex, hit.columnIndex, hit.row, hit.columnKey)
+          const parts = refresh()
+          const target = partAt(parts, event.position)
+          if (target && sameAction(target, hit.pressedAction)) this._actions.activate(target, refresh)
+          return true
+        }
+        if (!column?.action || column.key !== hit.columnKey) return false
+        const { x, y, w, h } = hit.cellRect
+        const rect = actionBounds(x, y, w, h, this.currentTheme.controlHeight)
+        const p = event.position
+        if (event.clickCount === 1 && p.x >= rect.x && p.x < rect.x + rect.width &&
+          p.y >= rect.y && p.y < rect.y + rect.height && this.rowAtVisibleIndex(hit.visibleRowIndex) === hit.row) {
+          this.invokeColumnAction(hit.visibleRowIndex, hit.columnIndex)
+        }
+        return true
+      },
       onCellBodyDoubleActivate: (_hit, event) => {
         this.pointer.onDoubleClick(event.position)
         this.emitInteractionStateChanges()
@@ -645,7 +687,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     this._shell = shell
     this.syncInteractionSnapshots()
 
-    this.syncFocusRegistration()
+    this._focusRegistration.sync(!this.disabled)
   }
 
   get disabled(): boolean { return this._disabled }
@@ -654,10 +696,15 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     if (next === this._disabled) return
     this._disabled = next
     this.owner?.invalidateCursor(this)
-    this.rowMerges?.invalidate()
-    if (next) this.cancelUserInteraction()
-    this.syncFocusRegistration()
-    this.syncMergeSelection()
+    runCleanupSteps([
+      () => this.rowMerges?.invalidate(),
+      () => { if (next) this.cancelUserInteraction() },
+      () => {
+        if (this.disabled && this._focusRegistration.registered) FocusManager.instance.clearFocusOf(this)
+      },
+      () => this._focusRegistration.sync(!this.disabled),
+      () => this.syncMergeSelection(),
+    ])
   }
 
   get readonly(): boolean { return this._readonly }
@@ -729,7 +776,8 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
     if (this._disabled) return { state: 'disabled', tabStop: false }
 
-    const columnEditable = column.editable !== false && (column.type !== 'custom' || !!column.editor)
+    const columnEditable = !column.actions?.length && !column.action && column.editable !== false &&
+      (column.type !== 'custom' || !!column.editor)
     let state: GridResolvedCellEditPolicy['state'] = !this._editable || this._readonly || !columnEditable
       ? 'readonly'
       : 'editable'
@@ -774,12 +822,24 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       reason: base.state === 'editable' ? '合并区域不可直接编辑' : base.reason }
   }
 
+  private configureActions(columns: GridColumnDef<T>[]): void {
+    this._hasActionGroups = columns.some(column => column.actions?.length)
+    if (this._hasActionGroups) {
+      for (const column of columns) {
+        if (column.actions?.length && column.action) {
+          console.debug?.('DataGrid: actions takes precedence over action for column', column.key)
+        }
+      }
+    }
+  }
+
   get columns(): GridColumnDef<T>[] { return this.dataModel.columns }
   set columns(columns: GridColumnDef<T>[]) {
     if (this.dataModel.columns === columns) return
     this.closeFilterPopupForExternalMutation()
     this.pointer.cancelColumnResize()
     this.editing.endEdit({ restoreFocus: false })
+    this.configureActions(columns)
     this._defaultColumnState = this.createDefaultColumnState(columns)
     this.dataModel.columns = columns
     this._interactionTargets.retainColumns(columns.map(column => column.key))
@@ -788,9 +848,11 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   get visibleColumns(): GridColumnDef<T>[] {
-    const left = this.dataModel.visibleColumns().filter(column => column.fixed || column.pinned === 'left')
-    const center = this.dataModel.visibleColumns().filter(column => !column.fixed && column.pinned !== 'left' && column.pinned !== 'right')
-    const right = this.dataModel.visibleColumns().filter(column => column.pinned === 'right')
+    const visible = this.dataModel.visibleColumns()
+    if (!visible.some(column => column.fixed || column.pinned)) return visible
+    const left = visible.filter(column => column.fixed || column.pinned === 'left')
+    const center = visible.filter(column => !column.fixed && column.pinned !== 'left' && column.pinned !== 'right')
+    const right = visible.filter(column => column.pinned === 'right')
     return [...left, ...center, ...right]
   }
 
@@ -815,6 +877,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   set dataState(value: GridDataState) {
     const next = value === 'loading' || value === 'empty' || value === 'error' ? value : 'ready'
     if (next === this._dataState) return
+    this._actions.reset()
     this._dataState = next
     if (next !== 'ready') this.editing.endEdit()
     this.markNeedsPaint()
@@ -1137,6 +1200,9 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     const previousEditGeometry = edit ? JSON.stringify([
       this.editingGeometry.cellEditorGlobalRect(edit.row, edit.col), this.viewport.viewWidth, this.viewport.viewHeight,
     ]) : ''
+    this._actions.closeMenu()
+    const itemCount = this.dataModel.visibleItemCount()
+    const keepEnd = this.isFocused && this.viewport.focusedEndVisible(itemCount, this.interaction.focusedItemIndex)
     this.size = this.viewport.performLayout(constraints, context.theme, columns, {
       preferredWidth: (_column, colIndex) => this.measureAutoFitColumnWidth(colIndex),
     })
@@ -1146,7 +1212,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     } else {
       this._autoHeights.reset(this.viewport)
     }
-    this.viewport.clampScrollOffsets(columns, this.dataModel.visibleItemCount())
+    this.viewport.clampScrollOffsets(columns, itemCount, keepEnd)
     // Explicit reveal wins over anchor preservation after the new sizes are known.
     this.applyPendingRowReveal()
     const editGeometryChanged = edit && previousEditGeometry !== JSON.stringify([
@@ -1156,7 +1222,9 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
-    this.painter.paint(context, offset, this.createPainterSnapshot(context.theme))
+    const snapshot = this.createPainterSnapshot(context.theme)
+    this._paintedSummaries = snapshot.summaryCells
+    this.painter.paint(context, offset, snapshot)
   }
 
   private createPainterSnapshot(theme: PaintContext['theme']): GridPainterSnapshot<T> {
@@ -1173,6 +1241,9 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       focusedItemIndex: this.interaction.focusedItemIndex,
       focusedColIndex: this.interaction.focusedColIndex,
       hoveredItemIndex: this.disabled ? -1 : this.interaction.hoveredItemIndex,
+      focusedAction: this._actions.focused,
+      hoveredAction: this._hoveredAction,
+      pressedAction: this._pressedAction,
       sortState: this.sortState,
       sortable: this.sortable,
       disabled: this.disabled,
@@ -1184,7 +1255,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       currentCell: this.interaction.currentCell,
       dataState: this.effectiveDataState,
       stateMessage: this._stateMessage,
-      summaryCells: this.dataModel.summaryCells(),
+      summaryCells: this.dataModel.summaryCells(undefined, true),
       footerHeight: this._footerHeight,
       textMeasurementRevision: TextMeasurer.revision,
       autoRowHeight: this.autoRowHeight,
@@ -1572,6 +1643,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   openColumnMenu(column: string | number, position?: Offset): boolean {
+    this._actions.reset()
     if (this.disabled) return false
     const columns = this.visibleColumns
     const colIndex = typeof column === 'number'
@@ -1976,6 +2048,17 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     }
 
     const items = this.sampleAutoFitItems()
+    if (column.actions?.length) {
+      let width = maxTextWidth + extra
+      const sample = { ...column, align: 'left' as const }
+      for (const item of items) {
+        const parts = layoutActions(sample, item.row, { x: 0, y: 0, w: Number.MAX_SAFE_INTEGER, h: this.rowHeight },
+          this.currentTheme, false)
+        const last = parts[parts.length - 1]?.rect
+        if (last) width = Math.max(width, last.x + last.width + 4)
+      }
+      return Math.ceil(Math.max(minWidth, Math.min(RenderDataGrid.AUTO_FIT_MAX_WIDTH, width)))
+    }
     for (const item of items) {
       const text = this.autoFitCellDisplayText(item, column, colIndex)
       maxTextWidth = Math.max(maxTextWidth, TextMeasurer.measureWidth(text, fontSize, fontFamily))
@@ -2019,11 +2102,51 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     }) ?? defaultDisplayText
   }
 
+  private _paintedSummaries: GridPainterSnapshot<T>['summaryCells'] = []
+
   private syncOverflowTooltip(position: Offset): void {
     this.tooltip = undefined
     if (this.effectiveDataState !== 'ready') return
 
     const columns = this.visibleColumns
+    if (this.viewport.footerHeight > 0) {
+      const y = position.y - this.globalOffset.y - this.viewport.headerSectionHeight - this.viewport.viewHeight
+      if (y >= 0 && y < this.viewport.footerHeight) {
+        const index = this.viewport.colAtX(position.x, this.globalOffset, columns)
+        const column = columns[index]
+        if (!column) return
+        const cell = this._paintedSummaries.find(entry => entry.key === column.key)
+        const tokens = this._shell.gridTokens(this.currentTheme)
+        if (cell && TextMeasurer.measureWidth(cell.text, tokens.fontSize, tokens.fontFamily) >
+          this.viewport.colWidths[index]! - 2 * tokens.paddingH) this.tooltip = cell.text
+        return
+      }
+    }
+    if (this.viewport.inHeader(position, this.globalOffset)) {
+      const tokens = this._shell.gridTokens(this.currentTheme)
+      if (!tokens.headerAction.adaptiveTitleFont) return
+      const index = this.viewport.colAtX(position.x, this.globalOffset, columns)
+      const column = columns[index]
+      if (!column) return
+      const groupIndex = this.groupBy.findIndex(group => group.key === column.key)
+      const activeSort = this.sortState.key === column.key && !!this.sortState.order
+      const layout = resolveGridHeaderActionLayout({
+        columnX: this.viewport.cellX(columns, this.globalOffset.x, index),
+        columnWidth: this.viewport.colWidths[index]!,
+        headerY: this.globalOffset.y,
+        headerHeight: this.headerHeight,
+        paddingH: tokens.paddingH,
+        fontSize: tokens.fontSize,
+        metrics: tokens.headerAction,
+        title: column.title,
+        activeSort,
+        showSort: groupIndex >= 0 || (!!column.sortable && (this.sortable || activeSort)),
+        showFilter: !!column.filterable,
+        groupIndex,
+      })
+      if (layout.titleTruncated && position.x <= layout.titleRight) this.tooltip = column.title
+      return
+    }
     const itemIndex = this.viewport.rowAtY(position.y, this.globalOffset, this.dataModel.visibleItemCount())
     if (itemIndex < 0) return
 
@@ -2104,10 +2227,11 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     }
 
     const columnWidth = this.viewport.colWidths[colIndex] ?? column.width ?? 0
-    const availableWidth = Math.max(0, columnWidth - tokens.paddingH * 2)
+    const availableWidth = gridLabelWidth(cellPresentation, Math.max(0, columnWidth - tokens.paddingH * 2),
+      this.viewport.rowHeightAt(itemIndex))
     const overflow = column.cellTextOverflow ?? this.cellTextOverflow
     const measureText = TextMeasurer.measureWidth.bind(TextMeasurer)
-    const truncated = gridColumnWraps(column, this.autoRowHeight)
+    const truncated = !cellPresentation.content && gridColumnWraps(column, this.autoRowHeight)
       ? merge
         ? layoutGridMergedCellText(cellPresentation, columnWidth, {
           top: this.viewport.rowOffset(merge.startItemIndex) - this.viewport.scrollY,
@@ -2250,6 +2374,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   focusOut(): void {
+    this._actions.focusOut()
     this.interaction.focusOut()
   }
 
@@ -2262,12 +2387,61 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     return this.interaction.getCopyText()
   }
 
+  private actionParts(itemIndex: number, col: number, row: T, key: string): ActionPart<T>[] {
+    if (this.disabled || this.editing.state || this.effectiveDataState !== 'ready') return []
+    const item = this.dataModel.visibleItemAt(itemIndex)
+    const columns = this.visibleColumns
+    const column = columns[col]
+    if (item?.kind !== 'data' || item.row !== row || !column?.actions?.length || column.key !== key) return []
+    const rect = this.viewport.cellGlobalRect(columns, this.globalOffset, itemIndex, col)
+    return layoutActions(column, row, rect, this.currentTheme,
+      this.resolveCellEditPolicyAt(item.dataRowIndex, col).state === 'disabled')
+  }
+
+  private pointerAction(
+    hit: GridCellInteractionHit<T>, column: GridColumnDef<T>, position: Offset,
+    source: 'cursor' | 'hover' | 'down' | 'up',
+  ): ActionPart<T> | undefined {
+    // A cursor query and hover dispatch can share one pointer sample. Never reuse it for activation.
+    const sample = this._actionSample
+    this._actionSample = undefined
+    const feedback = source === 'cursor' || source === 'hover'
+    if (feedback && sample?.position === position && sample.source !== source &&
+        sample.row === hit.row && sample.column === column) return sample.part
+    const disabled = this.resolveCellEditPolicyAt(hit.visibleRowIndex, hit.columnIndex).state === 'disabled'
+    const part = layoutActions(column, hit.row, hit.cellRect, this.currentTheme, disabled, position)[0]
+    if (feedback) {
+      const next = { position, source, row: hit.row, column, part } as const
+      this._actionSample = next
+      queueMicrotask(() => { if (this._actionSample === next) this._actionSample = undefined })
+    }
+    return part
+  }
+
+  private invokeColumnAction(rowIndex: number, colIndex: number): void {
+    const row = this.rowAtVisibleIndex(rowIndex)
+    const action = this.visibleColumns[colIndex]?.action
+    if (!row || !action || this.disabled || this.editing.state || this.effectiveDataState !== 'ready' ||
+        this.resolveCellEditPolicyAt(rowIndex, colIndex).state === 'disabled' || action.disabled?.(row)) return
+    action.invoke(row)
+  }
+
   onKeyDown(event: KeyboardEvent): boolean {
     if (this.disabled) return false
     if (PopupManager.instance.hasOpen) {
       const handled = PopupManager.instance.handleKeyDown(event)
       if (handled) this.emitInteractionStateChanges()
       return handled
+    }
+    if (this._hasActionGroups && !this.editing.state && this.effectiveDataState === 'ready') {
+      const col = this.interaction.focusedColIndex
+      const index = this.interaction.focusedItemIndex
+      const item = this.dataModel.visibleItemAt(index)
+      const column = this.visibleColumns[col]
+      if (item?.kind === 'data' && column?.actions?.length) {
+        const single = column.actions.length === 1 && column.actions[0]?.kind !== 'split'
+        if (this._actions.keyDown(event, () => this.actionParts(index, col, item.row, column.key), single)) return true
+      } else this._actions.reset()
     }
     if (event.altKey && event.key === 'ArrowDown' && this.interaction.focusedColIndex >= 0) {
       const column = this.visibleColumns[this.interaction.focusedColIndex]
@@ -2288,9 +2462,40 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       return handled
     }
     if (this.effectiveDataState !== 'ready') return false
+    if ((event.key === 'Enter' || event.key === ' ') && !event.altKey && !event.ctrlKey && !event.metaKey &&
+        this.visibleColumns[this.interaction.focusedColIndex]?.action &&
+        !this.visibleColumns[this.interaction.focusedColIndex]?.actions?.length) {
+      const item = this.dataModel.visibleItemAt(this.interaction.focusedItemIndex)
+      if (item?.kind === 'data') {
+        event.preventDefault()
+        if (!event.repeat) this.invokeColumnAction(item.dataRowIndex, this.interaction.focusedColIndex)
+        return true
+      }
+    }
     const handled = this.interaction.handleKeyDown(event)
     if (handled) this.emitInteractionStateChanges()
     return handled
+  }
+
+  private updateActionTarget(position?: Offset, phase: 'hover' | 'down' | 'up' = 'hover'): void {
+    let target: GridActionTarget<T> | undefined
+    if (position && (this._hasActionGroups || this.columns.some(column => column.action))) {
+      const hit = this.resolveCellInteractionHit(position)
+      const column = hit && this.visibleColumns[hit.columnIndex]
+      if (hit && column?.actions?.length) {
+        target = this.pointerAction(hit, column, position, phase)
+      } else if (hit && column?.action) {
+        const { x, y, w, h } = hit.cellRect
+        const rect = actionBounds(x, y, w, h, this.currentTheme.controlHeight)
+        if (position.x >= rect.x && position.x < rect.x + rect.width &&
+            position.y >= rect.y && position.y < rect.y + rect.height) target = { row: hit.row, key: hit.columnKey }
+      }
+    }
+    const changed = !sameAction(target, this._hoveredAction)
+    const previous = this._pressedAction
+    this._hoveredAction = target
+    if (phase !== 'hover') this._pressedAction = phase === 'down' ? target : undefined
+    if (changed || previous !== this._pressedAction) this.markNeedsPaint()
   }
 
   onPointerDown(event: PointerEvent): void {
@@ -2300,6 +2505,17 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     if (this.isFilterPopupPointerTarget(event.position)) {
       FocusManager.instance.setFocus(this)
     }
+    this._actions.reset()
+    if (this._hoveredAction?.part) this.tooltip = undefined
+    this.updateActionTarget(event.position, 'down')
+    const entry = event.path?.deepest
+    if (this._hasActionGroups && entry?.cursorOwner === this && entry.data) {
+      const hit = entry.data as GridCellInteractionHit<T>
+      if (this.visibleColumns[hit.columnIndex]?.actions?.length) {
+        const pressed = this._pressedAction as ActionPart<T> | undefined
+        hit.pressedAction = pressed?.part && !pressed.disabled ? pressed : null
+      }
+    }
     this.pointer.onPointerDown(event)
     this.emitInteractionStateChanges()
   }
@@ -2308,30 +2524,48 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
   override cursorAt(position: Offset) {
     if (this.disabled) return this.inactiveCursor()
-    return this.pointer.isResizeHandle(position) ? 'col-resize' : super.cursorAt(position)
+    if (this.pointer.isResizeHandle(position)) return 'col-resize'
+    if (this._hasActionGroups) {
+      const hit = this.resolveCellInteractionHit(position)
+      const column = hit && this.visibleColumns[hit.columnIndex]
+      if (hit && column?.actions?.length && this.pointerAction(hit, column, position, 'cursor')?.disabled === false) {
+        return 'pointer'
+      }
+    }
+    return super.cursorAt(position)
   }
 
   onPointerMove(event: PointerEvent): void {
     if (this.disabled) return
+    this.updateActionTarget(event.position)
     this.pointer.onPointerMove(event)
-    this.syncOverflowTooltip(event.position)
+    if (this._hoveredAction?.part && PopupManager.instance.hasOpen) {
+      this.tooltip = undefined
+    } else if (this._hoveredAction?.part) {
+      const part = this._hoveredAction as ActionPart<T>
+      if (!part.disabled && this.viewport.resizingCol < 0) this.owner?.setCursor('pointer')
+      this.tooltip = valueFor(part.action?.tooltip, part.row) ?? (part.action?.iconOnly ? part.label : undefined)
+    } else this.syncOverflowTooltip(event.position)
     this.emitInteractionStateChanges()
   }
 
   onPointerUp(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
     if (this.disabled) return
+    this.updateActionTarget(event.position, 'up')
     this.pointer.onPointerUp(event)
     this.emitInteractionStateChanges()
   }
 
   onPointerCancel(event: PointerEvent): void {
+    this.updateActionTarget(undefined, 'up')
     this.pointer.onPointerCancel(event)
     this.tooltip = undefined
     this.emitInteractionStateChanges()
   }
 
   onPointerLeave(event: PointerEvent): void {
+    this.updateActionTarget(undefined, 'up')
     this.pointer.onPointerLeave(event)
     this.tooltip = undefined
     this.emitInteractionStateChanges()
@@ -2353,11 +2587,18 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     this.emitInteractionStateChanges()
   }
 
-  onWheel(event: WheelPointerEvent): boolean {
+  override onWheel(event: WheelPointerEvent): boolean {
     if (this.disabled || this.effectiveDataState !== 'ready') return false
     this.tooltip = undefined
     this.editing.cancelNumberStepperPress(true)
-    return this.pointer.onWheel(event)
+    this.updateActionTarget(undefined, 'up')
+    if (!this.pointer.beginWheel(event)) return false
+    return this.scrollByWheel(event)
+  }
+
+  applyScroll(event: WheelPointerEvent): boolean {
+    if (this.disabled || this.effectiveDataState !== 'ready') return false
+    return this.pointer.applyScroll(event)
   }
 
   debugState(): GridDebugState {
@@ -2369,24 +2610,32 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   detach(): void {
-    this.interaction.cancelPendingPaste()
-    this.cancelPendingRowReveal()
-    this.editing.endEdit()
-    super.detach()
+    this._actions.reset()
+    runCleanupSteps([
+      () => this.interaction.cancelPendingPaste(),
+      () => this.cancelPendingRowReveal(),
+      () => this.editing.endEdit(),
+      () => super.detach(),
+    ])
   }
 
   private cancelUserInteraction(): void {
-    this.cancelPendingRowReveal()
-    this.editing.endEdit({ restoreFocus: false })
-    this._filterPopupController.closeFilterPopup()
-    this._columnMenuController.closeColumnMenu()
-    PopupManager.instance.closeOwnedBy(this)
-    this.pointer.cancelTransientInteraction()
-    this.tooltip = undefined
-    this.interaction.focusOut()
+    this._actions.reset()
+    runCleanupSteps([
+      () => this.updateActionTarget(undefined, 'up'),
+      () => this.cancelPendingRowReveal(),
+      () => this.editing.endEdit({ restoreFocus: false }),
+      () => this._filterPopupController.closeFilterPopup(),
+      () => this._columnMenuController.closeColumnMenu(),
+      () => PopupManager.instance.closeOwnedBy(this),
+      () => this.pointer.cancelTransientInteraction(),
+      () => { this.tooltip = undefined },
+      () => this.interaction.focusOut(),
+    ])
   }
 
   private closeFilterPopupForExternalMutation(): void {
+    this._actions.reset()
     this._filterPopupController.closeFilterPopup()
   }
 
@@ -2407,29 +2656,23 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     }) >= 0
   }
 
-  private syncFocusRegistration(): void {
-    if (this.disabled && this._focusRegistration.registered) FocusManager.instance.clearFocusOf(this)
-    this._focusRegistration.sync(!this.disabled)
-  }
-
   dispose(): void {
-    this.interaction.cancelPendingPaste()
-    this.cancelPendingRowReveal()
+    this._actions.reset()
     this._gridDisposed = true
-    this._focusRegistration.release()
-    this.editing.dispose()
-    this._cellPopupEditors.dispose()
-    this._filterPopupController.dispose()
-    this._columnMenuController.dispose()
-    this.pointer.dispose()
-    this._unsubscribeMergeSelection?.()
-    this.rowMerges.dispose()
-    this._interactionTargets.clear()
-    this.viewport.vScrollbar.dragging = false
-    this.viewport.vScrollbar.hovered = false
-    this.viewport.hScrollbar.dragging = false
-    this.viewport.hScrollbar.hovered = false
-    this.dataModel.dispose()
-    super.dispose()
+    runCleanupSteps([
+      () => this.interaction.cancelPendingPaste(),
+      () => this.cancelPendingRowReveal(),
+      () => this._focusRegistration.release(),
+      () => this.editing.dispose(),
+      () => this._cellPopupEditors.dispose(),
+      () => this._filterPopupController.dispose(),
+      () => this._columnMenuController.dispose(),
+      () => this.pointer.dispose(),
+      () => this._unsubscribeMergeSelection?.(),
+      () => this.rowMerges.dispose(),
+      () => this._interactionTargets.clear(),
+      () => this.dataModel.dispose(),
+      () => super.dispose(),
+    ])
   }
 }

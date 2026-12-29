@@ -8,6 +8,7 @@ import { TextMeasurer } from '../core/text_measurer'
 import { PaintContext } from '../rendering/paint_context'
 import { DrawList } from '../rendering/draw_list'
 import { deriveGridCellStyle, resolveBgColor } from '../theme/component_styles'
+import { createTheme } from '../theme/theme'
 import { ImGuiDarkTheme } from '../theme/default_theme'
 import type { GridColumnDef } from './grid_view'
 import { RenderTreeGrid, type TreeGridNode } from './tree_grid'
@@ -102,7 +103,7 @@ function layout<T extends Record<string, any>>(grid: RenderTreeGrid<T>, width = 
   grid.layout({ minWidth: 0, maxWidth: width, minHeight: 0, maxHeight: height }, false, { theme: ImGuiDarkTheme })
 }
 
-function paintTreeGrid<T extends Record<string, any>>(grid: RenderTreeGrid<T>): string[] {
+function paintTreeGrid<T extends Record<string, any>>(grid: RenderTreeGrid<T>, theme = ImGuiDarkTheme): string[] {
   const textCalls: string[] = []
   let fillStyle: unknown = ''
   let strokeStyle: unknown = ''
@@ -133,7 +134,7 @@ function paintTreeGrid<T extends Record<string, any>>(grid: RenderTreeGrid<T>): 
     get strokeStyle() { return strokeStyle as string },
     lineWidth: 1,
   } as unknown as CanvasRenderingContext2D
-  grid.paint(new PaintContext(ctx, ImGuiDarkTheme), { x: 0, y: 0 })
+  grid.paint(new PaintContext(ctx, theme), { x: 0, y: 0 })
   return textCalls
 }
 
@@ -292,7 +293,7 @@ describe('RenderTreeGrid', () => {
     layout(grid, 100, 40)
     const textCalls = paintTreeGrid(grid)
 
-    expect(textCalls).toContain('A...')
+    expect(textCalls).toContain('Alp...')
     expect(textCalls).not.toContain('Alphabet')
   })
 
@@ -1498,6 +1499,7 @@ describe('RenderTreeGrid', () => {
     })
     layout(grid)
     grid.selectedKey = 'root-a'
+    grid.focusIn()
 
     paintTreeGrid(grid)
 
@@ -1622,6 +1624,7 @@ describe('TreeGrid border ownership', () => {
 
   it('draws each frozen boundary once while both sides stay pinned', () => {
     const grid = new RenderTreeGrid({
+      headerHeight: 24, rowHeight: 28,
       columns: [{ key: 'name', title: 'Name', type: 'text', width: 70, pinned: 'left' },
         { key: 'code', title: 'Code', type: 'text', width: 240 },
         { key: 'tail', title: 'Tail', type: 'text', width: 60, pinned: 'right' }],
@@ -1631,8 +1634,9 @@ describe('TreeGrid border ownership', () => {
     const lines = vi.spyOn(DrawList.prototype, 'line')
     const segments = vi.spyOn(DrawList.prototype, 'strokeSegments')
     paintTreeGrid(grid)
-    const dividers = lines.mock.calls.filter(([x1, y1, x2, y2, , width]) => x1 === x2 && y1 === 0 && y2 > 100 && width === 1)
+    const dividers = lines.mock.calls.filter(([x1, y1, x2, , , width]) => x1 === x2 && y1 === 0 && width === 1)
     expect(dividers).toHaveLength(2)
+    expect(dividers.map(line => line[3])).toEqual([52, 52])
     for (const divider of dividers) expect(segments.mock.calls.flatMap(([s]) => s).some(edge => edge.x1 === divider[0] && edge.x2 === divider[0])).toBe(false)
     grid.dispose()
   })
@@ -1967,3 +1971,108 @@ describe('RenderTreeGrid owner navigation', () => {
     expect(grid.handleOwnedKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }))).toBe(false)
   })
 })
+
+  it('keeps tree guides out of the first column unless explicitly enabled for the grid', () => {
+    const grid = new RenderTreeGrid({ columns, roots: createRoots(), treeColumnKey: 'name',
+      defaultExpandedKeys: ['root-a', 'a-parts'] })
+    const lines = vi.spyOn(DrawList.prototype, 'line')
+    try {
+      for (const treeGridLines of [undefined, 'guide', 'branch'] as const) {
+        const theme = createTheme(ImGuiDarkTheme, { components: treeGridLines ? { treeGridLines } : { treeLines: 'guide' } })
+        grid.layout({ minWidth: 0, maxWidth: 520, minHeight: 0, maxHeight: 260 }, false, { theme })
+        lines.mockClear()
+        expect(paintTreeGrid(grid, theme)).toContain('USB')
+        const vertical = lines.mock.calls.filter(([x, y, endX, endY]) => x === endX && endY > y)
+        expect(vertical.some(([x]) => x > 0 && x < 60)).toBe(treeGridLines !== undefined)
+        expect(vertical.some(([x]) => x === 220)).toBe(true)
+      }
+    } finally {
+      lines.mockRestore()
+      grid.dispose()
+    }
+  })
+
+  it('leaves the selection indicator in the tree column in check mode', () => {
+    const grid = new RenderTreeGrid({
+      columns: columns.slice(0, 2), roots: createRoots().slice(0, 1),
+      treeColumnKey: 'name', selectionMode: 'check',
+      resolveCellStyle: ({ column }) => column.key === 'code' ? { content: { kind: 'rowSelection' } } : null,
+    })
+    try {
+      layout(grid)
+      expect(paintTreeGrid(grid)).toContain('BOX')
+      grid.onPointerMove({ pointerId: 0, type: 'move', position: { x: 12, y: 6 } })
+      expect((grid as any)._viewport.hoveredHeaderCol).toBe(0)
+      grid.onPointerLeave({ pointerId: 0, type: 'move', position: { x: -1, y: 6 } })
+      expect((grid as any)._viewport.hoveredHeaderCol).toBe(-1)
+    } finally { grid.dispose() }
+  })
+
+  it('reclaims the horizontal gutter at exact fit and keeps the last row clickable after scrolling', () => {
+    const grid = new RenderTreeGrid({
+      columns: columns.slice(0, 2), roots: createFlatRoots(40), treeColumnKey: 'name',
+      headerHeight: 30, rowHeight: 30,
+    })
+    const viewport = grid['_viewport']
+    const gutter = viewport.scrollbarWidth(ImGuiDarkTheme)
+    const width = 320 + gutter
+    layout(grid, width, 180)
+    expect(viewport.viewWidth).toBe(320)
+    expect(viewport.viewHeight).toBe(150)
+
+    layout(grid, width - 1, 180)
+    expect(viewport.viewHeight).toBe(150 - gutter)
+    viewport.setScrollY(40, 2000)
+    expect(viewport.rowAtY(176, grid.globalOffset, 40)).toBe(-1)
+
+    layout(grid, width, 180)
+    expect(viewport.viewHeight).toBe(150)
+    expect(viewport.scrollY).toBe(40 * 30 - 150)
+    const position = { x: 250, y: 176 }
+    grid.onPointerDown({ type: 'down', pointerId: 1, position })
+    grid.onPointerUp({ type: 'up', pointerId: 1, position })
+    expect(grid.selectedKey).toBe('flat-39')
+    grid.dispose()
+  })
+
+  it('releases capture and stops editing drag even if cancel propagation throws', () => {
+    const grid = new RenderTreeGrid({ columns, roots: createFlatRoots(3), treeColumnKey: 'name', headerHeight: 20 })
+    layout(grid, 520, 160)
+    const release = vi.fn(() => { throw new Error('release failed') })
+    const event = { pointerId: 1, button: 0, position: { x: 320, y: 10 } }
+    grid.onPointerDown({ ...event, type: 'down', setPointerCapture: vi.fn(), releasePointerCapture: release })
+    const stop = vi.spyOn(grid.editing, 'stopDrag')
+    const first = new Error('stop failed')
+    expect(() => grid.onPointerCancel({
+      ...event, type: 'cancel', stopPropagation: () => { throw first },
+    })).toThrow(first)
+    expect(release).toHaveBeenCalledOnce()
+    expect(stop).toHaveBeenCalledOnce()
+    grid.dispose()
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('shares data-cell decorations without replacing the tree label or scanning columns per row', () => {
+    const roots = createRoots().slice(0, 2)
+    roots[1]!.row.active = false
+    const grid = new RenderTreeGrid({
+      columns, roots, treeColumnKey: 'name',
+      resolveCellStyle: ({ column }) => column.key === 'code' || column.key === 'name'
+        ? { content: { kind: 'symbol', glyph: '*' } } : undefined,
+    })
+    layout(grid, 720, 200)
+    const checks = vi.spyOn(DrawList.prototype, 'drawCheckmark')
+    const clips = vi.spyOn((grid as any)._viewport, 'visibleColumnClips')
+    try {
+      const text = paintTreeGrid(grid)
+      expect(text.filter(value => value === '*')).toHaveLength(2)
+      expect(text).toContain(roots[0]!.row.name)
+      expect(text).toContain('BOX')
+      expect(checks).toHaveBeenCalledTimes(1)
+      expect(clips).toHaveBeenCalledTimes(1)
+      layout(grid, 245, 200)
+      expect(paintTreeGrid(grid)).toContain(roots[0]!.row.name)
+      expect(checks).toHaveBeenCalledTimes(1)
+      expect(clips).toHaveBeenCalledTimes(2)
+    } finally { grid.dispose() }
+  })

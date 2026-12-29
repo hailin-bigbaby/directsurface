@@ -1,3 +1,4 @@
+import { isImeCompositionKey } from '../core/keyboard_event'
 import { attachLayoutChild } from '../layout/child_attachment'
 import { TextMeasurer } from '../core/text_measurer'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
@@ -244,8 +245,27 @@ export class RenderEntryGrid extends RenderBox {
     const columnCount = this._columns.length
     const containerWidth = constraints.maxWidth === Infinity ? 0 : constraints.maxWidth
     const visibleChildren = this._children.filter(child => child.participatesInLayout)
-    const placements = this._resolvePlacements(columnCount, visibleChildren)
-    const columnWidths = this._resolveColumns(visibleChildren, containerWidth, columnGap, placements, context)
+    // Flexible field grids may wrap a field whose editor cannot fit even with a stacked label.
+    const first = this._columns[0]
+    const equal = first?.type === 'fr' && this._columns.every(track => track.type === 'fr' && track.value === first.value)
+    const slot = equal && containerWidth > 0 ? (containerWidth + columnGap) / columnCount : Infinity
+    const stackLabels = equal && containerWidth > 0 &&
+      Math.min(containerWidth, slot - columnGap) < context.theme.fontSize * 15
+    const placements = this._resolvePlacements(columnCount, visibleChildren, slot, columnGap, context, stackLabels)
+    // Identical fractional field tracks share the available space. Respect explicit
+    // limits and non-form grids, whose intrinsic content still drives distribution.
+    const lane = slot - columnGap
+    const uniform = equal && Number.isFinite(lane) && visibleChildren.length > 0 &&
+      visibleChildren.every(child => child instanceof RenderFormField) &&
+      this._columns.every(track => track.min === first.min && track.max === first.max &&
+        first.value > 0 && track.grow === undefined && track.shrink === first.shrink &&
+        lane >= (track.min ?? 0) && lane <= (track.max ?? Infinity))
+    const widths = uniform ? this._columns.map(() => lane)
+      : this._resolveColumns(visibleChildren, containerWidth, columnGap, placements, context)
+    // Once a field spans tracks, its minimum applies to the span, not each track.
+    const columnWidths = !uniform && equal && containerWidth > 0 && visibleChildren.some(c => c instanceof RenderFormField)
+      && widths.reduce((a, b) => a + b, 0) + columnGap * (columnCount - 1) > containerWidth + 0.01
+      ? widths.map(() => Math.max(0, slot - columnGap)) : widths
 
     const columnOffsets: number[] = []
     let cursorX = 0
@@ -347,13 +367,14 @@ export class RenderEntryGrid extends RenderBox {
   }
 
   handleUnhandledEnterFromDescendant(target: Focusable, event: KeyboardEvent): boolean {
-    if (this._enterNavigation === 'none') return false
+    // Editors prevent browser submission before explicitly delegating Enter here.
+    if (this._enterNavigation === 'none' || isImeCompositionKey(event)) return false
     if (event.ctrlKey || event.metaKey || event.altKey) return false
     const dir: 1 | -1 = event.shiftKey ? -1 : 1
     return FocusManager.instance.moveFocusFrom(target, dir, { withinRoot: this, wrap: false })
   }
 
-  private _resolvePlacements(columnCount: number, children: readonly RenderBox[]): EntryGridPlacement[] {
+  private _resolvePlacements(columnCount: number, children: readonly RenderBox[], slot: number, gap: number, context: LayoutContext, stackLabels: boolean): EntryGridPlacement[] {
     const occupied: boolean[][] = []
     const placements: EntryGridPlacement[] = []
     let cursorRow = 0
@@ -376,7 +397,12 @@ export class RenderEntryGrid extends RenderBox {
 
     for (const child of children) {
       const data = this._childData.get(child) ?? {}
-      const columnSpan = Math.max(1, Math.min(data.columnSpan ?? 1, columnCount))
+      const hint = Number.isFinite(slot) && child instanceof RenderFormField ? child.minimumStackedWidth(context) : 0
+      if (child instanceof RenderFormField) {
+        child.setParentLabelPlacementOverride(stackLabels && hint > 0 ? 'top' : undefined, { markNeedsLayout: false })
+      }
+      const needed = hint > 0 ? Math.ceil((hint + gap) / slot) : 1
+      const columnSpan = Math.min(columnCount, Math.max(1, data.columnSpan ?? 1, needed))
       const rowSpan = Math.max(1, data.rowSpan ?? 1)
 
       while (!canPlace(cursorRow, cursorCol, columnSpan, rowSpan)) {
@@ -748,6 +774,7 @@ export class RenderEntryGrid extends RenderBox {
 
   private _release(child: RenderBox): void {
     if (child instanceof RenderFormField) {
+      child.setParentLabelPlacementOverride(undefined, { markNeedsLayout: false })
       child.setParentValidationDisplayOverride(undefined, { markNeedsLayout: false })
       child.releaseExternalAdorners()
     }

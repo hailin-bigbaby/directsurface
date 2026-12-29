@@ -30,7 +30,7 @@ function paintBottomTab(title: string) {
   } as unknown as CanvasRenderingContext2D
   const context = new PaintContext(ctx)
   const view = workbench as any
-  view._paintBottomAutoHideTabs(context, new DrawList(context), { x: 0, y: 0 }, manager.autoHideItems)
+  view._paintAutoHideRailItems(context, new DrawList(context), { x: 0, y: 500, width: 900, height: 36 }, 'bottom', manager.autoHideItems)
   const rect = view._autoHideTabRects.get('activity') as Rect
   const label = vi.mocked(ctx.fillText).mock.calls.at(-1)?.[0] as string
   workbench.dispose()

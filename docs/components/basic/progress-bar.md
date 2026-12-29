@@ -70,7 +70,7 @@ progress.stopIndeterminate(1)
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `value` | `number` | `0` | 进度值。`0..1` 为确定进度，负数为不确定进度。 |
-| `label` | `string` | `''` | 居中显示的文本。为空时确定进度会显示百分比。 |
+| `label` | `string` | `''` | 进度说明。确定进度下留空时自动显示百分比，位置由主题决定。 |
 | `color` | `Color` | 主题进度色 | 自定义进度填充色。 |
 | `height` | `number` | 主题高度 | 进度条高度。未传时跟随主题。 |
 
@@ -79,7 +79,7 @@ progress.stopIndeterminate(1)
 | API | 类型 / 返回值 | 说明 |
 | --- | --- | --- |
 | `value` | `number` | 当前进度。赋负数进入不确定模式；赋 `0..1` 停止不确定动画。 |
-| `label` | `string` | 居中文本。为空时显示百分比。 |
+| `label` | `string` | 进度说明。确定进度下留空时显示百分比。 |
 | `color` | `Color \| undefined` | 自定义进度色。 |
 | `height` | `number` | 当前高度。 |
 | `setValue(value)` | `void` | 设置进度，等同于给 `value` 赋值。 |
@@ -106,4 +106,8 @@ progress.stopIndeterminate(1)
 
 ## 边框与内容绘制
 
-轨道背景先绘制，进度填充及文字裁剪在轨道边框内侧，边框最后绘制。确定进度从 0 到 100% 时、以及不确定进度光条移动时，轨道边框都保持完整。该规则也用于 LoadingModal 内的进度条；不改变动画时钟、运动周期或进度值语义。
+主题的 `components.progressLabel` 控制文字位置。银白精致和深空石墨默认使用 `trailing`，进度值显示在轨道右侧，百分比变化时轨道宽度保持稳定。宽度不足以同时容纳轨道和文字时优先显示文字。其他预设默认使用 `inline`，文字在轨道内居中，并按填充区域分别处理对比度。
+
+`components.indicatorTone` 可设为 `primary` 或 `accent`。进度条与滑块共用该颜色策略。显式设置的进度条 `color` 优先。文字位置及颜色不改变动画时钟、运动周期或进度值语义。
+
+LoadingModal 和表格进度单元格也使用共用进度绘制逻辑。表格未指定 `progressLabel` 时保持紧凑的右侧文字布局。与 Slider 联动时，可在 Slider 上设置 `valueWidth: 'progress'`，并使用 `formatValue` 输出相同单位。

@@ -1,3 +1,6 @@
+import { SilverLightTheme, GraphiteDarkTheme } from '../theme/modern_theme'
+import { inlineUnitWidth } from './form_field_shell'
+import { RenderNumberInput } from './number_input'
 import { describe, expect, it, vi } from 'vitest'
 import { TextMeasurer } from '../core/text_measurer'
 import type { BoxConstraints, LayoutContext, RenderObject } from '../core/render_object'
@@ -97,6 +100,26 @@ class NonHostWrapper extends RenderBox {
 }
 
 describe('RenderFormField', () => {
+  it.each([SilverLightTheme, GraphiteDarkTheme])('reserves the unit before the stepper and keeps compact feedback outside the editor', theme => {
+    const editor = new RenderNumberInput({ value: 12 })
+    const field = new RenderFormField({ label: '工时', unit: '小时', child: editor, status: 'warning', message: '超时' })
+    const bounds = { minWidth: 0, maxWidth: 320, minHeight: 0, maxHeight: 100 }
+    field.layout(bounds, false, { theme })
+    const unit = inlineUnitWidth(editor, editor.size.width)
+    expect(unit).toBeGreaterThan(0)
+    const text = editor['_textAreaRect']()
+    expect(text.x + text.w).toBeLessThanOrEqual(editor.globalOffset.x + editor.size.width - editor['_stepperWidth']() - unit)
+    const badge = field.validationBadge!
+    expect(badge.offset.x).toBeGreaterThanOrEqual(editor.offset.x + editor.size.width)
+    expect(badge.offset.x + badge.size.width).toBeLessThanOrEqual(field.size.width + .01)
+    field.measure({ ...bounds, maxWidth: 100 }, { theme: ImGuiDarkTheme })
+    expect(inlineUnitWidth(editor, editor.size.width)).toBe(unit)
+    field.layout(bounds, false, { theme: ImGuiDarkTheme })
+    expect(inlineUnitWidth(editor, editor.size.width)).toBeGreaterThan(0)
+    expect(badge.offset.x).toBeGreaterThanOrEqual(editor.offset.x + editor.size.width)
+    field.dispose()
+  })
+
   it('reserves a fixed label lane and gives the rest to the editor', () => {
     const field = new RenderFormField({
       label: '客户姓名',
@@ -118,7 +141,7 @@ describe('RenderFormField', () => {
       child: new RenderTextBox({ value: '' }),
     })
     const long = new RenderFormField({
-      label: '非常非常长的采购项目名称',
+      label: '非常非常长的检查项目名称',
       labelWidth: 40,
       child: new RenderTextBox({ value: '' }),
     })
@@ -133,7 +156,7 @@ describe('RenderFormField', () => {
   it('can clip the label lane to keep the editor offset fixed', () => {
     const style = deriveLabeledFieldStyle(ImGuiDarkTheme)
     const field = new RenderFormField({
-      label: '非常非常长的采购项目名称',
+      label: '非常非常长的检查项目名称',
       labelWidth: 40,
       labelOverflow: 'clip',
       child: new RenderTextBox({ value: '' }),
@@ -219,7 +242,7 @@ describe('RenderFormField', () => {
 
   it('keeps the required mark inside a clipped label lane', () => {
     const field = new RenderFormField({
-      label: '非常非常长的采购项目名称',
+      label: '非常非常长的检查项目名称',
       labelWidth: 40,
       labelOverflow: 'clip',
       required: true,
@@ -321,10 +344,10 @@ describe('RenderFormField', () => {
 
   it('reserves a separate unit lane after the editor without shrinking the label lane', () => {
     const field = new RenderFormField({
-      label: '水温',
+      label: '体温',
       labelWidth: 72,
       unit: '℃',
-      child: new RenderTextBox({ value: '36.8' }),
+      child: new ConstraintRespectingBox(),
     })
 
     field.layout({ minWidth: 0, maxWidth: 260, minHeight: 0, maxHeight: 40 }, false, { theme: ImGuiDarkTheme })
@@ -336,8 +359,8 @@ describe('RenderFormField', () => {
 
   it('supports a lightweight meta text lane after the unit column', () => {
     const field = new RenderFormField({
-      label: '转速',
-      unit: '转/分',
+      label: '脉搏',
+      unit: '次/分',
       metaText: '正常',
       metaTone: 'success',
       child: new RenderTextBox({ value: '80' }),
@@ -376,7 +399,7 @@ describe('RenderFormField', () => {
 
     expect(field.validationBadge).toBeDefined()
     expect(field.validationBadge!.tooltip).toBe('客户姓名不能为空')
-    expect(field.hitTest({
+    expect(field.child!.hitTest({
       x: field.globalOffset.x + field.validationBadge!.offset.x + field.validationBadge!.size.width / 2,
       y: field.globalOffset.y + field.validationBadge!.offset.y + field.validationBadge!.size.height / 2,
     })).toBe(false)

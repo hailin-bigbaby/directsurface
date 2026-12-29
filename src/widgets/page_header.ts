@@ -1,6 +1,6 @@
 import { TextMeasurer } from '../core/text_measurer'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
-import { RenderBox } from '../layout/render_box'
+import { RenderBox, replaceBoxChild } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { derivePageHeaderStyle } from '../theme/component_styles'
@@ -125,31 +125,11 @@ export class RenderPageHeader extends RenderBox {
   }
 
   setBreadcrumb(breadcrumb?: RenderBreadcrumb): void {
-    if (this.breadcrumb === breadcrumb) return
-    if (this.breadcrumb) {
-      this.breadcrumb.parent = undefined
-      if (this.breadcrumb.owner) this.breadcrumb.detach()
-    }
-    this.breadcrumb = breadcrumb
-    if (breadcrumb) {
-      breadcrumb.parent = this
-      if (this.owner && breadcrumb.owner !== this.owner) breadcrumb.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.breadcrumb, breadcrumb, value => { this.breadcrumb = value })
   }
 
   setActions(actions?: RenderBox): void {
-    if (this.actions === actions) return
-    if (this.actions) {
-      this.actions.parent = undefined
-      if (this.actions.owner) this.actions.detach()
-    }
-    this.actions = actions
-    if (actions) {
-      actions.parent = this
-      if (this.owner && actions.owner !== this.owner) actions.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.actions, actions, value => { this.actions = value })
   }
 
   visitChildren(visitor: (child: RenderObject) => void): void {

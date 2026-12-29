@@ -1,11 +1,15 @@
+import { fitSingleLineText } from '../rendering/text_painter'
+import { paintFieldStatus } from './form_field_shell'
+import { paintProgress } from './progress_painter'
+import { measureBadgeLayout, paintBadge } from './badge'
+import { deriveButtonStyle, deriveSemanticTextStyle, deriveTextInputStyle } from '../theme/component_styles'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { type FilePickerBridge, resolveFilePicker } from '../runtime/file_picker'
-import { DrawList } from '../rendering/draw_list'
+import { DrawList, type DrawLineSegment } from '../rendering/draw_list'
 import { TextMeasurer } from '../core/text_measurer'
 import { ellipsizeText } from '../core/text_overflow'
 import type { PaintContext } from '../rendering/paint_context'
-import { deriveTextInputStyle } from '../theme/component_styles'
 import { RenderButton } from './button'
 
 export type UploadFileStatus = 'ready' | 'uploading' | 'success' | 'error' | 'cancelled'
@@ -48,6 +52,8 @@ export interface RenderUploadOptions<TResult = unknown> extends RenderBoxOptions
   maxFileSize?: number
   autoUpload?: boolean
   disabled?: boolean
+  /** Optional heading beside the file count. */
+  listTitle?: string
   selectLabel?: string
   upload?: UploadHandler<TResult>
   filePicker?: FilePickerBridge
@@ -58,6 +64,22 @@ export interface RenderUploadOptions<TResult = unknown> extends RenderBoxOptions
 }
 
 interface UploadRowControls {
+  // One fitted result per live file. Upload progress changes only the bar.
+  fitted?: {
+    fontRevision: number
+    fontFamily: string
+    fontSize: number
+    room: number
+    nameRoom: number
+    name: string
+    statusWidth: number
+    statusLabel: string
+    statusInset: number
+    sizeLabel: string
+    stacked: boolean
+  }
+  extension: string
+  sizeText: string
   action: RenderButton
   remove: RenderButton
 }
@@ -86,12 +108,18 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
   private readonly _attempts = new Map<string, number>()
   private _disabled: boolean
   private _disposed = false
-  private _rowHeight = 34
+  private readonly _rules: DrawLineSegment[] = []
+  private readonly _listTitle: string
+  private _reserved = 0
+  private _titleWidth = 0
+  private _stacked = false
+  private _rowHeight = 0
   private _rowGap = 4
   private _sectionGap = 6
 
   constructor(options: RenderUploadOptions<TResult> = {}) {
     super(options)
+    this._listTitle = options.listTitle ?? ''
     this.accept = options.accept ?? ''
     this.multiple = options.multiple ?? false
     this.maxFiles = normalizePositiveInteger(options.maxFiles, this.multiple ? Number.POSITIVE_INFINITY : 1)
@@ -291,18 +319,41 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
   }
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
-    this._rowHeight = Math.max(30, context.theme.controlHeight)
-    this._rowGap = Math.max(3, context.theme.itemSpacing)
-    this._sectionGap = Math.max(4, context.theme.itemSpacing)
-    const width = constraints.maxWidth === Infinity ? 420 : constraints.maxWidth
+    const buttonHeight = context.theme.controlHeight
+    const gap = Math.max(3, context.theme.itemSpacing)
+    const sectionGap = Math.max(4, context.theme.itemSpacing)
+    const width = constrainSize(constraints, { width: constraints.maxWidth === Infinity ? 420 : constraints.maxWidth, height: 0 }).width
+    const font = context.theme.fontSize
+    const buttonStyle = deriveButtonStyle(context.theme, 'text')
+    const buttonWidth = (label: string) => Math.ceil(TextMeasurer.measureWidth(label, buttonStyle.fontSize,
+      buttonStyle.fontFamily, buttonStyle.fontWeight) + buttonStyle.paddingH * 2)
+    const removeWidth = Math.min(width, buttonWidth('×'))
+    const actionWidth = Math.min(Math.max(0, width - removeWidth - gap),
+      Math.max(buttonWidth('上传'), buttonWidth('取消'), buttonWidth('重试')))
+    const reserved = removeWidth + (this.upload ? actionWidth + gap : 0)
+    const stacked = width - reserved < font * 22
+    const rowHeight = buttonHeight + (stacked ? Math.ceil(font * 1.6) : gap)
     this._selectButton.layout({
       minWidth: 0,
       maxWidth: Math.max(0, width),
       minHeight: 0,
-      maxHeight: this._rowHeight,
+      maxHeight: buttonHeight,
     }, true, context)
+    if (context.pass === 'measure') {
+      const count = this._items.length
+      const listHeight = count ? sectionGap + count * rowHeight + (count - 1) * gap : 0
+      this.size = constrainSize(constraints, { width, height: this._selectButton.outerSize.height + listHeight })
+      return
+    }
+    this._rowHeight = rowHeight
+    this._rowGap = gap
+    this._sectionGap = sectionGap
+    this._stacked = stacked
+    this._rules.length = 0
+    this._titleWidth = this._listTitle ? TextMeasurer.measureWidth(this._listTitle, font, context.theme.fontFamily, 600) : 0
+    this._reserved = reserved
     this._selectButton.positionInSlot({
-      x: 0,
+      x: this._listTitle ? width - this._selectButton.outerSize.width : 0,
       y: 0,
       width: this._selectButton.outerSize.width,
       height: this._selectButton.outerSize.height,
@@ -312,34 +363,16 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
     for (const item of this._items) {
       const controls = this._rowControls.get(item.id)
       if (!controls) continue
+      if (this._rules.length < this._items.length - 1 && width > 2 * gap) {
+        const line = y + rowHeight + gap / 2
+        this._rules.push({ x1: gap, y1: line, x2: width - gap, y2: line })
+      }
       this._syncRowControls(item)
-      const removeWidth = 58
-      const actionWidth = controls.action.visible ? 58 : 0
-      controls.remove.layout({
-        minWidth: removeWidth,
-        maxWidth: removeWidth,
-        minHeight: this._rowHeight - 6,
-        maxHeight: this._rowHeight - 6,
-      }, true, context)
-      controls.remove.positionInSlot({
-        x: Math.max(0, width - removeWidth),
-        y: y + 3,
-        width: removeWidth,
-        height: this._rowHeight - 6,
-      }, 'stretch', 'stretch')
+      const top = y + (rowHeight - buttonHeight) * (stacked ? 1 : .5)
+      this._layoutButton(controls.remove, width - removeWidth, top, removeWidth, buttonHeight, context)
       if (controls.action.visible) {
-        controls.action.layout({
-          minWidth: actionWidth,
-          maxWidth: actionWidth,
-          minHeight: this._rowHeight - 6,
-          maxHeight: this._rowHeight - 6,
-        }, true, context)
-        controls.action.positionInSlot({
-          x: Math.max(0, width - removeWidth - this._rowGap - actionWidth),
-          y: y + 3,
-          width: actionWidth,
-          height: this._rowHeight - 6,
-        }, 'stretch', 'stretch')
+        this._layoutButton(controls.action, Math.max(0, width - removeWidth - this._rowGap - actionWidth),
+          top, actionWidth, buttonHeight, context)
       }
       y += this._rowHeight + this._rowGap
     }
@@ -347,47 +380,108 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
     this.size = constrainSize(constraints, { width, height: y })
   }
 
+  private _layoutButton(button: RenderButton, x: number, y: number, width: number, height: number, context: LayoutContext): void {
+    button.layout({ minWidth: width, maxWidth: width, minHeight: height, maxHeight: height }, true, context)
+    button.positionInSlot({ x, y, width, height }, 'stretch', 'stretch')
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
     const dl = new DrawList(context)
-    const inputStyle = deriveTextInputStyle(context.theme)
     const fontSize = context.theme.fontSize
     const fontFamily = context.theme.fontFamily
     const buttonHeight = this._selectButton.outerSize.height
     let y = offset.y + buttonHeight + (this._items.length > 0 ? this._sectionGap : 0)
 
+    const pad = Math.min(8, this.size.width / 4)
+    const titleWidth = this._titleWidth
+    const available = this.size.width - this._selectButton.outerSize.width - this._rowGap
+    const center = offset.y + buttonHeight / 2
+    if (titleWidth && titleWidth <= available) {
+      dl.fillText(this._listTitle, offset.x, center, context.theme.textPrimary, fontSize, fontFamily, 'left', 'middle', 600)
+    }
+    if (this._items.length) {
+      const badge = measureBadgeLayout(context.theme, this._items.length, { compact: true })
+      const x = (this._listTitle ? titleWidth : this._selectButton.outerSize.width) + this._rowGap
+      if (x + badge.width <= (this._listTitle ? available : this.size.width)) {
+        paintBadge(context, { value: this._items.length, compact: true,
+          rect: { x: offset.x + x, y: center - badge.height / 2, ...badge } })
+      }
+      const h = this.size.height - buttonHeight - this._sectionGap
+      if (h > 0 && this.size.width > 0) {
+        dl.fillAndStrokeRect(offset.x, y, this.size.width, h, context.theme.surfaceContent,
+          context.theme.borderControl, 1, deriveTextInputStyle(context.theme).borderRadius)
+      }
+    }
+    if (this._rules.length) {
+      context.ctx.save()
+      try {
+        context.ctx.translate(offset.x, offset.y)
+        dl.strokeSegments(this._rules, context.theme.borderSubtle)
+      } finally { context.ctx.restore() }
+    }
+    const icon = this.size.width >= fontSize * 15 ? fontSize * 3 : 0
+    const nameX = offset.x + pad + (icon ? icon + this._rowGap : 0)
+    const end = offset.x + this.size.width
+    const statusFont = Math.max(11, fontSize - 1)
+    const colors = deriveSemanticTextStyle(context.theme)
     for (const item of this._items) {
       const controls = this._rowControls.get(item.id)
       if (!controls) continue
-      dl.fillRect(offset.x, y, this.size.width, this._rowHeight, context.theme.surfaceControl, inputStyle.borderRadius)
-      dl.strokeRect(offset.x, y, this.size.width, this._rowHeight, context.theme.borderControl, 1, inputStyle.borderRadius)
-      const rightBoundary = offset.x + Math.max(
-        0,
-        controls.action.visible ? controls.action.offset.x - this._rowGap : controls.remove.offset.x - this._rowGap,
-      )
-      const statusText = this._statusText(item)
-      const statusWidth = Math.min(
-        Math.max(68, TextMeasurer.measureWidth(statusText, fontSize, fontFamily) + 8),
-        Math.max(68, this.size.width * 0.3),
-      )
-      const nameMaxWidth = Math.max(0, rightBoundary - offset.x - statusWidth - 20)
-      const name = ellipsizeText(item.file.name, nameMaxWidth, value => TextMeasurer.measureWidth(value, fontSize, fontFamily))
-      dl.fillText(name, offset.x + 8, y + this._rowHeight / 2, context.theme.textPrimary, fontSize, fontFamily, 'left', 'middle')
-      dl.fillText(
-        ellipsizeText(statusText, statusWidth, value => TextMeasurer.measureWidth(value, fontSize, fontFamily)),
-        Math.max(offset.x + 8, rightBoundary - statusWidth),
-        y + this._rowHeight / 2,
-        this._statusColor(item, context),
-        Math.max(11, fontSize - 1),
-        fontFamily,
-        'left',
-        'middle',
-      )
-      if (item.status === 'uploading') {
-        const progressWidth = Math.max(0, rightBoundary - offset.x - 16)
-        dl.fillRect(offset.x + 8, y + this._rowHeight - 4, progressWidth, 2, context.theme.surfaceControlActive, 1)
-        dl.fillRect(offset.x + 8, y + this._rowHeight - 4, progressWidth * item.progress, 2, context.theme.accentPrimary, 1)
+      const bottom = y + this._rowHeight
+      const mid = y + this._rowHeight / 2
+      const nameY = this._stacked ? y + Math.ceil(fontSize * 1.6) / 2 : mid
+      const statusY = this._stacked ? offset.y + controls.remove.offset.y + controls.remove.size.height / 2 : mid
+      const right = end - this._reserved - this._rowGap
+      if (icon) {
+        const ext = controls.extension
+        const ink = ext === 'PDF' ? colors.danger : ext === 'XLSX' || ext === 'XLS' ? colors.success : colors.accent
+        const x = offset.x + pad
+        const top = nameY - fontSize * .72
+        dl.fillRect(x, top, icon, fontSize * 1.44, context.theme.surfaceDataHeader, context.theme.frameRounding / 2)
+        dl.line(x + icon - fontSize * .42, top + 1, x + icon - 1, top + fontSize * .42, ink)
+        dl.fillText(ext, x + icon / 2, nameY, ink, fontSize * .74, fontFamily, 'center', 'middle', 600)
       }
-      y += this._rowHeight + this._rowGap
+      const room = Math.max(0, right - offset.x - pad)
+      const nameRoom = (this._stacked ? end : right) - pad - nameX
+      let fitted = controls.fitted
+      if (!fitted || fitted.room !== room || fitted.nameRoom !== nameRoom || fitted.stacked !== this._stacked ||
+          fitted.fontFamily !== fontFamily || fitted.fontSize !== fontSize || fitted.fontRevision !== TextMeasurer.revision) {
+        const label = this._statusText(item)
+        const iconWidth = item.status === 'success' || item.status === 'error' ? fontSize : 0
+        const statusWidth = this._stacked ? room : Math.min(room, fontSize * 11)
+        const statusInset = iconWidth && statusWidth > iconWidth + statusFont * 3 ? iconWidth + 4 : 0
+        const space = this._stacked ? nameRoom : nameRoom - statusWidth
+        let sizeWidth = space >= fontSize * 16
+          ? TextMeasurer.measureWidth(controls.sizeText, statusFont, fontFamily) + fontSize : 0
+        // Keep a complete file name in preference to optional size metadata.
+        const measure = (text: string) => TextMeasurer.measureWidth(text, fontSize, fontFamily)
+        const fullWidth = measure(item.file.name)
+        if (sizeWidth && fullWidth <= space && fullWidth > space - sizeWidth) sizeWidth = 0
+        const nameWidth = Math.max(0, space - sizeWidth)
+        fitted = controls.fitted = {
+          fontRevision: TextMeasurer.revision, fontSize, fontFamily, room, nameRoom, stacked: this._stacked,
+          sizeLabel: sizeWidth ? controls.sizeText : '',
+          name: fullWidth <= nameWidth ? item.file.name : fitUploadName(item.file.name, nameWidth, measure),
+          statusWidth, statusInset,
+          statusLabel: fitSingleLineText(label, statusWidth - statusInset, statusFont, fontFamily).text,
+        }
+      }
+      const { name, statusWidth, statusInset, statusLabel } = fitted
+      const statusX = this._stacked ? offset.x + pad : right - statusWidth
+      if (fitted.sizeLabel) dl.fillText(fitted.sizeLabel, (this._stacked ? end : statusX) - pad, nameY,
+        context.theme.textSecondary, statusFont, fontFamily, 'right', 'middle')
+      if (name) dl.fillText(name, nameX, nameY, context.theme.textPrimary, fontSize, fontFamily, 'left', 'middle')
+      const color = item.status === 'success' ? colors.success : item.status === 'error' ? colors.danger
+        : item.status === 'uploading' ? colors.accent : context.theme.textSecondary
+      if (item.status === 'uploading' && statusWidth > 0) {
+        paintProgress(context, dl, { x: statusX, y: statusY - statusFont * .7, width: statusWidth, height: statusFont * 1.4 },
+          item.progress, { cell: { text: color, disabled: this.disabled } })
+      } else {
+        if (statusInset) paintFieldStatus(dl, item.status === 'success' ? 'success' : 'error',
+          statusX, statusY - fontSize / 2, fontSize, color)
+        if (statusLabel) dl.fillText(statusLabel, statusX + statusInset, statusY, color, statusFont, fontFamily, 'left', 'middle')
+      }
+      y = bottom + this._rowGap
     }
     super.performPaint(context, offset)
   }
@@ -395,6 +489,7 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
   override dispose(): void {
     if (this._disposed) return
     this._disposed = true
+    this._rules.length = 0
     for (const controller of this._abortControllers.values()) controller.abort()
     this._abortControllers.clear()
     for (const id of [...this._rowControls.keys()]) this._disposeRowControls(id)
@@ -482,18 +577,22 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
 
   private _createRowControls(item: MutableUploadFileItem<TResult>): void {
     const action = new RenderButton({
+      variant: 'text',
       label: '上传',
       onClick: () => this._runRowAction(item.id),
       disabled: this.disabled,
     })
     const remove = new RenderButton({
-      label: '移除',
+      variant: 'text',
+      label: '×',
+      tooltip: '移除 ' + item.file.name,
       onClick: () => { this.remove(item.id) },
       disabled: this.disabled,
     })
     action.parent = this
     remove.parent = this
-    this._rowControls.set(item.id, { action, remove })
+    const extension = /\.([a-z0-9]{1,4})$/i.exec(item.file.name)?.[1]?.toUpperCase() ?? 'FILE'
+    this._rowControls.set(item.id, { action, remove, extension, sizeText: formatFileSize(item.file.size) })
     if (this.owner) {
       action.attach(this.owner)
       remove.attach(this.owner)
@@ -522,6 +621,7 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
   private _syncRowControls(item: MutableUploadFileItem<TResult>): void {
     const controls = this._rowControls.get(item.id)
     if (!controls) return
+    controls.fitted = undefined
     const nextLabel = item.status === 'uploading'
       ? '取消'
       : item.status === 'error' || item.status === 'cancelled'
@@ -532,6 +632,7 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
       controls.action.label = nextLabel
       controls.action.markNeedsLayout()
     }
+    controls.action.tooltip = item.error ?? ''
     controls.action.visible = nextVisible
     controls.action.disabled = this.disabled
     controls.remove.disabled = this.disabled
@@ -539,19 +640,12 @@ export class RenderUpload<TResult = unknown> extends RenderBox {
 
   private _statusText(item: MutableUploadFileItem<TResult>): string {
     switch (item.status) {
-      case 'ready': return `${formatFileSize(item.file.size)} · 等待上传`
-      case 'uploading': return `${Math.round(item.progress * 100)}%`
+      case 'ready': return '等待上传'
+      case 'uploading': return ''
       case 'success': return '已完成'
       case 'cancelled': return '已取消'
-      case 'error': return item.error ? `失败：${item.error}` : '上传失败'
+      case 'error': return '上传失败'
     }
-  }
-
-  private _statusColor(item: MutableUploadFileItem<TResult>, context: PaintContext) {
-    if (item.status === 'success') return context.theme.accentSuccess
-    if (item.status === 'error') return context.theme.accentDanger
-    if (item.status === 'uploading') return context.theme.accentPrimary
-    return context.theme.textSecondary
   }
 
   private _notifyChange(layout = false): void {
@@ -593,6 +687,20 @@ function normalizeOptionalPositiveNumber(value: number | undefined): number | un
 
 function clampProgress(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0
+}
+
+function fitUploadName(name: string, width: number, measure: (text: string) => number): string {
+  if (width <= 0) return ''
+  const dot = name.lastIndexOf('.')
+  if (dot > 0) {
+    const extension = name.slice(dot)
+    // Measure the final glyph and extension together, including kerning at the join.
+    const stem = name.slice(0, dot)
+    const display = (text: string) => (text === stem ? text : text.replace(/\.\.\.$/, '…')) + extension
+    const fitted = ellipsizeText(stem, width, text => measure(display(text)))
+    if (fitted && fitted !== '...') return display(fitted)
+  }
+  return ellipsizeText(name, width, measure)
 }
 
 export function formatFileSize(bytes: number): string {

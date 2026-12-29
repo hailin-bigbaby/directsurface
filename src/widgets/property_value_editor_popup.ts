@@ -311,7 +311,9 @@ export class PropertyValueEditorPopup extends PopupShell {
       return
     }
     const errorColor = inputStyle.errorBorder
-    const tone = preview.status === 'error' ? errorColor : preview.status === 'empty' ? theme.textSecondary : theme.textAccent
+    const tone = preview.status === 'error'
+      ? inputStyle.errorText
+      : preview.status === 'empty' ? theme.textSecondary : theme.textAccent
     dl.fillRect(rect.x, rect.y, rect.w, rect.h, theme.surfacePanel, 4)
     dl.strokeRect(rect.x, rect.y, rect.w, rect.h, preview.status === 'error' ? errorColor : theme.borderSubtle, 1, 4)
     const label = this._previewLabel ? this._previewLabel + ': ' : ''

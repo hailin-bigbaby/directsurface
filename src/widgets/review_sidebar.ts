@@ -1,3 +1,4 @@
+import { RenderScrollBox } from '../layout/render_scroll_box'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { RenderStackPanel } from '../layout/render_flex'
@@ -73,7 +74,7 @@ const ACTION_TOP_GAP = 8
 const HEADER_CONTENT_HEIGHT = HEADER_HEIGHT
 const MIN_DETAIL_VIEWPORT_HEIGHT = 24
 
-export class RenderReviewSidebar extends RenderBox {
+export class RenderReviewSidebar extends RenderScrollBox {
   static override debugTypeName = 'RenderReviewSidebar'
   private _items: ReviewSidebarItem[] = []
   private _itemsSignature = ''
@@ -216,12 +217,17 @@ export class RenderReviewSidebar extends RenderBox {
     ctx.restore()
   }
 
-  onWheel(event: WheelPointerEvent): boolean {
+  protected override legacyWheelStep(): number { return 44 }
+
+  override onWheel(event: WheelPointerEvent): boolean {
     if (!this.hitTest(event.position)) return false
     if (event.deltaY === 0 || this._maxScrollY <= 0) return false
+    return this.scrollByWheel(event)
+  }
+
+  applyScroll(event: WheelPointerEvent): boolean {
     const before = this._scrollY
-    const speed = 44
-    this._scrollY += event.deltaY > 0 ? speed : -speed
+    this._scrollY += event.deltaY
     this._clampScrollY()
     if (this._scrollY !== before) {
       this.markNeedsLayout()

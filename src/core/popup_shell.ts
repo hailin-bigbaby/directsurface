@@ -59,6 +59,11 @@ export abstract class PopupShell implements Popup {
     return PopupManager.instance.context
   }
 
+  /** Mirror an answer already being applied by the parent without emitting a second write. */
+  protected rememberPopupCursor(cursor: string): void {
+    this._ownedCursor = cursor === 'default' ? null : cursor
+  }
+
   protected setPopupCursor(cursor: string, popupContext: PopupContext = this.popupContext): void {
     if (this._ownedCursor === cursor) return
     this._ownedCursor = cursor
@@ -143,12 +148,21 @@ export abstract class PopupSurfaceShell extends PopupShell {
   }
 
   /** @internal */
+  cancelWheelScroll(): void { this._surface.cancelWheelScroll() }
+
   onPopupUnregistered(): void {
     this._surface.suspendAnimations()
   }
 
   protected resetPopupSurface(): void {
     this._surface.reset()
+  }
+
+  override cursorAt(position: Offset): string | undefined {
+    if (this.popupSurfaceHasActivePointerInteraction) return super.cursorAt(position)
+    const value = this._surface.cursorAt(position)
+    if (value !== undefined) this.rememberPopupCursor(value)
+    return value ?? super.cursorAt(position)
   }
 
   protected get popupSurfaceHasActivePointerInteraction(): boolean {

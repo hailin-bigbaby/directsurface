@@ -1,3 +1,6 @@
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { surfaceFinish } from '../rendering/surface_material'
 import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import { AnimationController } from '../animation/animation_controller'
@@ -26,11 +29,14 @@ import {
 export interface SegmentedControlOption {
   value: string
   label: string
+  /** Optional authored alternative, used only when the full label would be clipped. */
+  compactLabel?: string
   disabled?: boolean
 }
 
 interface SegmentLayout {
   option: SegmentedControlOption
+  label: string
   rect: Rect
 }
 
@@ -69,7 +75,7 @@ export class RenderSegmentedControl extends FocusableControl implements
     this._disabled = options.disabled ?? false
     this._focusedValue = this._value || this._firstEnabledValue()
     this.onChange = options.onChange
-    this._thumbAnim = new AnimationController({
+    this._thumbAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'fastDuration', {
       initialValue: 1,
       duration: DefaultThemeMotion.fastDuration,
       curve: Curves.easeOut,
@@ -138,11 +144,9 @@ export class RenderSegmentedControl extends FocusableControl implements
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const style = deriveSegmentedControlStyle(context.theme)
-    const naturalWidth = this._measureSegments(style).reduce((sum, segment) => sum + segment.rect.width, 0)
-    const width = Math.max(
-      constraints.minWidth,
-      Math.min(constraints.maxWidth, constraints.maxWidth === Infinity ? naturalWidth : naturalWidth),
-    )
+    const measured = this._measureSegments(style)
+    const naturalWidth = measured.reduce((sum, segment) => sum + segment.rect.width, 0)
+    const width = Math.max(constraints.minWidth, Math.min(constraints.maxWidth, naturalWidth))
     const nextHeight = Math.max(constraints.minHeight, Math.min(constraints.maxHeight, style.height))
     const prevWidth = this.size.width
     const prevHeight = this.size.height
@@ -150,7 +154,7 @@ export class RenderSegmentedControl extends FocusableControl implements
       width,
       height: nextHeight,
     }
-    const nextSegments = this._layoutSegments(style, this.size.width, this.size.height)
+    const nextSegments = this._layoutSegments(measured, naturalWidth, style, width, nextHeight, deriveComponentPolicy(context.theme).control === 'satin')
     const geometryChanged =
       prevWidth !== width ||
       prevHeight !== nextHeight ||
@@ -184,6 +188,7 @@ export class RenderSegmentedControl extends FocusableControl implements
       style.borderWidth > 0 ? style.containerBorder : undefined,
       style.borderWidth,
       radius,
+      surfaceFinish(context.theme, 'inset', this.isDisabled),
     )
 
     // Paint sliding/floating selected pill thumb first so hover/text/focus layer cleanly over it.
@@ -210,8 +215,9 @@ export class RenderSegmentedControl extends FocusableControl implements
       if (pillBg.a > 0 && pillW > 0 && pillH > 0) {
         dl.pushRoundedClip(offset.x, offset.y, this.size.width, this.size.height, radius)
         if (!isSelectedDisabled) {
-          dl.outerShadow(pillX, pillY, pillW, pillH, 3, rgba(0, 0, 0, 0.12), pillRadius, 0, 1)
-          dl.fillAndStrokeRect(pillX, pillY, pillW, pillH, pillBg, style.selectedBorder, 1, pillRadius)
+          if (context.theme.contrastMode !== 'high') dl.outerShadow(pillX, pillY, pillW, pillH, 3, rgba(0, 0, 0, 0.12), pillRadius, 0, 1)
+          dl.fillAndStrokeRect(pillX, pillY, pillW, pillH, pillBg, style.selectedBorder, 1, pillRadius,
+            surfaceFinish(context.theme, selectedState.pressed ? 'inset' : 'satin'))
         } else {
           dl.fillRect(pillX, pillY, pillW, pillH, pillBg, pillRadius)
         }
@@ -249,14 +255,14 @@ export class RenderSegmentedControl extends FocusableControl implements
         dl.line(x, y + 6, x, y + rect.height - 6, style.separator, 1)
       }
       if (this.isFocused && segment.option.value === this._focusValue() && !isDisabled) {
-        paintFocusRing(dl, style.focusedBorder, x + 1, y + 1, Math.max(0, rect.width - 2), Math.max(0, rect.height - 2), this._segmentRadius(index, radius))
+        paintFocusRing(dl, style.focusedBorder, x + 1, y + 1, Math.max(0, rect.width - 2), Math.max(0, rect.height - 2), this._segmentRadius(index, radius), resolveBgColor(style.segmentBg, state))
       }
       const textPadX = Math.min(4, Math.floor(rect.width / 6))
       const maxTextW = Math.max(0, rect.width - textPadX * 2)
       if (maxTextW > 0) {
         dl.pushClip(x + textPadX, y, maxTextW, rect.height)
         paintSingleLineText(dl, {
-          text: segment.option.label,
+          text: segment.label,
           x: x + rect.width / 2,
           y: y + rect.height / 2,
           maxWidth: maxTextW,
@@ -387,6 +393,7 @@ export class RenderSegmentedControl extends FocusableControl implements
       const labelWidth = TextMeasurer.measureWidth(option.label, style.fontSize, style.fontFamily, style.selectedFontWeight)
       return {
         option,
+        label: option.label,
         rect: {
           x: 0,
           y: 0,
@@ -397,10 +404,11 @@ export class RenderSegmentedControl extends FocusableControl implements
     })
   }
 
-  private _layoutSegments(style: SegmentedControlStyleTokens, width: number, height: number): SegmentLayout[] {
-    const measured = this._measureSegments(style)
+  private _layoutSegments(measured: SegmentLayout[], naturalWidth: number, style: SegmentedControlStyleTokens, width: number, height: number, refined: boolean): SegmentLayout[] {
     if (measured.length === 0) return []
-    const naturalWidth = measured.reduce((sum, segment) => sum + segment.rect.width, 0)
+    // Spend padding before shortening words. Preserve one geometry for paint and hit testing.
+    const spare = width - (naturalWidth - measured.length * 2 * style.paddingX)
+    const trimPadding = refined && width < naturalWidth && spare >= measured.length * 8
     const scale = naturalWidth > width && naturalWidth > 0 ? width / naturalWidth : 1
     const extraPerSegment = scale < 1 ? 0 : Math.max(0, (width - naturalWidth) / measured.length)
     let x = 0
@@ -408,10 +416,13 @@ export class RenderSegmentedControl extends FocusableControl implements
       const isLast = index === measured.length - 1
       const segmentWidth = isLast
         ? Math.max(0, width - x)
+        : trimPadding ? segment.rect.width - style.paddingX * 2 + spare / measured.length
         : Math.max(0, segment.rect.width * scale + extraPerSegment)
       const rect = { x, y: 0, width: segmentWidth, height }
       x += segmentWidth
-      return { option: segment.option, rect }
+      const label = segment.option.compactLabel && segment.rect.width - style.paddingX * 2 > segmentWidth - 8
+        ? segment.option.compactLabel : segment.option.label
+      return { option: segment.option, label, rect }
     })
   }
 
@@ -448,8 +459,7 @@ export class RenderSegmentedControl extends FocusableControl implements
     if (
       startRect &&
       this._segments.some(segment => segment.option.value === value) &&
-      this.currentTheme.contrastMode !== 'high' &&
-      typeof requestAnimationFrame === 'function'
+      this.currentTheme.contrastMode !== 'high'
     ) {
       this._thumbFrom = { x: startRect.x, width: startRect.width }
       this._thumbAnim.resetValue(0)

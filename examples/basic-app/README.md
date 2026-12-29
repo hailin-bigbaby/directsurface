@@ -28,3 +28,9 @@ See [ComboChart](../../docs/components/visualization/charts/combo-chart.md) and 
 Live demo: https://hailin-bigbaby.github.io/directsurface/
 
 The repository's deployment workflow builds this example with the `/directsurface/` asset base and publishes only `dist/` to GitHub Pages. Local development keeps the `/` base.
+
+## Explore 0.7
+
+Open **Data & charts**. The Projects grid shows status badges and a workload bar. Use **View**, the primary **Owner** button or its arrow menu. Narrow the Actions column to try the overflow menu. The text below the table identifies the affected project or owner.
+
+Switch between Silver and Graphite in **Settings**. The Controls page also provides the theme switch and a **Run action** button with a hand cursor.

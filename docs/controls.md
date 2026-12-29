@@ -77,4 +77,4 @@ Existing controls support the following optional behavior without adding new com
 - Date and time popup `ownerInput` mode lets the owning input retain text entry. Confirmation requires an activated candidate, and composition keys remain with the input. Date popup `datePrecision` selects year, month, or day precision.
 - Multi-select popup `preserveSelectionOrder` retains the order of selected values; `onDraftChange` reports the changed option before confirmation. Defaults preserve existing behavior.
 
-See [Event routing](event-routing.md), [NumberInput](components/input/number-input.md), and [CodeEditor](components/visualization/code-editor.md) for the related input and editor contracts.
+See [Event routing](event-routing.md), [NumberInput](components/input/number-input.md), and [PlainTextEditor](components/visualization/plain-text-editor.md) for the related input and editor contracts.

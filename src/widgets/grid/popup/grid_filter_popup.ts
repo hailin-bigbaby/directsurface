@@ -1,18 +1,26 @@
+import { paintSingleLineText } from '../../../rendering/text_painter'
+import { paintFocusOutline } from '../../../rendering/focus_ring'
+import { focusStrokeWidth } from '../../../theme/focus_style'
+import { scrollPixels, VerticalScrollTarget, WheelRows } from '../../../gestures/wheel_scroll'
+import { deriveComponentPolicy } from '../../../theme/component_policy'
+import { surfaceFinish } from '../../../rendering/surface_material'
 import { isImeCompositionKey } from '../../../core/keyboard_event'
 import { pointInRect } from '../../../core/geometry'
 import type { PaintContext } from '../../../rendering/paint_context'
 import { isPrimaryPointerButton, type PointerEvent, type WheelPointerEvent } from '../../../gestures/hit_test'
-import type { Popup, PopupContext } from '../../../core/popup_manager'
+import { PopupManager, type Popup, type PopupContext } from '../../../core/popup_manager'
 import { PopupPanelShell, type PopupPanelLayout } from '../../../core/popup_shell'
 import { PopupTextInput } from '../../popup_text_input'
+import { resolveHairlineWidth } from '../../../rendering/pixel_geometry'
+import { pushSurfaceInnerClip, paintCheckboxBox } from '../../surface_appearance'
 import { DrawList } from '../../../rendering/draw_list'
-import { drawPopupPanel } from '../../../rendering/popup_painter'
+import { drawPopupPanel, paintPickerFooterButtons } from '../../../rendering/popup_painter'
 import {
-  deriveButtonStyle,
   deriveCheckboxStyle,
   deriveDropdownStyle,
   deriveGridFilterPopupStyle,
   derivePopupStyle,
+  deriveSemanticTextStyle,
   deriveScrollbarStyle,
   deriveTextInputStyle,
   resolveBgColor,
@@ -102,7 +110,7 @@ export function resolveGridFilterPopupMinimumHeight(
 ): number {
   return mode === 'condition'
     ? style.conditionHeight
-    : resolveGridFilterPopupPreferredHeight(style, 'values', 0)
+    : resolveGridFilterPopupPreferredHeight(style, 'values', 1)
 }
 
 export function resolveGridFilterPopupLayout(
@@ -113,6 +121,10 @@ export function resolveGridFilterPopupLayout(
   const horizontalPadding = Math.min(style.padding, Math.max(0, bounds.w / 2))
   const contentX = bounds.x + horizontalPadding
   const contentWidth = Math.max(0, bounds.w - horizontalPadding * 2)
+  // Keep the two modes' shared controls aligned, even when the popup is
+  // clipped. Distribute a shortage over the four gaps of the condition form.
+  const shortage = Math.max(0, style.conditionHeight - bounds.h)
+  const gap = Math.max(0, style.sectionGap - Math.ceil(shortage / 4))
   const title = { x: contentX, y: bounds.y + style.padding, w: contentWidth, h: style.titleHeight }
   const clearActionWidth = Math.min(style.clearActionWidth, contentWidth)
   const clearAction = {
@@ -121,7 +133,7 @@ export function resolveGridFilterPopupLayout(
     w: clearActionWidth,
     h: style.clearActionHeight,
   }
-  const tabsY = title.y + title.h + style.sectionGap
+  const tabsY = title.y + title.h + gap
   const tabGap = Math.min(style.tabGap, contentWidth)
   const tabWidth = Math.max(0, (contentWidth - tabGap) / 2)
   const valuesTab = { x: contentX, y: tabsY, w: tabWidth, h: style.tabHeight }
@@ -131,20 +143,22 @@ export function resolveGridFilterPopupLayout(
     w: tabWidth,
     h: style.tabHeight,
   }
-  const firstEditorY = tabsY + style.tabHeight + style.sectionGap
+  const firstEditorY = tabsY + style.tabHeight + gap
   const valuesInput = { x: contentX, y: firstEditorY, w: contentWidth, h: style.inputHeight }
   const conditionOperator = { ...valuesInput }
   const conditionInput = {
     x: contentX,
-    y: conditionOperator.y + conditionOperator.h + style.sectionGap,
+    y: conditionOperator.y + conditionOperator.h + gap,
     w: contentWidth,
     h: style.inputHeight,
   }
+  // On very short displays spend the remaining space on scrollable values.
+  const showCount = bounds.h >= resolveGridFilterPopupPreferredHeight(style, 'values', 0)
   const summary = {
     x: contentX,
-    y: valuesInput.y + valuesInput.h + style.sectionGap,
+    y: valuesInput.y + valuesInput.h + gap,
     w: contentWidth,
-    h: style.summaryHeight,
+    h: showCount ? style.summaryHeight : 0,
   }
   const footerHeight = Math.min(style.footerHeight, Math.max(0, bounds.h))
   const footer = {
@@ -153,14 +167,14 @@ export function resolveGridFilterPopupLayout(
     w: bounds.w,
     h: footerHeight,
   }
-  const listY = summary.y + summary.h + style.sectionGap
+  const listY = summary.y + summary.h + (showCount ? gap : 0)
   const resolvedScrollbarWidth = Math.min(Math.max(0, scrollbarWidth), contentWidth)
   const scrollbarX = contentX + contentWidth - resolvedScrollbarWidth
   const valuesList = {
     x: contentX,
     y: listY,
     w: Math.max(0, scrollbarX - style.scrollbarGap - contentX),
-    h: Math.max(0, footer.y - style.sectionGap - listY),
+    h: Math.max(0, footer.y - gap - listY),
   }
   const scrollbar = {
     x: scrollbarX,
@@ -292,7 +306,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     this._operatorMenu = new GridFilterOperatorPopup({
       owner: this._owner,
       parent: this,
-      getAnchor: popupContext => this.operatorRect(this._getLayout(popupContext), popupContext),
+      getAnchor: popupContext => this.resolveLayout(popupContext).conditionOperator,
       getOperators: () => this._operators,
       getSelectedOperator: () => this._operator,
       onSelect: operator => this.selectOperator(operator),
@@ -364,45 +378,45 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
   onPointerDown(event: PointerEvent, popupContext: PopupContext): void {
     if (!isPrimaryPointerButton(event)) return
     if (this._activePointerId !== null && this._activePointerId !== event.pointerId) return
-    const layout = this._getLayout(popupContext)
+    const layout = this.resolveLayout(popupContext)
     this.clearPressedState()
     const operatorMenuDismissedByTrigger = this._operatorMenuDismissedByTrigger
     this._operatorMenuDismissedByTrigger = false
-    if (this._canClear && pointInRect(event.position, this.clearRect(layout, popupContext))) {
+    if (this._canClear && pointInRect(event.position, layout.clearAction)) {
       this.beginControlPress('clear', event)
       return
     }
-    if (pointInRect(event.position, this.valuesTabRect(layout, popupContext))) {
+    if (pointInRect(event.position, layout.valuesTab)) {
       this.beginControlPress('values-tab', event)
       return
     }
-    if (pointInRect(event.position, this.conditionTabRect(layout, popupContext))) {
+    if (pointInRect(event.position, layout.conditionTab)) {
       this.beginControlPress('condition-tab', event)
       return
     }
-    if (pointInRect(event.position, this.cancelRect(layout, popupContext))) {
+    if (pointInRect(event.position, layout.cancelButton)) {
       this.beginControlPress('cancel', event)
       return
     }
-    if (this.canApply() && pointInRect(event.position, this.applyRect(layout, popupContext))) {
+    if (this.canApply() && pointInRect(event.position, layout.applyButton)) {
       this.beginControlPress('apply', event)
       return
     }
 
     if (this._mode === 'values') {
-      if (this.input.hitTest(event.position, this.inputRect(layout, popupContext))) {
+      if (this.input.hitTest(event.position, layout.valuesInput)) {
         this._keyboardTarget = 'input'
         this.beginInputPress(event)
         this.input.handlePointerDown(
           event.position,
-          this.inputRect(layout, popupContext),
+          layout.valuesInput,
           event.clickCount,
         )
         return
       }
-      if (pointInRect(event.position, this.scrollbarRect(layout, popupContext))) {
+      if (pointInRect(event.position, layout.scrollbar)) {
         this._keyboardTarget = 'list'
-        this._scrollY = this.effectiveScrollY(popupContext)
+        this._scrollY = this.effectiveScrollY(popupContext, layout.valuesList)
         const geometry = this.scrollbarGeometry(layout, popupContext)
         const result = this._scrollbarController.beginPointer(event.position, geometry, pointerKey(event))
         if (result.scrollOffset !== undefined) this._scrollY = result.scrollOffset
@@ -426,7 +440,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       return
     }
 
-    if (pointInRect(event.position, this.operatorRect(layout, popupContext))) {
+    if (pointInRect(event.position, layout.conditionOperator)) {
       this._keyboardTarget = 'operator'
       this.input.endSession()
       if (operatorMenuDismissedByTrigger) {
@@ -436,12 +450,12 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       this.beginControlPress('operator', event)
       return
     }
-    if (this.operatorNeedsValue() && this.input.hitTest(event.position, this.inputRect(layout, popupContext))) {
+    if (this.operatorNeedsValue() && this.input.hitTest(event.position, layout.conditionInput)) {
       this._keyboardTarget = 'input'
       this.beginInputPress(event)
       this.input.handlePointerDown(
         event.position,
-        this.inputRect(layout, popupContext),
+        layout.conditionInput,
         event.clickCount,
       )
     }
@@ -449,11 +463,11 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
 
   onPointerMove(event: PointerEvent, popupContext: PopupContext): void {
     if (this._activePointerId !== null && this._activePointerId !== event.pointerId) return
-    const layout = this._getLayout(popupContext)
     if (this._inputPointerActive) {
       this.input.handlePointerMove(event.position)
       return
     }
+    const layout = this.resolveLayout(popupContext)
     if (this._scrollbar.dragging) {
       const result = this._scrollbarController.updatePointer(
         event.position,
@@ -471,7 +485,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     const nextValueIndex = this._mode === 'values'
       ? this.valueIndexAt(event.position, layout, popupContext)
       : -1
-    const nextHoverTarget = this.resolveHoverTarget(event.position, layout, popupContext, nextValueIndex)
+    const nextHoverTarget = this.resolveHoverTarget(event.position, layout, nextValueIndex)
     const pressCanceled =
       (this._pressedTarget !== null && nextHoverTarget !== this._pressedTarget) ||
       (this._pressedValueIndex !== null && nextValueIndex !== this._pressedValueIndex)
@@ -507,7 +521,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     if (this._scrollbar.dragging) {
       this._scrollbarController.endPointer(
         event.position,
-        this.scrollbarGeometry(this._getLayout(popupContext), popupContext),
+        this.scrollbarGeometry(this.resolveLayout(popupContext), popupContext),
         pointerKey(event),
       )
       this._activePointerId = null
@@ -515,7 +529,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       this._onRequestPaint()
       return
     }
-    const layout = this._getLayout(popupContext)
+    const layout = this.resolveLayout(popupContext)
     const pressedTarget = this._pressedTarget
     const pressedValueIndex = this._pressedValueIndex
     this.clearPressedState()
@@ -525,7 +539,6 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       const hoveredTarget = this.resolveHoverTarget(
         event.position,
         layout,
-        popupContext,
         this._mode === 'values' ? this.valueIndexAt(event.position, layout, popupContext) : -1,
       )
       if (hoveredTarget === pressedTarget) this.activatePointerTarget(pressedTarget)
@@ -553,16 +566,20 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     this._onRequestPaint()
   }
 
+  private readonly valuesScroll = new VerticalScrollTarget(
+    () => this._scrollY,
+    offset => { this._scrollY = offset },
+  )
+
   onWheel(event: WheelPointerEvent, popupContext: PopupContext): boolean {
     if (this._mode !== 'values') return false
-    const layout = this._getLayout(popupContext)
-    if (!pointInRect(event.position, this.listRect(layout, popupContext))) return false
+    const layout = this.resolveLayout(popupContext)
+    if (!pointInRect(event.position, layout.valuesList)) return false
     if (event.deltaY === 0) return false
-    if (this.clampScrollY(Number.POSITIVE_INFINITY, popupContext) <= 0) return false
-    const style = deriveGridFilterPopupStyle(popupContext.theme)
-    const before = this._scrollY
-    this._scrollY = this.clampScrollY(this._scrollY + (event.deltaY > 0 ? style.rowHeight * 3 : -style.rowHeight * 3), popupContext)
-    if (this._scrollY !== before) this._onRequestPaint()
+    const limit = this.clampScrollY(Number.POSITIVE_INFINITY, popupContext, layout.valuesList)
+    if (limit <= 0) return false
+    const delta = event.scrollInput ? event : scrollPixels(event, deriveGridFilterPopupStyle(popupContext.theme).rowHeight * 3)
+    if (PopupManager.instance.scrollChild(this, this.valuesScroll.withLimit(limit), delta, popupContext)) this._onRequestPaint()
     return true
   }
 
@@ -662,7 +679,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     const popup = derivePopupStyle(context.theme)
     const filterStyle = deriveGridFilterPopupStyle(context.theme)
     const inputStyle = deriveTextInputStyle(context.theme)
-    const resolvedLayout = this.resolveLayout(layout, popupContext)
+    const resolvedLayout = this.resolveLayout(popupContext, layout)
     const dl = new DrawList(context)
     drawPopupPanel(dl, layout.x, layout.y, layout.w, layout.h, popup)
 
@@ -672,23 +689,16 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       Math.max(0, layout.w),
       Math.max(0, resolvedLayout.footer.y - layout.y),
     )
-    dl.pushClip(
-      resolvedLayout.title.x,
-      resolvedLayout.title.y,
-      Math.max(0, resolvedLayout.clearAction.x - filterStyle.sectionGap - resolvedLayout.title.x),
-      resolvedLayout.title.h,
-    )
-    dl.fillText(
-      this._column.title,
-      resolvedLayout.title.x,
-      resolvedLayout.title.y + resolvedLayout.title.h / 2,
-      popup.text,
-      popup.fontSize,
-      popup.fontFamily,
-      'left',
-      'middle',
-    )
-    dl.popClip()
+    const title = resolvedLayout.title
+    const titleWidth = resolvedLayout.clearAction.x - filterStyle.sectionGap - title.x
+    if (titleWidth > 0 && title.h > 0) {
+      dl.pushClip(title.x, title.y, titleWidth, title.h)
+      paintSingleLineText(dl, {
+        text: this._column.title, x: title.x, y: title.y + title.h / 2, maxWidth: titleWidth,
+        color: popup.text, fontSize: popup.fontSize + 2, fontFamily: popup.fontFamily, fontWeight: 600,
+      })
+      dl.popClip()
+    }
     this.paintTextAction(
       dl,
       resolvedLayout.clearAction,
@@ -722,40 +732,31 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     )
 
     if (this._mode === 'values') {
-      this.paintValuesMode(context, dl, layout, popupContext)
+      this.paintValuesMode(context, dl, resolvedLayout, popupContext)
     } else {
-      this.paintConditionMode(context, dl, layout, popupContext)
+      this.paintConditionMode(context, dl, resolvedLayout)
     }
     dl.popClip()
 
     const footer = resolvedLayout.footer
-    dl.pushRoundedClip(layout.x, layout.y, layout.w, layout.h, popup.borderRadius)
+    pushSurfaceInnerClip(dl, { x: layout.x, y: layout.y, width: layout.w, height: layout.h },
+      popup.borderRadius, resolveHairlineWidth(context.ctx, 1))
     dl.fillRect(footer.x, footer.y, footer.w, footer.h, filterStyle.footerBg)
-    dl.line(footer.x, footer.y, footer.x + footer.w, footer.y, filterStyle.footerBorder, filterStyle.borderWidth)
-    this.paintButton(
-      dl,
-      resolvedLayout.cancelButton,
-      '取消',
-      this._hoverTarget === 'cancel',
-      this._pressedTarget === 'cancel',
-      this._keyboardTarget === 'cancel',
-      false,
-      false,
-      context,
-    )
-    this.paintButton(
-      dl,
-      resolvedLayout.applyButton,
-      '确定',
-      this._hoverTarget === 'apply',
-      this._pressedTarget === 'apply',
-      this._keyboardTarget === 'apply',
-      !this.canApply(),
-      true,
-      context,
-    )
+    paintPickerFooterButtons<'cancel' | 'apply'>(dl, context.theme,
+      { x: footer.x, y: footer.y, width: footer.w, height: footer.h }, {
+        padding: filterStyle.padding, separator: filterStyle.footerBorder, borderRadius: popup.borderRadius,
+        fontFamily: popup.fontFamily, fontSize: popup.fontSize, text: popup.text, textDisabled: popup.textDisabled,
+        footerButtonBg: { normalBg: filterStyle.footerBg, hoveredBg: context.theme.stateHoverOverlay,
+          pressedBg: context.theme.statePressedOverlay },
+        hoveredKey: this._hoverTarget === 'apply' || this._hoverTarget === 'cancel' ? this._hoverTarget : null,
+        buttons: [
+          { key: 'cancel', label: '取消', slot: resolvedLayout.cancelButton,
+            pressed: this._pressedTarget === 'cancel', focused: this._keyboardTarget === 'cancel' },
+          { key: 'apply', label: '确定', role: 'primary', slot: resolvedLayout.applyButton, enabled: this.canApply(),
+            pressed: this._pressedTarget === 'apply', focused: this._keyboardTarget === 'apply' },
+        ],
+      })
     dl.popClip()
-    dl.strokeRect(layout.x, layout.y, layout.w, layout.h, popup.borderColor, 1, popup.borderRadius)
   }
 
   protected override onPopupClose(): void {
@@ -893,6 +894,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     const value = this._mode === 'values' ? this._searchText : this._conditionText
     this.input.beginSession({
       value,
+      leadingIcon: this._mode === 'values' ? 'search' : undefined,
       placeholder: this._mode === 'values' ? '搜索值...' : placeholderForOperator(this._operator),
       onInput: nextValue => this.updateInputValue(nextValue),
       onCompositionUpdate: () => this._onRequestPaint(),
@@ -1085,15 +1087,15 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
   private moveFocusedValuePage(direction: 1 | -1): void {
     const values = this.filteredValues()
     if (values.length === 0) return
-    const layout = this._getLayout(this.popupContext)
-    const list = this.listRect(layout, this.popupContext)
-    const rowHeight = deriveGridFilterPopupStyle(this.popupContext.theme).rowHeight
+    const popupContext = this.popupContext
+    const list = this.resolveLayout(popupContext).valuesList
+    const rowHeight = deriveGridFilterPopupStyle(popupContext.theme).rowHeight
     const page = Math.max(1, Math.floor(list.h / rowHeight) - 1)
     const current = this._focusedValueIndex < -1 ? -1 : this._focusedValueIndex
     const next = current + direction * page
     const clamped = Math.max(-1, Math.min(values.length - 1, next))
     this._focusedValueIndex = clamped < 0 ? -2 : clamped
-    this.ensureFocusedValueVisible(this.popupContext)
+    this.ensureFocusedValueVisible(popupContext, list)
     this._onRequestPaint()
   }
 
@@ -1146,24 +1148,23 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
   private paintValuesMode(
     context: PaintContext,
     dl: DrawList,
-    layout: { x: number; y: number; w: number; h: number },
+    resolvedLayout: GridFilterPopupResolvedLayout,
     popupContext: PopupContext,
   ): void {
     const popup = derivePopupStyle(context.theme)
     const filterStyle = deriveGridFilterPopupStyle(context.theme)
     const values = this.filteredValues()
     const showCounts = this._filteredValueCacheShowsCounts
-    const resolvedLayout = this.resolveLayout(layout, popupContext)
-    const scrollY = this.effectiveScrollY(popupContext)
-    this.input.paint(context, resolvedLayout.valuesInput, context.theme)
+    const scrollY = this.effectiveScrollY(popupContext, resolvedLayout.valuesList)
+    this.input.paint(context, resolvedLayout.valuesInput, context.theme, { focused: this._keyboardTarget === 'input' })
     const summary = this._valuesTruncated
       ? `仅显示前 ${this._values.length} 个唯一值；搜索限于已加载项`
       : `${values.length} 个值`
-    dl.fillText(
+    if (resolvedLayout.summary.h > 0) dl.fillText(
       summary,
       resolvedLayout.summary.x,
       resolvedLayout.summary.y + resolvedLayout.summary.h / 2,
-      popup.textDisabled,
+      deriveSemanticTextStyle(context.theme).auxiliary,
       filterStyle.secondaryFontSize,
       popup.fontFamily,
       'left',
@@ -1178,7 +1179,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
         '没有匹配值',
         list.x + list.w / 2,
         list.y + list.h / 2,
-        popup.textDisabled,
+        deriveSemanticTextStyle(context.theme).auxiliary,
         filterStyle.secondaryFontSize,
         popup.fontFamily,
         'center',
@@ -1190,6 +1191,9 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     const selectAllY = list.y - scrollY
     if (values.length > 0 && selectAllY + filterStyle.rowHeight >= list.y) {
       this.paintValueRow(context, dl, list.x, selectAllY, list.w, '全选', this.selectAllState(values), -2)
+      const edge = selectAllY + filterStyle.rowHeight
+      if (list.w > filterStyle.padding * 2) dl.line(list.x + filterStyle.padding, edge,
+        list.x + list.w - filterStyle.padding, edge, filterStyle.footerBorder, 1)
     }
     for (let index = firstRow; index < lastRow; index++) {
       const value = values[index]
@@ -1227,36 +1231,27 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
   private paintConditionMode(
     context: PaintContext,
     dl: DrawList,
-    layout: { x: number; y: number; w: number; h: number },
-    popupContext: PopupContext,
+    resolvedLayout: GridFilterPopupResolvedLayout,
   ): void {
     const popup = derivePopupStyle(context.theme)
     const input = deriveTextInputStyle(context.theme)
     const dropdown = deriveDropdownStyle(context.theme)
     const filterStyle = deriveGridFilterPopupStyle(context.theme)
-    const resolvedLayout = this.resolveLayout(layout, popupContext)
     const opRect = resolvedLayout.conditionOperator
     const operatorFocused = this._keyboardTarget === 'operator' || this._operatorMenu.visible
     const operatorHovered = this._hoverTarget === 'operator'
     const operatorPressed = this._pressedTarget === 'operator'
     const operatorState = { focused: operatorFocused, hovered: operatorHovered, pressed: operatorPressed }
-    dl.fillRect(
-      opRect.x,
-      opRect.y,
-      opRect.w,
-      opRect.h,
-      resolveBgColor(input.inputBg, operatorState),
-      input.borderRadius,
-    )
-    dl.strokeRect(
-      opRect.x,
-      opRect.y,
-      opRect.w,
-      opRect.h,
-      resolveBgColor(input.inputBorder, operatorState),
-      input.borderWidth,
-      input.borderRadius,
-    )
+    const finish = surfaceFinish(context.theme, operatorPressed ? 'inset' : 'satin')
+    const operatorWidth = operatorFocused ? focusStrokeWidth(context.theme) : input.borderWidth
+    const border = resolveBgColor(input.inputBorder, operatorState)
+    if (finish) {
+      const background = operatorHovered ? context.theme.surfaceControlHover : context.theme.surfaceControl
+      dl.fillAndStrokeRect(opRect.x, opRect.y, opRect.w, opRect.h, background, border, operatorWidth, input.borderRadius, finish)
+    } else {
+      dl.fillRect(opRect.x, opRect.y, opRect.w, opRect.h, resolveBgColor(input.inputBg, operatorState), input.borderRadius)
+      dl.strokeRect(opRect.x, opRect.y, opRect.w, opRect.h, border, operatorWidth, input.borderRadius)
+    }
     const arrowX = opRect.x + opRect.w - filterStyle.controlTextPadding
     const arrowY = opRect.y + opRect.h / 2
     const arrowRadius = Math.max(2, dropdown.fontSize * 0.24)
@@ -1295,25 +1290,16 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       arrowColor,
     )
     if (this.operatorNeedsValue()) {
-      this.input.paint(context, resolvedLayout.conditionInput, context.theme)
-      const parsed = this.conditionParseResult()
-      if (!parsed.valid) {
-        dl.strokeRect(
-          resolvedLayout.conditionInput.x,
-          resolvedLayout.conditionInput.y,
-          resolvedLayout.conditionInput.w,
-          resolvedLayout.conditionInput.h,
-          context.theme.accentDanger,
-          Math.max(1, input.borderWidth),
-          input.borderRadius,
-        )
-      }
+      this.input.paint(context, resolvedLayout.conditionInput, context.theme, {
+        focused: this._keyboardTarget === 'input',
+        status: this.conditionParseResult().valid ? 'default' : 'error',
+      })
     } else {
       dl.fillText(
         '该条件不需要输入值',
         resolvedLayout.conditionInput.x,
         resolvedLayout.conditionInput.y + resolvedLayout.conditionInput.h / 2,
-        popup.textDisabled,
+        deriveSemanticTextStyle(context.theme).auxiliary,
         popup.fontSize,
         popup.fontFamily,
         'left',
@@ -1351,6 +1337,8 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
         filterStyle.rowRadius,
       )
     }
+    if (focused) paintFocusOutline(dl, context.theme, x, y + 1, width, filterStyle.rowHeight - 2,
+      context.theme.focusBorder, filterStyle.rowRadius)
     const boxX = x + filterStyle.padding
     const boxY = y + (filterStyle.rowHeight - filterStyle.checkboxSize) / 2
     const checked = state !== 'unchecked'
@@ -1358,16 +1346,19 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     const boxBorder = !checked || context.theme.contrastMode === 'high'
       ? resolveBgColor(checkbox.boxBorder, { hovered, focused, pressed })
       : undefined
-    dl.fillAndStrokeRect(
-      boxX,
-      boxY,
-      filterStyle.checkboxSize,
-      filterStyle.checkboxSize,
-      boxBg,
-      boxBorder,
-      filterStyle.borderWidth,
-      checkbox.borderRadius,
-      { hairline: true },
+    paintCheckboxBox(
+      dl,
+      { x: boxX, y: boxY, width: filterStyle.checkboxSize, height: filterStyle.checkboxSize },
+      {
+        background: boxBg,
+        border: boxBorder,
+        borderWidth: filterStyle.borderWidth,
+        borderRadius: checkbox.borderRadius,
+      },
+      {
+        checkedProgress: checked ? 1 : 0,
+        ...deriveComponentPolicy(context.theme).controlSurface,
+      },
     )
     if (state === 'indeterminate') {
       const pad = filterStyle.checkboxSize * 0.25
@@ -1392,10 +1383,11 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     const textX = boxX + filterStyle.checkboxSize + checkbox.itemSpacing
     const countWidth = count === undefined ? 0 : filterStyle.countWidth
     dl.pushClip(textX, y, Math.max(0, width - (textX - x) - countWidth - filterStyle.padding), filterStyle.rowHeight)
-    dl.fillText(text, textX, y + filterStyle.rowHeight / 2, popup.text, popup.fontSize, popup.fontFamily, 'left', 'middle')
+    dl.fillText(text, textX, y + filterStyle.rowHeight / 2, popup.text, popup.fontSize, popup.fontFamily,
+      'left', 'middle', valueIndex === -2 ? 600 : undefined)
     dl.popClip()
     if (count !== undefined) {
-      dl.fillText(String(count), x + width - filterStyle.padding, y + filterStyle.rowHeight / 2, popup.textDisabled, filterStyle.secondaryFontSize, popup.fontFamily, 'right', 'middle')
+      dl.fillText(String(count), x + width - filterStyle.padding, y + filterStyle.rowHeight / 2, deriveSemanticTextStyle(context.theme).auxiliary, filterStyle.secondaryFontSize, popup.fontFamily, 'right', 'middle')
     }
   }
 
@@ -1423,7 +1415,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       )
     }
     if (focused) {
-      dl.strokeRect(rect.x, rect.y, rect.w, rect.h, style.tabFocusBorder, style.borderWidth, style.rowRadius)
+      paintFocusOutline(dl, dl.theme, rect.x, rect.y, rect.w, rect.h, style.tabFocusBorder, style.rowRadius)
     }
     dl.fillText(
       label,
@@ -1432,52 +1424,6 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       resolveTextColor(style.tabText, state),
       style.fontSize,
       style.fontFamily,
-      'center',
-      'middle',
-    )
-  }
-
-  private paintButton(
-    dl: DrawList,
-    rect: RectLike,
-    label: string,
-    hovered: boolean,
-    pressed: boolean,
-    focused: boolean,
-    disabled: boolean,
-    primary: boolean,
-    context: PaintContext,
-  ): void {
-    if (rect.w <= 0 || rect.h <= 0) return
-    const button = deriveButtonStyle(context.theme, primary ? 'primary' : 'default')
-    const bg = disabled
-      ? button.disabledBg
-      : pressed
-        ? button.pressedBg
-        : hovered
-          ? button.hoveredBg
-          : button.normalBg
-    const border = focused && !disabled
-      ? button.focusedBorder
-      : (!primary || context.theme.contrastMode === 'high' ? button.borderColor : undefined)
-    dl.fillAndStrokeRect(
-      rect.x,
-      rect.y,
-      rect.w,
-      rect.h,
-      bg,
-      border,
-      button.borderWidth,
-      button.borderRadius,
-      { hairline: true },
-    )
-    dl.fillText(
-      label,
-      rect.x + rect.w / 2,
-      rect.y + rect.h / 2,
-      disabled ? button.disabledText : button.text,
-      button.fontSize,
-      button.fontFamily,
       'center',
       'middle',
     )
@@ -1500,7 +1446,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       dl.fillRect(rect.x, rect.y, rect.w, rect.h, resolveBgColor(input.inputBg, state), input.borderRadius)
     }
     if (!disabled && focused) {
-      dl.strokeRect(rect.x, rect.y, rect.w, rect.h, resolveBgColor(input.inputBorder, state), input.borderWidth, input.borderRadius)
+      paintFocusOutline(dl, dl.theme, rect.x, rect.y, rect.w, rect.h, resolveBgColor(input.inputBorder, state), input.borderRadius)
     }
     dl.fillText(
       label,
@@ -1522,9 +1468,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     return 'indeterminate'
   }
 
-  private ensureFocusedValueVisible(popupContext: PopupContext): void {
-    const layout = this._getLayout(popupContext)
-    const list = this.listRect(layout, popupContext)
+  private ensureFocusedValueVisible(popupContext: PopupContext, list = this.resolveLayout(popupContext).valuesList): void {
     const style = deriveGridFilterPopupStyle(popupContext.theme)
     const top = this._focusedValueIndex === -2
       ? 0
@@ -1532,23 +1476,22 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     const bottom = top + style.rowHeight
     if (top < this._scrollY) this._scrollY = top
     else if (bottom > this._scrollY + list.h) this._scrollY = bottom - list.h
-    this._scrollY = this.clampScrollY(this._scrollY, popupContext)
+    this._scrollY = this.clampScrollY(this._scrollY, popupContext, list)
   }
 
   private resolveHoverTarget(
     point: { x: number; y: number },
-    layout: RectLike,
-    popupContext: PopupContext,
+    layout: GridFilterPopupResolvedLayout,
     valueIndex: number,
   ): HoverTarget {
-    if (this._canClear && pointInRect(point, this.clearRect(layout, popupContext))) return 'clear'
-    if (pointInRect(point, this.valuesTabRect(layout, popupContext))) return 'values-tab'
-    if (pointInRect(point, this.conditionTabRect(layout, popupContext))) return 'condition-tab'
-    if (pointInRect(point, this.cancelRect(layout, popupContext))) return 'cancel'
-    if (this.canApply() && pointInRect(point, this.applyRect(layout, popupContext))) return 'apply'
+    if (this._canClear && pointInRect(point, layout.clearAction)) return 'clear'
+    if (pointInRect(point, layout.valuesTab)) return 'values-tab'
+    if (pointInRect(point, layout.conditionTab)) return 'condition-tab'
+    if (pointInRect(point, layout.cancelButton)) return 'cancel'
+    if (this.canApply() && pointInRect(point, layout.applyButton)) return 'apply'
     if (
       this._mode === 'condition' &&
-      pointInRect(point, this.operatorRect(layout, popupContext))
+      pointInRect(point, layout.conditionOperator)
     ) {
       return 'operator'
     }
@@ -1556,12 +1499,12 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     return null
   }
 
-  private valueIndexAt(point: { x: number; y: number }, layout: RectLike, popupContext: PopupContext): number {
-    const list = this.listRect(layout, popupContext)
+  private valueIndexAt(point: { x: number; y: number }, layout: GridFilterPopupResolvedLayout, popupContext: PopupContext): number {
+    const list = layout.valuesList
     if (!pointInRect(point, list)) return -1
     if (this.filteredValues().length === 0) return -1
     const style = deriveGridFilterPopupStyle(popupContext.theme)
-    const contentRow = Math.floor((point.y - list.y + this.effectiveScrollY(popupContext)) / style.rowHeight)
+    const contentRow = Math.floor((point.y - list.y + this.effectiveScrollY(popupContext, list)) / style.rowHeight)
     if (contentRow === 0) return -2
     const index = contentRow - 1
     return index >= 0 && index < this.filteredValues().length ? index : -1
@@ -1571,14 +1514,12 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     return (this.filteredValues().length + 1) * deriveGridFilterPopupStyle(popupContext.theme).rowHeight
   }
 
-  private clampScrollY(value: number, popupContext: PopupContext): number {
-    const layout = this._getLayout(popupContext)
-    const list = this.listRect(layout, popupContext)
+  private clampScrollY(value: number, popupContext: PopupContext, list: RectLike): number {
     return Math.max(0, Math.min(Math.max(0, this.listContentHeight(popupContext) - list.h), value))
   }
 
-  private effectiveScrollY(popupContext: PopupContext): number {
-    return this.clampScrollY(this._scrollY, popupContext)
+  private effectiveScrollY(popupContext: PopupContext, list: RectLike): number {
+    return this.clampScrollY(this._scrollY, popupContext, list)
   }
 
   private normalizeOperator(operator: GridFilterOperator): GridFilterOperator {
@@ -1598,7 +1539,7 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     return this._operator !== 'empty' && this._operator !== 'notEmpty'
   }
 
-  private resolveLayout(layout: RectLike, popupContext: PopupContext): GridFilterPopupResolvedLayout {
+  private resolveLayout(popupContext: PopupContext, layout = this._getLayout(popupContext)): GridFilterPopupResolvedLayout {
     return resolveGridFilterPopupLayout(
       layout,
       deriveGridFilterPopupStyle(popupContext.theme),
@@ -1606,30 +1547,9 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
     )
   }
 
-  private valuesTabRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).valuesTab
-  }
-
-  private conditionTabRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).conditionTab
-  }
-
-  private inputRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    const resolved = this.resolveLayout(layout, popupContext)
-    return this._mode === 'values' ? resolved.valuesInput : resolved.conditionInput
-  }
-
-  private operatorRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).conditionOperator
-  }
-
-  private listRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).valuesList
-  }
-
-  private scrollbarGeometry(layout: RectLike, popupContext: PopupContext): ScrollbarGeometry {
-    const track = this.scrollbarRect(layout, popupContext)
-    const list = this.listRect(layout, popupContext)
+  private scrollbarGeometry(layout: GridFilterPopupResolvedLayout, popupContext: PopupContext): ScrollbarGeometry {
+    const track = layout.scrollbar
+    const list = layout.valuesList
     const style = deriveScrollbarStyle(popupContext.theme)
     const visualThickness = this._scrollbar.dragging
       ? style.thumbPressedThickness
@@ -1641,33 +1561,12 @@ export class GridFilterPopup extends PopupPanelShell implements Popup {
       trackRect: { x: track.x, y: track.y, width: track.w, height: track.h },
       viewportSize: list.h,
       contentSize: this.listContentHeight(popupContext),
-      scrollOffset: this.effectiveScrollY(popupContext),
+      scrollOffset: this.effectiveScrollY(popupContext, list),
       visualThickness,
       minThumbLength: style.minThumbLength,
       endInset: style.endInset,
     })
   }
-
-  private scrollbarRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).scrollbar
-  }
-
-  private footerRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).footer
-  }
-
-  private clearRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).clearAction
-  }
-
-  private cancelRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).cancelButton
-  }
-
-  private applyRect(layout: RectLike, popupContext: PopupContext): RectLike {
-    return this.resolveLayout(layout, popupContext).applyButton
-  }
-
 }
 
 type GridFilterOperatorPopupInitial = 'selected' | 'last'
@@ -1689,6 +1588,7 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
   private _keyboardIndex = -1
   private _hoveredIndex = -1
   private _pressedIndex = -1
+  private readonly wheelRows = new WheelRows()
   private _scrollOffset = 0
   private _activePointerId: number | null = null
 
@@ -1727,7 +1627,9 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
   onPointerDown(event: PointerEvent, popupContext: PopupContext): void {
     if (!isPrimaryPointerButton(event)) return
     if (this._activePointerId !== null && this._activePointerId !== event.pointerId) return
-    const scrollbar = this.scrollbarGeometry(popupContext)
+    const layout = this.resolveLayout(popupContext)
+    const list = this.listRect(popupContext, layout)
+    const scrollbar = this.scrollbarGeometry(popupContext, list)
     if (scrollbar.maxScroll > 0 && pointInRect(event.position, scrollbar.hitRect)) {
       const result = this._scrollbarController.beginPointer(event.position, scrollbar, pointerKey(event))
       if (result.dragStarted) {
@@ -1742,7 +1644,7 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
       this._options.onRequestPaint()
       return
     }
-    const index = this.indexAt(event.position, popupContext)
+    const index = this.indexAt(event.position, popupContext, layout, list)
     if (index < 0) return
     this._keyboardIndex = index
     this._pressedIndex = index
@@ -1753,7 +1655,9 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
 
   onPointerMove(event: PointerEvent, popupContext: PopupContext): void {
     if (this._activePointerId !== null && this._activePointerId !== event.pointerId) return
-    const scrollbar = this.scrollbarGeometry(popupContext)
+    const layout = this.resolveLayout(popupContext)
+    const list = this.listRect(popupContext, layout)
+    const scrollbar = this.scrollbarGeometry(popupContext, list)
     if (this._scrollbarController.state.dragging) {
       const result = this._scrollbarController.updatePointer(event.position, scrollbar, pointerKey(event))
       const itemHeight = deriveDropdownStyle(popupContext.theme).itemHeight
@@ -1762,7 +1666,7 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
       return
     }
     const scrollbarHoverChanged = this._scrollbarController.updateHover(event.position, scrollbar)
-    const next = this.indexAt(event.position, popupContext)
+    const next = this.indexAt(event.position, popupContext, layout, list)
     const pressCanceled = this._pressedIndex >= 0 && next !== this._pressedIndex
     if (pressCanceled) {
       this._pressedIndex = -1
@@ -1808,12 +1712,14 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
   }
 
   onWheel(event: WheelPointerEvent, popupContext: PopupContext): boolean {
-    if (event.deltaY === 0 || this.maxScrollOffset(popupContext) <= 0) return false
+    if (event.deltaY === 0) return false
+    const limit = this.maxScrollOffset(this.resolveLayout(popupContext).visibleRows)
+    if (limit <= 0) return false
     const before = this._scrollOffset
     const step = Math.abs(event.deltaY) < 8 ? 1 : 3
     this._scrollOffset = Math.max(
       0,
-      Math.min(this.maxScrollOffset(popupContext), before + (event.deltaY > 0 ? step : -step)),
+      Math.min(limit, before + this.wheelRows.take(event, deriveDropdownStyle(popupContext.theme).itemHeight, Math.sign(event.deltaY) * step)),
     )
     if (before !== this._scrollOffset) this._options.onRequestPaint()
     return true
@@ -1870,7 +1776,7 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
     const selected = this._options.getSelectedOperator()
     const dl = new DrawList(context)
     drawPopupPanel(dl, layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h, popup)
-    const list = this.listRect(popupContext)
+    const list = this.listRect(popupContext, layout)
     const hasScrollbar = operators.length > layout.visibleRows
     const rowWidth = Math.max(
       0,
@@ -1907,6 +1813,8 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
           dropdown.itemRadius,
         )
       }
+      if (focused) paintFocusOutline(dl, context.theme, row.x, row.y + 1, row.w, row.h - 2,
+        context.theme.focusBorder, dropdown.itemRadius)
       dl.pushClip(textX, row.y, Math.max(0, textRight - textX), row.h)
       dl.fillText(
         operatorLabel(operator),
@@ -1972,8 +1880,7 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
     })
   }
 
-  private listRect(popupContext: PopupContext): RectLike {
-    const layout = this.resolveLayout(popupContext)
+  private listRect(popupContext: PopupContext, layout = this.resolveLayout(popupContext)): RectLike {
     const popup = derivePopupStyle(popupContext.theme)
     const dropdown = deriveDropdownStyle(popupContext.theme)
     return {
@@ -1984,8 +1891,7 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
     }
   }
 
-  private scrollbarGeometry(popupContext: PopupContext): ScrollbarGeometry {
-    const list = this.listRect(popupContext)
+  private scrollbarGeometry(popupContext: PopupContext, list = this.listRect(popupContext)): ScrollbarGeometry {
     const dropdown = deriveDropdownStyle(popupContext.theme)
     const style = deriveScrollbarStyle(popupContext.theme)
     const state = this._scrollbarController.state
@@ -2011,9 +1917,12 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
     })
   }
 
-  private indexAt(point: { x: number; y: number }, popupContext: PopupContext): number {
-    const list = this.listRect(popupContext)
-    const layout = this.resolveLayout(popupContext)
+  private indexAt(
+    point: { x: number; y: number },
+    popupContext: PopupContext,
+    layout = this.resolveLayout(popupContext),
+    list = this.listRect(popupContext, layout),
+  ): number {
     const hasScrollbar = this._options.getOperators().length > layout.visibleRows
     const dropdown = deriveDropdownStyle(popupContext.theme)
     const scrollbar = deriveScrollbarStyle(popupContext.theme)
@@ -2057,13 +1966,13 @@ class GridFilterOperatorPopup extends PopupPanelShell implements Popup {
     } else if (this._keyboardIndex >= this._scrollOffset + visibleRows) {
       this._scrollOffset = this._keyboardIndex - visibleRows + 1
     }
-    this._scrollOffset = Math.max(0, Math.min(this.maxScrollOffset(popupContext), this._scrollOffset))
+    this._scrollOffset = Math.max(0, Math.min(this.maxScrollOffset(visibleRows), this._scrollOffset))
   }
 
-  private maxScrollOffset(popupContext: PopupContext): number {
+  private maxScrollOffset(visibleRows: number): number {
     return Math.max(
       0,
-      this._options.getOperators().length - Math.max(1, this.resolveLayout(popupContext).visibleRows),
+      this._options.getOperators().length - Math.max(1, visibleRows),
     )
   }
 

@@ -1,3 +1,4 @@
+import { SilverLightTheme, GraphiteDarkTheme } from '../theme/modern_theme'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PipelineOwner, type BoxConstraints } from '../core/render_object'
 import { PaintContext } from '../rendering/paint_context'
@@ -97,6 +98,112 @@ afterEach(() => {
 })
 
 describe('ColorPickerPopup lifecycle', () => {
+  it.each([SilverLightTheme, GraphiteDarkTheme, ImGuiLightTheme])('shares low-height geometry between paint, drag and buttons', theme => {
+    const popup = new ColorPickerPopup()
+    const onConfirm = vi.fn()
+    setPopupTestContext(theme, { width: 590, height: 240, dpr: 1.5 })
+    popup.open({ color: { r: 255, g: 0, b: 0, a: 1 }, anchor: staticAnchor(480, 160, 80, 30),
+      onConfirm, onCancel: vi.fn(), onClose: vi.fn() })
+    const layout = popup['_layout']()
+    expect(layout.split).toBe(true)
+    expect(layout.hex.x).toBeGreaterThan(layout.svX + layout.svSize)
+    expect(layout.buttons.ok.y + layout.buttons.ok.h).toBeLessThanOrEqual(236)
+    expect(layout.buttons.ok.x + layout.buttons.ok.w).toBeLessThanOrEqual(586)
+    const point = { x: layout.svX + layout.svSize, y: layout.svY + layout.svHeight }
+    expect(popup['_targetAt'](point)).toBe('sv')
+    popup['_dragging'] = 'sv'
+    popup['_applyDrag'](point)
+    expect(popup.debugState().hexValue).toBe('#000000FF')
+    const { x, y } = layout.buttons.ok
+    popup['_handleSurfacePointerDown']({ type: 'down', pointerId: 1, position: { x: x + 4, y: y + 4 } })
+    expect(onConfirm).toHaveBeenCalledWith({ r: 0, g: 0, b: 0, a: 1 })
+    popup.dispose()
+  })
+
+  it.each([310, 216])('keeps the colour plane and footer usable in a short %dpx viewport', width => {
+    const popup = new ColorPickerPopup()
+    setPopupTestContext(SilverLightTheme, { width, height: 184, dpr: 1.5 })
+    popup.open({ color: { r: 36, g: 117, b: 238, a: 1 }, anchor: staticAnchor(16, 44, 160, 30),
+      onConfirm: vi.fn(), onCancel: vi.fn(), onClose: vi.fn() })
+    const layout = popup['_layout']()
+    expect(layout.split).toBe(width === 310)
+    expect(layout.svHeight).toBeGreaterThanOrEqual(layout.style.fontSize * 2)
+    expect(layout.previewY + layout.previewHeight).toBeLessThanOrEqual(layout.hex.y)
+    expect(layout.buttons.ok.y + layout.buttons.ok.h).toBeLessThanOrEqual(180)
+    expect(popup['_targetAt']({ x: layout.svX + 6, y: layout.svY + 16 })).toBe('sv')
+    popup.dispose()
+  })
+
+  it('leaves composing shortcuts to the IME on both the field and popup', () => {
+    setPopupTestContext(SilverLightTheme)
+    const field = new RenderColorPicker({})
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true })
+    expect(field.onKeyDown(enter)).toBe(false)
+    expect(field['_popup'].visible).toBe(false)
+    const popup = new ColorPickerPopup()
+    const onConfirm = vi.fn()
+    const onCancel = vi.fn()
+    popup.open({ color: { r: 47, g: 111, b: 237, a: 1 }, anchor: staticAnchor(10, 10, 40, 24),
+      onConfirm, onCancel, onClose: vi.fn() })
+    for (let i = 0; i < 3; i++) popup.onKeyDown(new KeyboardEvent('keydown', { key: 'Tab' }))
+    const before = popup.debugState()
+    expect(popup.onKeyDown(enter)).toBe(false)
+    expect(popup.onKeyDown(new KeyboardEvent('keydown', { key: 'A', keyCode: 229 }))).toBe(false)
+    expect(popup.onEscape(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true }))).toBe(false)
+    expect(popup.debugState()).toEqual(before)
+    expect(enter.defaultPrevented).toBe(false)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(popup.visible).toBe(true)
+    popup.dispose()
+    field.dispose()
+  })
+
+  it('keeps incomplete HEX replacement local until all eight digits are present', () => {
+    setPopupTestContext(SilverLightTheme)
+    const popup = new ColorPickerPopup()
+    const onConfirm = vi.fn()
+    popup.open({ color: { r: 255, g: 0, b: 0, a: 1 }, anchor: staticAnchor(10, 10, 40, 24),
+      onConfirm, onCancel: vi.fn(), onClose: vi.fn() })
+    const key = (key: string, ctrlKey = false) => popup.onKeyDown(new KeyboardEvent('keydown', { key, ctrlKey }))
+    key('Tab'); key('Tab'); key('Tab')
+    key('a', true)
+    for (const digit of '2F6F') key(digit)
+    key('Enter')
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(popup.debugState()).toMatchObject({ hexValue: '#2F6F', color: { r: 255, g: 0, b: 0 } })
+    for (const digit of 'EDFF') key(digit)
+    key('Enter')
+    expect(onConfirm).toHaveBeenCalledWith({ r: 47, g: 111, b: 237, a: 1 })
+    popup.dispose()
+  })
+
+  it('only paints a repeating square backdrop for translucent swatches', () => {
+    const popup = new ColorPickerPopup()
+    const { context } = createRecordingPaintContext(SilverLightTheme)
+    const style = deriveColorPickerStyle(SilverLightTheme)
+    const dl = { fillRect: vi.fn(), strokeRect: vi.fn() }
+    const draw = (a: number) => popup['_paintSwatch'](context.ctx, dl as any, 10, 20, 60, 20,
+      { r: 0, g: 90, b: 255, a }, style)
+    draw(1)
+    expect(context.ctx.fillRect).not.toHaveBeenCalled()
+    draw(.5)
+    expect(vi.mocked(context.ctx.fillRect).mock.calls.slice(1)).toEqual([
+      [10, 20, 10, 10], [20, 30, 10, 10], [30, 20, 10, 10],
+      [40, 30, 10, 10], [50, 20, 10, 10], [60, 30, 10, 10],
+    ])
+    popup.dispose()
+  })
+
+  it('measures HEX prefix advances instead of assuming a monospace font', () => {
+    const popup = new ColorPickerPopup()
+    const layout = popup['_layout']()
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(value => value.length * 13)
+    const x = layout.hex.x + layout.inputStyle.padding + 31
+    expect(popup['_hexCursorAt']({ x, y: layout.hex.y }, layout)).toBe(2)
+    popup.dispose()
+  })
+
   it('keeps the popup open when confirmation is rejected', () => {
     const popup = new ColorPickerPopup()
     const onConfirm = vi.fn(() => false)
@@ -271,9 +378,10 @@ describe('ColorPickerPopup lifecycle', () => {
 
     const style = deriveColorPickerStyle(ImGuiLightTheme)
     const rect = (popup as any)._popupRect(PopupManager.instance.context)
-    const hexRect = (popup as any)._hexRect(PopupManager.instance.context)
+    const hexRect = (popup as any)._layout(PopupManager.instance.context).hex
 
-    expect(rect.w).toBe(style.svSize + style.padding * 2)
+    expect(rect.w).toBe(style.popupWidth)
+    expect(hexRect.x).toBeGreaterThan(rect.x + style.padding)
     expect(hexRect.x + hexRect.w).toBe(rect.x + rect.w - style.padding)
 
     popup.dispose()
@@ -762,7 +870,9 @@ describe('RenderColorPicker contexts', () => {
     ;(popup as any)._hoveredBtn = 'ok'
 
     let painted = paintColorPickerPopup(popup, ImGuiLightTheme)
-    expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.confirmButtonBg, 'hovered')))
+    // The text footer uses a neutral hover surface for both actions.
+    expect(painted.fillStyles).toContain(colorToCSS(resolveBgColor(style.cancelButtonBg, 'hovered')))
+    expect(painted.fillStyles).not.toContain(colorToCSS(resolveBgColor(style.confirmButtonBg, 'hovered')))
 
     ;(popup as any)._hoveredBtn = 'cancel'
     painted = paintColorPickerPopup(popup, ImGuiLightTheme)

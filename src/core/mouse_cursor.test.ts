@@ -10,6 +10,13 @@ import { CursorController } from './mouse_cursor'
 import { PipelineOwner } from './render_object'
 import { PopupRenderHost } from './popup_render_host'
 import { PopupManager } from './popup_manager'
+import { PopupSurfaceShell } from './popup_shell'
+import { RenderItemsControl } from '../widgets/items_control'
+import { RenderTreeView } from '../widgets/tree'
+import { RenderTextBox } from '../widgets/text_field'
+import { RenderTextArea } from '../widgets/text_area'
+import { RenderNumberInput } from '../widgets/number_input'
+import { RenderPlainTextEditor } from '../widgets/plain_text_editor'
 
 const move: PointerEvent = { type: 'move', position: { x: 10, y: 10 }, pointerType: 'mouse', pointerId: 0, buttons: 0 }
 const constraints = { minWidth: 100, maxWidth: 100, minHeight: 32, maxHeight: 32 }
@@ -185,5 +192,151 @@ describe('component cursor', () => {
     expect(() => ctrl.dispatch(move, () => { throw new Error('stop') })).toThrow('stop')
     expect(write).toHaveBeenLastCalledWith('default')
     button.dispose()
+  })
+
+  it('isolates cursor failures without concealing errors from the actual route', () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    cleanup.push(() => { log.mockRestore() })
+    let failure = true
+    const write = vi.fn((cursor: string) => {
+      if (cursor === 'wait') throw new Error('host failed')
+    })
+    const ctrl = new CursorController(write, () => undefined, () => {
+      if (failure) throw new Error('overlay failed')
+      return 'pointer'
+    })
+    ctrl.dispatch(move, () => ctrl.request('wait'))
+    expect(write).toHaveBeenLastCalledWith('default')
+    ctrl.refresh()
+    failure = false
+    ctrl.refresh()
+    expect(write).toHaveBeenLastCalledWith('pointer')
+    const path = new HitTestResult()
+    path.add({ target: { cursorAt: () => { throw new Error('invalid region') } }, localPosition: move.position })
+    ctrl.dispatch(move, () => ctrl.hit(path))
+    expect(write).toHaveBeenLastCalledWith('default')
+    expect(log).toHaveBeenCalledTimes(3)
+    expect(() => ctrl.dispatch(move, () => { throw new Error('business') })).toThrow('business')
+  })
+
+  it('restores the cursor on a popup under a stationary pointer, including on reopen', async () => {
+    const { send, canvas, dispatcher } = mount()
+    const child = new RenderButton({ label: 'Popup', cursor: 'crosshair' })
+    class Surface extends PopupSurfaceShell {
+      constructor() { super(child, node => node.layout(constraints)) }
+      show() { this.openPopup({ animateEntrance: false }) }
+      dispose() { this.close(); this.disposePopupSurface() }
+    }
+    PopupManager.instance.setContextProvider(() => ({
+      theme: child.owner!.theme, viewport: { width: 100, height: 32, dpr: 1 },
+      setCursor: value => dispatcher.cursors.request(value),
+    }))
+    cleanup.push(() => PopupManager.instance.setContextProvider(undefined))
+    const popup = new Surface()
+    cleanup.push(() => { popup.dispose(); child.dispose() })
+    send()
+    for (const cursor of ['crosshair', 'wait'] as const) {
+      child.cursor = cursor
+      popup.show()
+      await Promise.resolve()
+      expect(canvas.style.cursor).toBe(cursor)
+      child.cursor = undefined
+      expect(canvas.style.cursor).toBe('default')
+      child.cursor = cursor
+      expect(canvas.style.cursor).toBe(cursor)
+      popup.close()
+      await Promise.resolve()
+      expect(canvas.style.cursor).toBe('pointer')
+    }
+  })
+
+  it('retains a legacy syncCursor declaration without a second write to the host', async () => {
+    const { canvas, send, dispatcher } = mount()
+    const manager = PopupManager.instance
+    let owned = false
+    send()
+    manager.open({
+      hitTest: () => true, close() {}, ownsCursor: () => owned,
+      onPointerMove: () => { owned = true },
+      syncCursor(context) { context.setCursor?.('wait'); return true },
+    })
+    cleanup.push(() => manager.closeAll())
+    await Promise.resolve()
+    send()
+    send()
+    dispatcher.cursors.refresh()
+    expect(canvas.style.cursor).toBe('wait')
+  })
+
+  it('updates a stationary tree when disabled and re-enabled', () => {
+    const { dispatcher, owner, canvas, send } = mount()
+    const tree = new RenderTreeView({ roots: [{ key: 'a', label: 'A' }] })
+    tree.cursor = 'pointer'
+    tree.attach(owner)
+    tree.layout(constraints)
+    dispatcher.addRoot(tree)
+    cleanup.push(() => { dispatcher.removeRoot(tree); tree.dispose() })
+    send()
+    expect(canvas.style.cursor).toBe('pointer')
+    tree.disabled = true
+    expect(canvas.style.cursor).toBe('default')
+    tree.disabled = false
+    expect(canvas.style.cursor).toBe('pointer')
+  })
+
+  it('rechecks a repaint-only disabled change without traversing the tree again', () => {
+    const { dispatcher, owner, canvas, send } = mount()
+    const list = new RenderItemsControl<string>({
+      items: [], getKey: item => item, itemTemplate: () => new RenderButton({ label: 'Item' }),
+    })
+    list.cursor = 'pointer'
+    list.attach(owner)
+    list.layout(constraints)
+    dispatcher.addRoot(list)
+    cleanup.push(() => { dispatcher.removeRoot(list); list.dispose() })
+    const hit = vi.spyOn(list, 'hitTestPath')
+    send()
+    expect(canvas.style.cursor).toBe('pointer')
+    list.disabled = true
+    dispatcher.cursors.afterLayout()
+    expect(canvas.style.cursor).toBe('default')
+    list.disabled = false
+    dispatcher.cursors.afterLayout()
+    expect(canvas.style.cursor).toBe('pointer')
+    expect(hit).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps text selection and trailing actions distinct from ordinary hints', () => {
+    const field = new RenderTextBox({ value: 'abc', actions: [{ label: 'Go', width: 26 }] })
+    const area = new RenderTextArea({ value: 'abc' })
+    const plain = new RenderPlainTextEditor({ value: 'abc' })
+    const number = new RenderNumberInput({ value: 1 })
+    for (const control of [field, area, plain, number]) {
+      cleanup.push(() => control.dispose())
+      control.layout({ ...constraints, minWidth: 240, maxWidth: 240 })
+      control.cursor = 'move'
+      expect(control.cursorAt({ x: 100, y: 15 })).toBe('text')
+    }
+    expect(field.cursorAt({ x: 220, y: 15 })).toBe('pointer')
+    field.readonly = true
+    expect(field.cursorAt({ x: 100, y: 15 })).toBe('text')
+    field.disabled = true
+    expect(field.cursorAt({ x: 100, y: 15 })).toBe('default')
+  })
+
+  it('reuses a clean release path but re-hits after activation changes the tree', () => {
+    const { button, canvas, send } = mount()
+    const hit = vi.spyOn(button, 'hitTestPath')
+    send()
+    send('mousedown')
+    hit.mockClear()
+    send('mouseup')
+    expect(hit).toHaveBeenCalledTimes(1)
+    button.onClick = () => { button.visible = false }
+    send('mousedown')
+    hit.mockClear()
+    send('mouseup')
+    expect(hit).toHaveBeenCalledTimes(2)
+    expect(canvas.style.cursor).toBe('default')
   })
 })

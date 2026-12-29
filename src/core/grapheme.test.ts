@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { graphemeBoundaries, hitTestGrapheme, isGraphemeBoundary, nextGraphemeBoundary, previousGraphemeBoundary } from './grapheme'
+import { graphemeBoundaries, graphemeChunkBoundaries, hitTestGrapheme, isGraphemeBoundary, nextGraphemeBoundary, previousGraphemeBoundary } from './grapheme'
 
 it('queries adjacent clusters without iterating a long string', () => {
   const text = 'x'.repeat(200_000) + '👩‍💻'
@@ -51,4 +51,26 @@ it.each([true, false])('measures only complete clusters with Intl.Segmenter enab
   } finally {
     if (!enabled) vi.unstubAllGlobals()
   }
+})
+
+it('builds sparse long-line boundaries without splitting combining marks, flags or ZWJ sequences', () => {
+  const text = ('甲'.repeat(511) + '👩‍💻' + 'a'.repeat(511) + 'e\u0301' + '乙'.repeat(511) + '🇨🇳').repeat(4)
+  const all = new Set(graphemeBoundaries(text))
+  for (const stride of [1, 5, 512, text.length + 1]) {
+    const offsets = graphemeChunkBoundaries(text, stride)
+    expect(offsets[0]).toBe(0)
+    expect(offsets.at(-1)).toBe(text.length)
+    expect(offsets.every(n => all.has(n))).toBe(true)
+    expect(offsets.length).toBeLessThanOrEqual(Math.ceil(text.length / stride) + 1)
+  }
+  expect(graphemeChunkBoundaries('', 512)).toEqual([0])
+  expect(() => graphemeChunkBoundaries(text, 0)).toThrow(RangeError)
+})
+
+it('uses the fallback cluster rules at sparse boundaries without Intl.Segmenter', () => {
+  vi.stubGlobal('Intl', {})
+  try {
+    const text = 'x'.repeat(511) + '👩‍💻' + 'y'.repeat(511) + 'e\u0301'
+    expect(graphemeChunkBoundaries(text, 512)).toEqual([0, 516, text.length])
+  } finally { vi.unstubAllGlobals() }
 })

@@ -1,3 +1,4 @@
+import { RenderScrollBox } from '../layout/render_scroll_box'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject, constrainSize } from '../core/render_object'
@@ -5,10 +6,10 @@ import type { PointerEvent, WheelPointerEvent, InteractiveRenderObject } from '.
 import { HitTestResult, isPrimaryPointerButton, type HitTestTarget } from '../gestures/hit_test'
 import { pointerKey } from '../gestures/pointer_identity'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
-import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
+import { type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { hitTestScrollbarGeometry, paintHBar, paintVBar, resolveScrollbarGeometryForState, type ScrollbarGeometry } from '../rendering/scrollbar'
+import { paintHBar, paintVBar, resolveScrollbarGeometryForState, type ScrollbarGeometry } from '../rendering/scrollbar'
 import { deriveLayoutStyle, deriveScrollbarStyle } from '../theme/component_styles'
 import type { ItemContainerAppearance, ItemContainerStyleOverrides } from '../theme/component_styles'
 import { ScrollController } from '../virtualization/scroll_controller'
@@ -47,7 +48,7 @@ interface ItemsControlViewportState {
   showHBar: boolean
 }
 
-export class RenderItemsControl<T> extends RenderBox implements InteractiveRenderObject, Focusable {
+export class RenderItemsControl<T> extends RenderScrollBox implements InteractiveRenderObject, Focusable {
   static override debugTypeName = 'RenderItemsControl'
   onSelectionChange?: (change: ItemsControlSelectionChange<T>) => void
   onActivate?: (item: T, index: number) => void
@@ -659,9 +660,14 @@ export class RenderItemsControl<T> extends RenderBox implements InteractiveRende
     if (hadScrollbarState) this.markNeedsPaint()
   }
 
-  onWheel(event: WheelPointerEvent): boolean {
+  override onWheel(event: WheelPointerEvent): boolean {
     if (this.disabled || !this.hitTest(event.position) || !this._inViewport(event.position)) return false
     this._pendingEnsureVisibleKey = ''
+    return this.scrollByWheel(event)
+  }
+
+  applyScroll(event: WheelPointerEvent): boolean {
+    if (this.disabled) return false
     const beforeX = this.scrollX
     const beforeY = this.scrollY
     const absX = Math.abs(event.deltaX)
@@ -1121,7 +1127,7 @@ export class RenderItemsControl<T> extends RenderBox implements InteractiveRende
 
   private _scrollWheelAxis(axis: 'x' | 'y', delta: number): boolean {
     if (delta === 0) return false
-    const amount = delta > 0 ? 60 : -60
+    const amount = delta
     if (axis === 'x') {
       const before = this.scrollX
       this._scrollX.scrollBy(amount, { viewportSize: this._viewW, contentSize: this._contentWidth })
@@ -1187,14 +1193,6 @@ export class RenderItemsControl<T> extends RenderBox implements InteractiveRende
     const g = this.globalOffset
     return point.x >= g.x && point.x <= g.x + this._viewW &&
       point.y >= g.y && point.y <= g.y + this._viewH
-  }
-
-  private _inVBar(point: Offset): boolean {
-    return this._showVBar && hitTestScrollbarGeometry(point, this._vScrollbarGeometry())
-  }
-
-  private _inHBar(point: Offset): boolean {
-    return this._showHBar && hitTestScrollbarGeometry(point, this._hScrollbarGeometry())
   }
 
   private _vScrollbarGeometry(): ScrollbarGeometry {

@@ -1,3 +1,4 @@
+import { paintActiveSegment } from './picker_selection'
 import { FieldHover } from './trigger_field_interaction'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
@@ -21,6 +22,7 @@ import {
   formFieldPaintContext,
   paintFormFieldInlineDecorations,
   paintFormFieldShell,
+  pointInField,
   pointInFormFieldRect,
   resolveFormFieldPlaceholderColor,
   resolveFormFieldTextColor,
@@ -98,7 +100,7 @@ export class RenderTimeEdit extends RenderBox implements
   private readonly _pendingGesture = new PendingPointerGesture()
   private readonly _hover = new FieldHover(
     this._pendingGesture,
-    point => !this.disabled && !this.readonly && this._hitField(point),
+    point => !this.disabled && !this.readonly && pointInField(this, point),
     () => this._cancelPointerAction(),
     () => this.markNeedsPaint(),
   )
@@ -478,16 +480,9 @@ export class RenderTimeEdit extends RenderBox implements
       for (const segment of segments) {
         const rect = rects[segment]
         const active = segment === this._activeSegment
-        if (active) {
-          dl.fillRect(
-            offset.x + rect.x - 2,
-            offset.y + 2,
-            rect.w + 4,
-            Math.max(0, fieldHeight - 4),
-            style.focusedBorder,
-            style.borderRadius,
-          )
-        }
+        const selectedText = active
+          ? paintActiveSegment(dl, context.theme, style, offset.x + rect.x, offset.y, rect.w, fieldHeight)
+          : undefined
         const display = active && !this._inputFresh
           ? this._inputBuffer.padStart(2, '_')
           : this._hasTime
@@ -497,7 +492,7 @@ export class RenderTimeEdit extends RenderBox implements
           display,
           offset.x + rect.x,
           offset.y + fieldHeight / 2,
-          active ? style.contrastText : this._hasTime ? textColor : placeholderColor,
+          selectedText ?? (this._hasTime ? textColor : placeholderColor),
           style.fontSize,
           style.fontFamily,
           'left',
@@ -533,7 +528,7 @@ export class RenderTimeEdit extends RenderBox implements
   onPointerDown(event: PointerEvent): void {
     if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
     if (!isPrimaryPointerButton(event)) return
-    if (this.disabled || this.readonly || !this._hitField(event.position)) return
+    if (this.disabled || this.readonly || !pointInField(this, event.position)) return
     if (this._pointerActionAt(event.position) === 'clear') {
       event.preventActivation?.()
       this._beginPointerAction(event, 'clear')
@@ -618,7 +613,7 @@ export class RenderTimeEdit extends RenderBox implements
   }
 
   private _pointerActionAt(position: Offset): 'clear' | null {
-    if (!this._hitField(position)) return null
+    if (!pointInField(this, position)) return null
     const layout = this._fieldLayout(this.globalOffset, this._inputStyle())
     return pointInFormFieldRect(layout.clearRect, position) ? 'clear' : null
   }
@@ -799,15 +794,6 @@ export class RenderTimeEdit extends RenderBox implements
 
   private _inputStyle(): TextInputStyleTokens {
     return deriveTextInputStyle(this.themeForLayoutMetrics())
-  }
-
-  private _hitField(position: Offset): boolean {
-    const offset = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= offset.x &&
-      position.x <= offset.x + this.size.width &&
-      position.y >= offset.y &&
-      position.y <= offset.y + fieldHeight
   }
 
 }

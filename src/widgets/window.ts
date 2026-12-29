@@ -160,6 +160,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   private _viewportWidth = 0
   private _viewportHeight = 0
   private _releasePointerCapture?: () => void
+  onModalBackdrop?: (kind: 'primary' | 'wheel') => boolean
   private _onClose?: RenderWindowOptions['onClose']
   private readonly _canCloseFromButton?: () => boolean
   private readonly _managed = new DisposableBag()

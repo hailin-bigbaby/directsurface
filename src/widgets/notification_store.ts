@@ -1,3 +1,6 @@
+import { planNotifications } from './notification_policy'
+import { NotificationTimer } from './notification_timer'
+
 export type NotificationType = 'info' | 'success' | 'warning' | 'error'
 
 export type NotificationCloseReason =
@@ -23,6 +26,7 @@ export interface NotificationOptions {
   duration?: number
   dismissible?: boolean
   action?: NotificationAction
+  secondaryAction?: NotificationAction
   onClose?: (reason: NotificationCloseReason) => void
   onActionError?: (error: unknown) => void
 }
@@ -45,12 +49,12 @@ export interface NotificationHandle {
 
 export type NotificationLifecycleState = 'opening' | 'visible' | 'closing' | 'removed'
 
-export type NotificationMotionKind = 'legacy-slide' | 'fade'
+export type NotificationSource = 'legacy' | 'notify'
 
 export interface NotificationStoreEntry {
   readonly id: number
   readonly generation: number
-  readonly motionKind: NotificationMotionKind
+  readonly source: NotificationSource
   type: NotificationType
   title: string
   message: string
@@ -58,17 +62,16 @@ export interface NotificationStoreEntry {
   duration: number
   dismissible: boolean
   readonly action?: NotificationAction
+  readonly secondaryAction?: NotificationAction
+  count: number
   readonly onClose?: (reason: NotificationCloseReason) => void
   readonly onActionError?: (error: unknown) => void
   state: NotificationLifecycleState
   closeReason?: NotificationCloseReason
-  actionPending: boolean
-  remaining: number
-  timerStartedAt: number
+  pendingAction: 'primary' | 'secondary' | null
+  readonly countdown: NotificationTimer
   readonly exitDuration: number
-  timer?: ReturnType<typeof globalThis.setTimeout>
   removalTimer?: ReturnType<typeof globalThis.setTimeout>
-  readonly pauses: Set<string>
   closeDispatched: boolean
 }
 
@@ -82,9 +85,6 @@ const DEFAULT_DURATIONS: Record<NotificationType, number> = {
 let nextNotificationId = 1
 let nextGeneration = 1
 
-function now(): number {
-  return typeof performance !== 'undefined' ? performance.now() : Date.now()
-}
 
 function assertNotificationType(type: NotificationType): void {
   if (type !== 'info' && type !== 'success' && type !== 'warning' && type !== 'error') {
@@ -109,14 +109,15 @@ export class NotificationStore {
   private readonly _callbacks: Array<() => void> = []
   private readonly _onChange: () => void
   private readonly _exitDuration: () => number
-  private readonly _maxEntries = 3
+  private readonly _measureCapacity: boolean
   private _transactionDepth = 0
   private _changed = false
   private _dispatching = false
   private _disposed = false
   private readonly _visibilityHandler = (): void => this._syncDocumentVisibility()
 
-  constructor(options: { onChange: () => void; exitDuration: () => number }) {
+  constructor(options: { onChange: () => void; exitDuration: () => number; measureCapacity?: boolean }) {
+    this._measureCapacity = options.measureCapacity ?? false
     this._onChange = options.onChange
     this._exitDuration = options.exitDuration
     if (typeof document !== 'undefined') {
@@ -142,7 +143,7 @@ export class NotificationStore {
 
   showLegacy(type: NotificationType, title: string, message: string, duration: number): number {
     this._assertActive()
-    const entry = this._create({ type, title, message, duration, dismissible: false }, 'legacy-slide')
+    const entry = this._create({ type, title, message, duration, dismissible: false }, 'legacy')
     return entry.id
   }
 
@@ -155,7 +156,7 @@ export class NotificationStore {
         const existing = this._byKey.get(options.key)
         if (existing) this._finish(existing, existing.closeReason ?? 'replaced')
       }
-      entry = this._create(options, 'fade')
+      entry = this._create(options, 'notify')
     })
     return this._handle(entry)
   }
@@ -172,8 +173,7 @@ export class NotificationStore {
       if (patch.duration !== undefined) entry.duration = patch.duration
       if (patch.dismissible !== undefined) entry.dismissible = patch.dismissible
       if (patch.restartDuration) {
-        entry.remaining = entry.duration
-        this._restartTimer(entry)
+        entry.countdown.restart(entry.duration)
       }
       this._markChanged()
     })
@@ -203,47 +203,53 @@ export class NotificationStore {
   }
 
   reconcileCapacity(capacity: number): void {
-    const next = Math.max(0, Math.floor(capacity))
+    this.selectVisible(capacity, () => true)
+  }
+
+  /** Select by priority, then recency. Paint the survivors in chronological stack order. */
+  selectVisible(capacity: number, fits: (entry: NotificationStoreEntry) => boolean): NotificationStoreEntry[] {
+    const newest = this.newestFirst
+    const { visible, waiting } = planNotifications(newest, capacity, fits)
     this._transaction(() => {
-      while (this._entries.length > next) {
-        this._finish(this._entries[0]!, this._entries[0]!.closeReason ?? 'overflow')
+      for (const entry of [...this._entries]) {
+        if (visible.has(entry) || waiting.has(entry)) {
+          this.setPaused(entry.id, 'capacity', waiting.has(entry))
+        } else {
+          this._finish(entry, entry.closeReason ?? 'overflow')
+        }
       }
     })
+    return newest.filter(entry => visible.has(entry) && entry.state !== 'removed')
   }
 
   setPaused(id: number, source: string, paused: boolean): void {
     const entry = this._byId.get(id)
     if (!entry || entry.state === 'closing' || entry.state === 'removed') return
-    if (paused) {
-      if (entry.pauses.has(source)) return
-      entry.pauses.add(source)
-      this._captureRemaining(entry)
-      this._clearTimer(entry)
-      return
-    }
-    if (!entry.pauses.delete(source)) return
-    this._startTimer(entry)
+    entry.countdown.pause(source, paused)
   }
 
-  invokeAction(id: number): boolean {
+  invokeAction(id: number, secondary = false): boolean {
     const entry = this._byId.get(id)
-    if (!entry?.action || entry.actionPending || entry.state === 'closing' || entry.state === 'removed') return false
-    entry.actionPending = true
+    if (!entry?.action || entry.pendingAction || entry.state === 'closing' || entry.state === 'removed') return false
+    const action = secondary ? entry.secondaryAction : entry.action
+    if (!action) return false
+    this.setPaused(id, 'action', true)
+    entry.pendingAction = secondary ? 'secondary' : 'primary'
     this._markChangedOutsideTransaction()
     let result: void | Promise<void>
     try {
-      result = entry.action.onInvoke()
+      result = action.onInvoke()
     } catch (error) {
       this._finishActionFailure(entry, error)
       return true
     }
     if (result && typeof (result as Promise<void>).then === 'function') {
       Promise.resolve(result).then(
-        () => this._finishActionSuccess(entry),
+        () => this._finishActionSuccess(entry, action),
         error => this._finishActionFailure(entry, error),
       )
     } else {
-      this._finishActionSuccess(entry)
+      this._finishActionSuccess(entry, action)
     }
     return true
   }
@@ -261,12 +267,29 @@ export class NotificationStore {
     })
   }
 
-  private _create(options: NotificationOptions, motionKind: NotificationMotionKind): NotificationStoreEntry {
+  private _create(options: NotificationOptions, source: NotificationSource): NotificationStoreEntry {
     const duration = options.duration ?? (options.action ? 0 : DEFAULT_DURATIONS[options.type])
+    // Only coalesce transient messages without independent lifecycle callbacks.
+    if (duration > 0 && !options.key && !options.action && !options.onClose && !options.onActionError) {
+      const match = this._entries.find(e => e.state !== 'closing' && !e.key && !e.action && !e.onClose &&
+        !e.onActionError && e.source === source && e.duration === duration &&
+        e.dismissible === (options.dismissible ?? true) && e.type === options.type &&
+        e.title === options.title && e.message === (options.message ?? ''))
+      if (match) {
+        this._entries.splice(this._entries.indexOf(match), 1)
+        this._entries.push(match)
+        match.count++
+        match.countdown.restart(duration)
+        this._markChangedOutsideTransaction()
+        return match
+      }
+    }
     const entry: NotificationStoreEntry = {
+      count: 1,
+      secondaryAction: options.secondaryAction,
       id: nextNotificationId++,
       generation: nextGeneration++,
-      motionKind,
+      source,
       type: options.type,
       title: options.title,
       message: options.message ?? '',
@@ -277,24 +300,19 @@ export class NotificationStore {
       onClose: options.onClose,
       onActionError: options.onActionError,
       state: 'opening',
-      actionPending: false,
-      remaining: duration,
-      timerStartedAt: 0,
+      pendingAction: null,
+      countdown: new NotificationTimer(() => this.close(entry.id, 'timeout')),
       exitDuration: Math.max(0, this._exitDuration()),
-      pauses: new Set<string>(),
       closeDispatched: false,
     }
-    if (typeof document !== 'undefined' && document.hidden) entry.pauses.add('document')
+    if (typeof document !== 'undefined' && document.hidden) entry.countdown.pause('document', true)
     this._transaction(() => {
-      while (this._entries.length >= this._maxEntries && this._entries.length > 0) {
-        const oldest = this._entries[0]!
-        this._finish(oldest, oldest.closeReason ?? 'overflow')
-      }
       this._entries.push(entry)
       this._byId.set(entry.id, entry)
       if (entry.key) this._byKey.set(entry.key, entry)
       this._markChanged()
-      this._startTimer(entry)
+      if (!this._measureCapacity && this._entries.length > 3) this.reconcileCapacity(3)
+      if (this._byId.has(entry.id)) entry.countdown.restart(duration)
     })
     return entry
   }
@@ -322,7 +340,7 @@ export class NotificationStore {
     if (entry.state === 'closing' || entry.state === 'removed') return
     entry.state = 'closing'
     entry.closeReason = reason
-    this._clearTimer(entry)
+    entry.countdown.stop()
     entry.removalTimer = globalThis.setTimeout(() => {
       entry.removalTimer = undefined
       this._transaction(() => this._finish(entry, entry.closeReason ?? reason))
@@ -332,7 +350,7 @@ export class NotificationStore {
 
   private _finish(entry: NotificationStoreEntry, reason: NotificationCloseReason): void {
     if (entry.state === 'removed') return
-    this._clearTimer(entry)
+    entry.countdown.stop()
     if (entry.removalTimer !== undefined) {
       globalThis.clearTimeout(entry.removalTimer)
       entry.removalTimer = undefined
@@ -343,7 +361,7 @@ export class NotificationStore {
     if (entry.key && this._byKey.get(entry.key) === entry) this._byKey.delete(entry.key)
     entry.closeReason ??= reason
     entry.state = 'removed'
-    entry.actionPending = false
+    entry.pendingAction = null
     this._markChanged()
     if (entry.onClose && !entry.closeDispatched) {
       entry.closeDispatched = true
@@ -351,16 +369,20 @@ export class NotificationStore {
     }
   }
 
-  private _finishActionSuccess(entry: NotificationStoreEntry): void {
+  private _finishActionSuccess(entry: NotificationStoreEntry, action: NotificationAction): void {
     if (this._byId.get(entry.id) !== entry || entry.state === 'closing' || entry.state === 'removed') return
-    entry.actionPending = false
-    if (entry.action?.closeOnInvoke !== false) this.close(entry.id, 'action')
-    else this._markChangedOutsideTransaction()
+    entry.pendingAction = null
+    if (action.closeOnInvoke !== false) this.close(entry.id, 'action')
+    else {
+      this.setPaused(entry.id, 'action', false)
+      this._markChangedOutsideTransaction()
+    }
   }
 
   private _finishActionFailure(entry: NotificationStoreEntry, error: unknown): void {
     if (this._byId.get(entry.id) === entry && entry.state !== 'closing' && entry.state !== 'removed') {
-      entry.actionPending = false
+      entry.pendingAction = null
+      this.setPaused(entry.id, 'action', false)
       this._markChangedOutsideTransaction()
     }
     this._callbacks.push(() => {
@@ -374,33 +396,6 @@ export class NotificationStore {
     return typeof target === 'number' ? this._byId.get(target) : this._byKey.get(target)
   }
 
-  private _startTimer(entry: NotificationStoreEntry): void {
-    if (entry.timer !== undefined || entry.remaining <= 0 || entry.pauses.size > 0) return
-    if (entry.state === 'closing' || entry.state === 'removed') return
-    entry.timerStartedAt = now()
-    entry.timer = globalThis.setTimeout(() => {
-      entry.timer = undefined
-      entry.remaining = 0
-      this.close(entry.id, 'timeout')
-    }, entry.remaining)
-  }
-
-  private _captureRemaining(entry: NotificationStoreEntry): void {
-    if (entry.timer === undefined) return
-    entry.remaining = Math.max(0, entry.remaining - (now() - entry.timerStartedAt))
-  }
-
-  private _clearTimer(entry: NotificationStoreEntry): void {
-    if (entry.timer === undefined) return
-    globalThis.clearTimeout(entry.timer)
-    entry.timer = undefined
-  }
-
-  private _restartTimer(entry: NotificationStoreEntry): void {
-    this._clearTimer(entry)
-    this._startTimer(entry)
-  }
-
   private _syncDocumentVisibility(): void {
     const hidden = typeof document !== 'undefined' && document.hidden
     for (const entry of [...this._entries]) this.setPaused(entry.id, 'document', hidden)
@@ -411,6 +406,10 @@ export class NotificationStore {
     assertNonBlank(options.title, 'title')
     assertFiniteDuration(options.duration)
     if (options.key !== undefined) assertNonBlank(options.key, 'key')
+    if (options.secondaryAction) {
+      if (!options.action) throw new Error('A secondary notification action requires a primary action.')
+      assertNonBlank(options.secondaryAction.label, 'secondary action label')
+    }
     if (options.action) assertNonBlank(options.action.label, 'action label')
   }
 

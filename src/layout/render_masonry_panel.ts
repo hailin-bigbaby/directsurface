@@ -1,7 +1,6 @@
-import { rectsStrictlyIntersect } from '../core/geometry'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import type { ScrollViewport, ScrollViewportClient } from '../core/scroll_viewport_client'
-import { RenderBox, RenderPanel, type BoxAlignment, type RenderPanelOptions } from './render_box'
+import { outsidePaintRect, RenderBox, RenderPanel, type BoxAlignment, type RenderPanelOptions } from './render_box'
 import type { PaintContext } from '../rendering/paint_context'
 import { deriveLayoutStyle } from '../theme/component_styles'
 
@@ -139,10 +138,8 @@ export class RenderMasonryPanel extends RenderPanel implements ScrollViewportCli
     let painted = 0
     for (const child of this.children) {
       if (!child.visible) continue
-      if (visibleRect && !rectsStrictlyIntersect({
-        x: child.offset.x, y: child.offset.y, width: child.size.width, height: child.size.height,
-      }, visibleRect)) continue
       child.prepareForRenderOrHitTest()
+      if (visibleRect && outsidePaintRect(child.paintBounds, visibleRect)) continue
       child.paint(context, {
         x: offset.x + child.offset.x,
         y: offset.y + child.offset.y,
@@ -215,11 +212,12 @@ export class RenderMasonryPanel extends RenderPanel implements ScrollViewportCli
 
   private _visibleContentRect(): { x: number; y: number; width: number; height: number } | null {
     if (!this._scrollViewport) return null
+    const margin = this._childPaintOverscan ?? 0
     return {
-      x: this._scrollViewport.scrollX,
-      y: this._scrollViewport.scrollY,
-      width: this._scrollViewport.viewWidth,
-      height: this._scrollViewport.viewHeight,
+      x: this.globalOffset.x + this._scrollViewport.scrollX - margin,
+      y: this.globalOffset.y + this._scrollViewport.scrollY - margin,
+      width: this._scrollViewport.viewWidth + 2 * margin,
+      height: this._scrollViewport.viewHeight + 2 * margin,
     }
   }
 }

@@ -1,7 +1,8 @@
 import { observeFontChanges } from '../core/font_changes'
+import { withApplicationFonts } from '../theme/application_fonts'
 import { unionRect } from '../core/geometry'
 import { sanitizeDiagnosticValue as sanitizePaintRequestDetail } from './diagnostic_value'
-import { DisposableBag } from '../core/disposable'
+import { DisposableBag, runCleanupSteps } from '../core/disposable'
 import { FocusManager } from '../core/focus_manager'
 import { InputComposer } from '../core/input_composer'
 import { KeyboardBindingController } from '../core/keyboard_binding_controller'
@@ -319,6 +320,7 @@ export class RuntimeHost {
   private _logicalCanvasHeight = 0
   private _mainWindow?: RenderWindow
   private _themeSource: RuntimeThemeSource = 'main-window'
+  private _requestedTheme?: ResolvedTheme
   private _mainLayerRemove?: () => void
   private _performanceLayerRemove?: () => void
   private _performanceOverlayPaintBounds?: Rect
@@ -343,8 +345,9 @@ export class RuntimeHost {
 
     this._resizeCanvasElement()
     this.compositor = new Compositor(this.canvas, this.dpr)
-    this.layerManager = new LayerManager(this.compositor)
+    this.layerManager = new LayerManager(this.compositor, () => this.scheduleFrame('layer-removal'))
     this.dispatcher = new EventDispatcher(this.canvas, {
+      getCanvasSize: () => ({ width: this.canvasWidth, height: this.canvasHeight }),
       onPointerDownDispatchComplete: event => this._handlePointerDownDispatchComplete(event),
     })
     this.layoutInspector = new LayoutInspectorService(this.dispatcher, () => {
@@ -364,14 +367,17 @@ export class RuntimeHost {
     this._modalWindowGate = {
       preserveFocus: true,
       hitTest: position => this._shouldBlockForModalWindow(position),
-      onPointerDown: () => this._notifyModalWindowBlockedInteraction(),
+      onPointerDown: event => {
+        if ((event.button ?? 0) === 0 && event.buttons !== 0 && this.activeModalWindow?.onModalBackdrop?.('primary')) return true
+        return this._notifyModalWindowBlockedInteraction()
+      },
       onPointerMove: () => {
         this.dispatcher.cursors.request('default')
         return true
       },
       onPointerUp: () => true,
       onPointerCancel: () => true,
-      onWheel: () => this._notifyModalWindowBlockedInteraction(),
+      onWheel: () => this.activeModalWindow?.onModalBackdrop?.('wheel') || this._notifyModalWindowBlockedInteraction(),
     }
     this.dispatcher.addInterceptor(this._modalWindowGate)
     this._disposables.add(this.dispatcher.addDebugPointerMoveListener(position => {
@@ -407,6 +413,7 @@ export class RuntimeHost {
         this.scheduleLayout(`pipeline:${info.type}`, info)
       },
       cursorController: this.dispatcher.cursors,
+      cancelPointersForSubtree: root => this.dispatcher.cancelPointersForRoot(root),
       activateWindow: target => {
         if (!(target instanceof RenderWindow)) return
         const topModal = this.activeModalWindow
@@ -478,12 +485,16 @@ export class RuntimeHost {
     this._disposables.addDisposable(this.dispatcher)
     this._disposables.add(observeFontChanges(this.canvas.ownerDocument?.fonts ?? document.fonts, () => {
       if (this._disposed) return
+      if (this._requestedTheme) this._applyTheme(this._requestedTheme, 'font-resource', false)
       for (const root of this.getRoots()) root.markNeedsLayout()
       this.markAllLayersDirty()
       this.scheduleLayout('fonts-changed')
     }))
     this._disposables.listen(window, 'resize', () => {
-      this.resize()
+      const viewport = this._getViewportSize()
+      if (viewport.width === this.canvasWidth && viewport.height === this.canvasHeight &&
+          (this._fixedDpr || this.dpr === (window.devicePixelRatio || 1))) return
+      this._applyResize(viewport)
       this.scheduleLayout('window-resize')
     })
     if (!this._fixedDpr && typeof window.matchMedia === 'function') {
@@ -1165,8 +1176,12 @@ export class RuntimeHost {
   }
 
   resize(): RuntimeSize {
+    return this._applyResize(this._getViewportSize())
+  }
+
+  private _applyResize(viewport: { width: number; height: number }): RuntimeSize {
     if (!this._fixedDpr) this._dpr = window.devicePixelRatio || 1
-    const size = this._resizeCanvasElement()
+    const size = this._resizeCanvasElement(viewport)
     this.performanceMonitor.setViewport(size)
     this.compositor.resize(size.width, size.height, size.dpr)
     if (size.width > 0 && size.height > 0) {
@@ -1192,33 +1207,46 @@ export class RuntimeHost {
     if (this._disposed) return
     this._disposed = true
 
-    if (this._mainWindow && this._mountedWindows.has(this._mainWindow)) {
-      this._unmountWindow(this._mainWindow, true)
-    }
-    this._mainWindow = undefined
-    this._onMainWindowClose = undefined
-    this._mainLayerRemove?.()
-    this._mainLayerRemove = undefined
-
-    const roots = [...this.getRoots()]
-    for (const root of roots) {
-      if (root instanceof RenderWindow) {
-        this._detachWindow(root)
-      }
-      this.dispatcher.removeRoot(root)
-      this.pipelineOwner.forget(root)
-      root.dispose()
-    }
-    this._disposables.dispose()
-    FocusManager.disposeInstance()
-    InputComposer.disposeInstance()
-    KeyboardBindingController.disposeInstance()
-    PopupManager.disposeInstance()
-    OverlayInvalidator.disposeInstance()
-    this.pipelineOwner.clearFrameCommits()
-    this.pipelineOwner.appContext.dispose()
-    this._sizeDependents.clear()
-    this._paintRequestHistory.length = 0
+    // Unmounting the main window can remove other roots. Snapshot the
+    // survivors afterwards and drain every cleanup before rethrowing.
+    runCleanupSteps([
+      () => {
+        if (this._mainWindow && this._mountedWindows.has(this._mainWindow)) {
+          this._unmountWindow(this._mainWindow, true)
+        }
+      },
+      // Independent docked windows are not owned by the main window.
+      // Their managed dispose callbacks skip unmounting during shutdown.
+      () => runCleanupSteps([...this._mountedWindows].map(window =>
+        () => this._unmountWindow(window, true))),
+      () => {
+        this._mainWindow = undefined
+        this._onMainWindowClose = undefined
+        const remove = this._mainLayerRemove
+        this._mainLayerRemove = undefined
+        remove?.()
+      },
+      () => runCleanupSteps([...this.getRoots()].flatMap(root => [
+        () => { if (root instanceof RenderWindow) this._detachWindow(root) },
+        () => this.dispatcher.removeRoot(root),
+        () => this.pipelineOwner.forget(root),
+        () => root.dispose(),
+        () => { if (root.owner === this.pipelineOwner) root.detach() },
+      ])),
+      () => this._disposables.dispose(),
+      () => FocusManager.disposeInstance(),
+      () => InputComposer.disposeInstance(),
+      () => KeyboardBindingController.disposeInstance(),
+      () => PopupManager.disposeInstance(),
+      () => OverlayInvalidator.disposeInstance(),
+      () => this.pipelineOwner.clearFrameCommits(),
+      () => this.pipelineOwner.appContext.dispose(),
+      () => {
+        this._modalWindows = []
+        this._sizeDependents.clear()
+        this._paintRequestHistory.length = 0
+      },
+    ])
   }
 
   private _currentSize(): RuntimeSize {
@@ -1461,7 +1489,8 @@ export class RuntimeHost {
   }
 
   private _applyTheme(theme: ResolvedTheme, reason: string, schedule = true): void {
-    const updateKind = this.pipelineOwner.updateTheme(theme)
+    this._requestedTheme = theme
+    const updateKind = this.pipelineOwner.updateTheme(withApplicationFonts(theme))
     if (updateKind === 'none') return
     const invalidateRoots = (): void => {
       for (const root of this.getRoots()) {
@@ -1791,12 +1820,13 @@ export class RuntimeHost {
     window.setHostManagedBounds(viewport)
   }
 
-  private _resizeCanvasElement(): RuntimeSize {
-    const { width, height } = this._getViewportSize()
+  private _resizeCanvasElement({ width, height } = this._getViewportSize()): RuntimeSize {
     this._logicalCanvasWidth = width
     this._logicalCanvasHeight = height
-    this.canvas.width = Math.max(1, Math.round(width * this.dpr))
-    this.canvas.height = Math.max(1, Math.round(height * this.dpr))
+    const w = Math.max(1, Math.round(width * this.dpr))
+    const h = Math.max(1, Math.round(height * this.dpr))
+    if (this.canvas.width !== w) this.canvas.width = w
+    if (this.canvas.height !== h) this.canvas.height = h
     this.canvas.style.width = `${width}px`
     this.canvas.style.height = `${height}px`
     return { width, height, dpr: this.dpr }

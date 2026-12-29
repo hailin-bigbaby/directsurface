@@ -1,3 +1,5 @@
+import { deriveComponentPolicy } from '../theme/component_policy'
+import { lensFill, surfaceFinish } from '../rendering/surface_material'
 import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
@@ -6,11 +8,11 @@ import { RenderObject, constrainSize } from '../core/render_object'
 import { RenderBox } from '../layout/render_box'
 import { TextMeasurer } from '../core/text_measurer'
 import {
-  deriveBadgeStyle,
+  deriveBadgeStyle, ensureContrastColor,
   type BadgeStatus,
   type BadgeAppearance,
 } from '../theme/component_styles'
-import type { ResolvedTheme } from '../theme/theme'
+import { type Color, type ResolvedTheme } from '../theme/theme'
 
 export interface BadgeLayoutMetrics {
   width: number
@@ -21,11 +23,13 @@ export interface MeasureBadgeOptions {
   status?: BadgeStatus
   appearance?: BadgeAppearance
   dot?: boolean
+  leadingDot?: boolean
   max?: number
   compact?: boolean
 }
 
 export interface PaintBadgeOptions extends MeasureBadgeOptions {
+  backdrop?: Color
   value?: string | number
   rect: Rect
 }
@@ -57,21 +61,28 @@ export function measureBadgeLayout(
   const fontFamily = isNumericBadgeDisplay(value, text) ? style.numericFontFamily : style.fontFamily
   const textWidth = Math.ceil(TextMeasurer.measureWidth(text, style.fontSize, fontFamily, style.fontWeight))
   return {
-    width: Math.max(minWidth, textWidth + paddingX * 2),
+    width: Math.max(minWidth, textWidth + paddingX * 2 + (options.leadingDot ? dotSize + 4 : 0)),
     height: minHeight,
   }
 }
 
 export function paintBadge(context: PaintContext, options: PaintBadgeOptions): void {
+  paintBadgeContent(context, options)
+}
+
+// Grid cells borrow the row draw list and leave reflections to the row.
+export function paintBadgeContent(context: PaintContext, options: PaintBadgeOptions, cell?: DrawList): void {
   const style = deriveBadgeStyle(context.theme)
   const paddingX = options.compact ? Math.max(4, style.paddingX - 2) : style.paddingX
   const status = style.statuses[options.status ?? 'normal']
   const appearance = options.appearance ?? 'subtle'
   const bg = appearance === 'filled' ? status.filledBg : status.subtleBg
   const border = appearance === 'filled' ? status.filledBorder : status.subtleBorder
-  const text = appearance === 'filled' ? status.filledText : status.subtleText
+  const preferred = appearance === 'filled' ? status.filledText : status.subtleText
+  const text = options.backdrop || deriveComponentPolicy(context.theme).panel === 'elevated'
+    ? ensureContrastColor(preferred, bg, 4.65, options.backdrop ?? context.theme.surfacePanel) : preferred
   const radius = Math.min(style.radius, options.rect.height / 2)
-  const dl = new DrawList(context)
+  const dl = cell ?? new DrawList(context)
 
   dl.fillAndStrokeRect(
     options.rect.x,
@@ -82,7 +93,7 @@ export function paintBadge(context: PaintContext, options: PaintBadgeOptions): v
     border,
     style.borderWidth,
     radius,
-    { hairline: true },
+    cell ? { hairline: true } : surfaceFinish(context.theme, 'elevated') ?? { hairline: true },
   )
 
   if (options.dot && (options.value === undefined || options.value === null || options.value === '')) return
@@ -90,11 +101,26 @@ export function paintBadge(context: PaintContext, options: PaintBadgeOptions): v
   const display = displayBadgeValue(options.value, options.max)
   if (!display) return
   const fontFamily = isNumericBadgeDisplay(options.value, display) ? style.numericFontFamily : style.fontFamily
+  const dot = options.compact ? Math.max(6, style.dotSize - 2) : style.dotSize
+  const leading = options.leadingDot && options.rect.width >= paddingX * 2 + dot + 12 ? dot + 4 : 0
+  if (leading) {
+    const x = options.rect.x + paddingX + dot / 2
+    const y = options.rect.y + options.rect.height / 2
+    if (!cell && deriveComponentPolicy(context.theme).indicator === 'lens' && typeof context.ctx.arc === 'function') {
+      const ctx = context.ctx
+      ctx.save()
+      ctx.beginPath()
+      ctx.arc(x, y, dot / 2, 0, Math.PI * 2)
+      ctx.fillStyle = lensFill(ctx, y - dot / 2, dot, text, 'indicator')
+      ctx.fill()
+      ctx.restore()
+    } else dl.fillCircle(x, y, dot / 2, text)
+  }
   paintSingleLineText(dl, {
     text: display,
-    x: options.rect.x + options.rect.width / 2,
+    x: options.rect.x + (options.rect.width + leading) / 2,
     y: options.rect.y + options.rect.height / 2,
-    maxWidth: Math.max(0, options.rect.width - paddingX * 2),
+    maxWidth: Math.max(0, options.rect.width - paddingX * 2 - leading),
     color: text,
     fontSize: style.fontSize,
     fontFamily,

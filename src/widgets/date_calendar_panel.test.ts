@@ -7,6 +7,7 @@ import {
   deriveDatePickerStyle,
   derivePopupStyle,
 } from '../theme/component_styles'
+import { SilverLightTheme, GraphiteDarkTheme } from '../theme/modern_theme'
 import { ImGuiDarkTheme } from '../theme/default_theme'
 import {
   DateCalendarPanel,
@@ -39,7 +40,7 @@ function headerPoint(direction: 'prev' | 'next'): { x: number; y: number } {
 
 function choicePoint(index: number): { x: number; y: number } {
   const cellWidth = (rect.width - style.padding * 2) / 4
-  const cellHeight = style.cellSize * 1.5
+  const cellHeight = style.cellSize * (style.periodRowRatio ?? 1.5)
   return {
     x: rect.x + style.padding + (index % 4 + 0.5) * cellWidth,
     y: rect.y + style.headerHeight +
@@ -84,6 +85,53 @@ function countRoundedBackgrounds(
 }
 
 describe('DateCalendarPanel', () => {
+  it.each([SilverLightTheme, GraphiteDarkTheme, ImGuiDarkTheme])('joins the August 1 range across a Saturday and skips July placeholders', theme => {
+    const panel = new DateCalendarPanel()
+    const s = deriveDatePickerStyle(theme)
+    const dl = { fillRect: vi.fn(), fillText: vi.fn(), fillCircle: vi.fn(), fillAndStrokeRect: vi.fn(), strokeRect: vi.fn() }
+    const rangeStart = { year: 2026, month: 7, day: 28 }
+    const rangeEnd = { year: 2026, month: 8, day: 6 }
+    panel.reset(rangeEnd)
+    ;(panel as any)._paintDayView({ theme }, dl, 0, s.cellSize, 0, s, derivePopupStyle(theme),
+      { rangeStart, rangeEnd })
+    const bands = dl.fillRect.mock.calls.filter(call => call[4] === theme.selectionMuted)
+    expect(bands.map(call => [call[0], call[2]])).toEqual([
+      [6 * s.cellSize, s.cellSize], [0, 4.5 * s.cellSize],
+    ])
+    const endpoints = [...dl.fillAndStrokeRect.mock.calls, ...dl.fillRect.mock.calls]
+      .filter(call => call[4] === theme.accentPrimary)
+    expect(endpoints).toHaveLength(1)
+  })
+
+  it('marks today only in its own month when a second calendar shows it as a placeholder', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 11, 28, 12))
+      const theme = SilverLightTheme
+      const panel = new DateCalendarPanel()
+      const style = deriveDatePickerStyle(theme)
+      const dl = { fillRect: vi.fn(), fillText: vi.fn(), fillCircle: vi.fn(), fillAndStrokeRect: vi.fn(), strokeRect: vi.fn() }
+      for (const date of [{ year: 2026, month: 12, day: 31 }, { year: 2027, month: 1, day: 4 }]) {
+        panel.reset(date)
+        ;(panel as any)._paintDayView({ theme }, dl, 0, style.cellSize, 0, style, derivePopupStyle(theme), {})
+      }
+      expect(dl.fillCircle).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the full grid height when hitting the last month row', () => {
+    const panel = new DateCalendarPanel()
+    const s = deriveDatePickerStyle(SilverLightTheme)
+    panel.reset({ year: 2026, month: 7, day: 1 })
+    panel.viewMode = 'month'
+    const width = DateCalendarPanel.minimumWidth(s)
+    panel.handlePointerDown({ x: width - s.padding - 10, y: s.headerHeight + 6 * s.cellSize },
+      { x: 0, y: 0, width }, s)
+    expect(panel.viewMonth).toBe(12)
+  })
+
   it('moves through day, month, and year views without popup ownership', () => {
     const invalidate = vi.fn()
     const panel = new DateCalendarPanel(invalidate)
@@ -188,7 +236,7 @@ for (const mode of ['month', 'year'] as const) {
     const stroke = vi.spyOn(DrawList.prototype, 'strokeRect')
     try {
       countRoundedBackgrounds(panel, true)
-      expect(stroke).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), expect.any(Number), expect.any(Number), ImGuiDarkTheme.focusBorder, 2, popupStyle.borderRadius)
+      expect(stroke).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), expect.any(Number), expect.any(Number), ImGuiDarkTheme.focusBorder, 1.5, popupStyle.borderRadius)
       stroke.mockClear()
       countRoundedBackgrounds(panel, false)
       expect(stroke).not.toHaveBeenCalled()

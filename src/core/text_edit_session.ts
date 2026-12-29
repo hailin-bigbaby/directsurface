@@ -53,6 +53,7 @@ export class TextEditSession {
   private readonly _delegate: TextEditSessionDelegate
   private readonly _api: TextEditSessionApi
   private _pendingPosition?: string
+  private _startGeneration = 0
 
   constructor(delegate: TextEditSessionDelegate) {
     this._delegate = delegate
@@ -66,6 +67,7 @@ export class TextEditSession {
 
   start(opts: TextEditSessionStartOptions): void {
     const controller = this._delegate.controller
+    const generation = ++this._startGeneration
     controller.beginSession({
       onInput: value => opts.onInput?.(value, this._api),
       onCompositionStart: () => opts.onCompositionStart?.(this._api),
@@ -80,6 +82,8 @@ export class TextEditSession {
       readOnly: opts.readOnly,
     })
 
+    // Synchronous focus changes may cancel this start or initialize another editor selection.
+    if (!controller.hasSession || generation !== this._startGeneration) return
     if (opts.initialSelection) {
       controller.setSelection(opts.initialSelection.start, opts.initialSelection.end, {
         cursorPos: opts.initialSelection.cursorPos,
@@ -102,10 +106,10 @@ export class TextEditSession {
   }
 
   // Parents position their children after layout. Coalesce both passes of a form row.
-  refreshLayout(hasParent: boolean): void {
+  refreshLayout(hasParent: boolean, revealCursor = true): void {
     const { controller } = this._delegate
     if (!controller.hasSession || !this._delegate.isActive()) return
-    this._delegate.scrollToCursor?.()
+    if (revealCursor) this._delegate.scrollToCursor?.()
     if (!hasParent) {
       this._delegate.updateComposerPosition?.()
       return

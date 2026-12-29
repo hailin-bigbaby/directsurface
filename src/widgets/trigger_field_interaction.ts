@@ -1,4 +1,6 @@
 import { isImeCompositionKey } from '../core/keyboard_event'
+import { runCleanupSteps } from '../core/disposable'
+import type { FocusRegistration } from '../core/focus_manager'
 import type { Offset } from '../core/render_object'
 import type { GestureArenaMember } from '../gestures/gesture_arena'
 import { isPrimaryPointerButton, type PointerEvent } from '../gestures/hit_test'
@@ -113,6 +115,18 @@ export class TriggerFieldInteraction {
     this.gesture.resolveTerminal('rejected', () => { this.pressed = false }, () => {
       if (pressed) this.field.invalidate()
     })
+  }
+
+  disableOrReadonly(registration: FocusRegistration, closeAndBlur: () => void): void {
+    runCleanupSteps([
+      () => {
+        this.hover.hovered = false
+        this.cancel()
+      },
+      closeAndBlur,
+      () => registration.refresh(),
+      this.field.invalidate,
+    ])
   }
 
   dispose(...cleanup: Array<() => void>): void {

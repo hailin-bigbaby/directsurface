@@ -879,6 +879,7 @@ export interface PipelineOwnerOptions {
   /** @internal */
   cursorController?: import('./mouse_cursor').CursorController
   setCursor?: (cursor: string) => void
+  cancelPointersForSubtree?: (root: RenderObject) => void
   activateWindow?: (target: RenderObject) => void
   appContext?: AppContextRegistry
 }
@@ -988,6 +989,11 @@ export class PipelineOwner {
     else this._options.setCursor?.(cursor)
   }
 
+  /** @internal End existing gestures before content leaves the interactive tree. */
+  cancelPointersForSubtree(root: RenderObject): void {
+    this._options.cancelPointersForSubtree?.(root)
+  }
+
   activateWindow(target: RenderObject): void {
     this._options.activateWindow?.(target)
   }
@@ -1002,6 +1008,7 @@ export class PipelineOwner {
   }
 
   requestLayout(node: RenderObject): void {
+    this.cursorGeometryChanged()
     const wasIdle = this._nodesNeedingLayout.size === 0
     this._nodesNeedingLayout.add(node)
     if (wasIdle) {
@@ -1082,6 +1089,7 @@ export class PipelineOwner {
   }
 
   requestPaint(node: RenderObject, damageRect?: Rect): void {
+    this._options.cursorController?.targetChanged(node)
     const shouldNotify = this._paintInterrupted || this._nodesNeedingPaint.size === 0
     this._paintInterrupted = false
     this._nodesNeedingPaint.add(node)

@@ -7,6 +7,31 @@
 
 属性表本身不反射业务对象，也不直接保存业务模型。推荐做法是由业务层提供 `PropertyGridRow[]`，或者使用轻量 schema API 把对象状态转换成 rows。提交时仍由业务层通过 `onValueCommit` 决定是否接受变更。
 
+## 属性检查器
+
+需要带搜索和排序工具栏的面板时，可直接使用 `RenderPropertyInspector`。通过 `grid` 访问内部属性表，通过 `objectSelector` 传入应用自己的对象选择控件。
+
+```ts
+import { RenderPropertyInspector } from 'directsurface'
+
+const inspector = new RenderPropertyInspector({
+  selectedRowId: 'width',
+  collapsedGroups: ['高级属性'],
+  rows: [
+    { id: 'width', group: '布局', name: '宽度', value: '240', defaultValue: 180,
+      editor: 'number', editable: true, min: 0, unit: 'px', description: '设置控件的宽度。' },
+    { id: 'tip', group: '高级属性', name: '提示文字', value: '', editor: 'text', editable: true },
+  ],
+})
+inspector.height = 480
+```
+
+已有属性表可单独启用 `inspector: true`。默认行高和分组高度随主题密度变化，显式尺寸优先。单击组标题折叠或展开。名称列初始约占 38%，可拖动分隔线调整。
+
+- 设置 `defaultValue` 后，属性值与默认值不同时显示复位按钮。在按钮内按下并松开才会复位，拖出松开或取消操作不会提交。数值默认值按行内编辑的单位、精度和范围规则处理，再交给 `onValueCommit`。
+- 父行设置 `previewChildren: true` 可预览直接子项，展开后逐项编辑。
+- `setView(query, alphabetical)` 按名称、标签、分组和属性路径筛选。排序模式将子项平铺，恢复分类后保留折叠状态。切换视图前会尝试提交行内编辑，校验失败时返回 `false` 并保留草稿。筛选或折叠分组隐藏当前行时，会清空选择并调用 `onSelectedRowChange(undefined)`。
+
 ## API 总览
 
 ```ts

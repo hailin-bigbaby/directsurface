@@ -1,3 +1,4 @@
+import { paintChromeStrip } from '../rendering/surface_material'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject, constrainSize } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
@@ -291,7 +292,7 @@ export class RenderCollapsiblePanelGroup extends RenderBox implements Interactiv
       const hovered = this._hoverKey === section.key
       const pressed = this._pressedKey === section.key
       const baseBg = lerpColor(theme.surfaceDataHeader, theme.surfaceNav, 0.34)
-      dl.fillRect(offset.x, headerY, this.size.width, this._headerHeight, baseBg, 0)
+      paintChromeStrip(dl, theme, offset.x, headerY, this.size.width, this._headerHeight, baseBg)
       if (pressed || hovered) {
         dl.fillRect(
           offset.x,

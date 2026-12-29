@@ -312,9 +312,9 @@ state.tableColumns = tableState.colWidths.length
 - 无限宽约束下默认宽度为 `400`。
 - 无限高约束下默认高度为 `300`。
 - 表头固定在顶部，不随纵向滚动滚走。
-- 表体视口高度为 `size.height - headerHeight - scrollbarWidth`。
-- 表体视口宽度为 `size.width - scrollbarWidth`。
-- 垂直和水平滚动条区域始终预留。
+- 表体可用高度为 `size.height - headerHeight`。仅当总列宽超过表体视口宽度时，才从底部扣除水平滚动条的高度。
+- 表体视口宽度为 `size.width - scrollbarWidth`，右侧始终为垂直滚动条预留空间。
+- 滚动到底部且末行有焦点时，水平滚动条出现后仍保持末行可见。拖窄列宽使水平滚动条消失后，释放的区域可用于显示和选择数据行。
 - 固定宽度列按 `width` 使用。
 - 未设置 `width` 的列平均分配剩余宽度，且每列至少 `60`。
 - 拖拽表头列分隔线可调整该列宽度。
@@ -513,7 +513,6 @@ function applyRows(nextRows: ProjectRow[]): void {
 - [TreeGrid](./tree-grid.md)
 - [ListView](./list-view.md)
 - [ItemsControl](./items-control.md)
-- [MarkdownViewer](../visualization/markdown-viewer.md)
 - 虚拟化
 - 大数据表格
 - [主题与状态](../../themes.md)

@@ -12,7 +12,7 @@ import {
 } from '../core/render_object'
 import { HitTestResult } from '../gestures/hit_test'
 import { DrawList } from '../rendering/draw_list'
-import type { PaintContext } from '../rendering/paint_context'
+import { paintViewport, type PaintContext } from '../rendering/paint_context'
 
 export type TooltipContent = string | (() => RenderBox)
 
@@ -50,6 +50,9 @@ export interface RenderBoxOptions {
 
 export interface RenderPanelOptions extends RenderBoxOptions {
   padding?: EdgeInsetsInput
+  /** Opt into clip culling. Extra logical pixels beyond each child's paintBounds
+   * needed to contain all descendants and adorners. Omit for unbounded or stateful painters. */
+  childPaintOverscan?: number
 }
 
 export function normalizeEdgeInsets(insets?: EdgeInsetsInput): EdgeInsets {
@@ -350,10 +353,16 @@ export abstract class RenderBox extends RenderObject {
     this.visitAdornerChildren(visitor)
   }
 
-  protected paintContentChildren(context: PaintContext, offset: Offset): void {
+  protected paintContentChildren(context: PaintContext, offset: Offset, overscan?: number): void {
+    const viewport = overscan === undefined ? undefined : paintViewport(context, overscan)
+    if (viewport) {
+      viewport.x += this.globalOffset.x - offset.x
+      viewport.y += this.globalOffset.y - offset.y
+    }
     this.visitContentChildren(child => {
       const box = child as RenderBox
       box.prepareForRenderOrHitTest()
+      if (viewport && outsidePaintRect(box.paintBounds, viewport)) return
       box.paint(context, {
         x: offset.x + box.offset.x,
         y: offset.y + box.offset.y,
@@ -377,12 +386,71 @@ export abstract class RenderBox extends RenderObject {
   }
 }
 
+/** Publish the new slot after detach and before attach so both callbacks see the expected child. */
+export function replaceBoxChild<T extends RenderBox>(
+  parent: RenderBox,
+  previous: T | undefined,
+  next: T | undefined,
+  assign: (child: T | undefined) => void,
+): void {
+  if (previous === next) return
+  if (previous) {
+    previous.parent = undefined
+    if (previous.owner) {
+      try {
+        previous.detach()
+      } catch (error) {
+        // A child may throw either before or after detaching from its owner.
+        if (previous.owner) previous.parent = parent
+        else {
+          assign(undefined)
+          try { parent.markNeedsLayout() } catch { /* Preserve the detach error. */ }
+        }
+        throw error
+      }
+    }
+  }
+  assign(next)
+  if (next) {
+    next.parent = parent
+    const owner = parent.owner
+    if (owner && next.owner !== owner) {
+      try {
+        next.attach(owner)
+      } catch (error) {
+        assign(undefined)
+        next.parent = undefined
+        if (next.owner === owner) {
+          try { next.detach() } catch { /* Preserve the attach error. */ }
+        }
+        try { parent.markNeedsLayout() } catch { /* Preserve the attach error. */ }
+        throw error
+      }
+    }
+  }
+  parent.markNeedsLayout()
+}
+
+/** Both rectangles are in global coordinates. Unknown bounds must still paint. */
+export function outsidePaintRect(b: Rect, viewport: Rect): boolean {
+  return b.width >= 0 && b.height >= 0 && Number.isFinite(b.x + b.y + b.width + b.height) &&
+    (b.x > viewport.x + viewport.width || b.x + b.width < viewport.x ||
+     b.y > viewport.y + viewport.height || b.y + b.height < viewport.y)
+}
+
 export abstract class RenderPanel extends RenderBox {
   private _padding: EdgeInsets
+  protected readonly _childPaintOverscan?: number
 
   constructor(options: RenderPanelOptions = {}) {
     super(options)
     this._padding = normalizeEdgeInsets(options.padding)
+    const margin = options.childPaintOverscan
+    if (margin !== undefined && Number.isFinite(margin) && margin >= 0) this._childPaintOverscan = margin
+  }
+
+  protected override paintContentChildren(context: PaintContext, offset: Offset): void {
+    super.paintContentChildren(context, offset, this._childPaintOverscan)
   }
 
   get padding(): EdgeInsets { return this._padding }

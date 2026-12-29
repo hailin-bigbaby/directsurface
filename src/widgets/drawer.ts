@@ -1,3 +1,5 @@
+import { createInteractionTransition } from '../animation/interaction_transition'
+import { paintSingleLineText } from '../rendering/text_painter'
 import { pointInRect } from '../core/geometry'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
@@ -88,7 +90,7 @@ export class RenderDrawer extends PopupSurfaceShell {
     })
     if (this.child) this.child.parent = this._surfaceRoot
 
-    this._anim = new AnimationController({ duration: DefaultThemeMotion.normalDuration, curve: Curves.easeOut })
+    this._anim = createInteractionTransition(() => PopupManager.instance.contextFor(this), 'normalDuration', { duration: DefaultThemeMotion.normalDuration, curve: Curves.easeOut })
     this._anim.addListener(() => this.requestPopupPaint())
     this._anim.addStatusListener(status => {
       if (status !== 'dismissed') return
@@ -287,16 +289,10 @@ export class RenderDrawer extends PopupSurfaceShell {
       s.separator,
       1,
     )
-    dl.fillText(
-      this.title,
-      layout.panelRect.x + s.padding,
-      layout.panelRect.y + s.titleHeight / 2,
-      s.titleText,
-      s.fontSize,
-      s.fontFamily,
-      'left',
-      'middle',
-    )
+    const titleX = layout.panelRect.x + s.padding
+    paintSingleLineText(dl, { text: this.title, x: titleX, y: layout.panelRect.y + s.titleHeight / 2,
+      maxWidth: Math.max(0, layout.closeRect.x - titleX - s.padding), color: s.titleText,
+      fontSize: s.fontSize, fontFamily: s.fontFamily, fontWeight: 600 })
 
     const closeColor = this._pressedClose
       ? s.titleText
@@ -332,29 +328,30 @@ export class RenderDrawer extends PopupSurfaceShell {
   private _layout(popupContext: PopupContext): DrawerLayout {
     const s = deriveDrawerStyle(popupContext.theme)
     const viewportRect = popupViewportRect(popupContext)
-    const panelWidth = Math.min(this.drawerWidth, Math.max(200, viewportRect.width - 32))
+    const panelWidth = Math.max(0, Math.min(this.drawerWidth, viewportRect.width, Math.max(200, viewportRect.width - 32)))
     const hiddenOffset = panelWidth + 12
     const slideOffset = hiddenOffset * (1 - this._anim.value)
     const panelX = this.side === 'right'
       ? viewportRect.x + viewportRect.width - panelWidth + slideOffset
       : viewportRect.x + (slideOffset === 0 ? 0 : -slideOffset)
     const panelRect = {
-      x: this.side === 'right' ? panelX : panelX,
+      x: panelX,
       y: viewportRect.y,
       width: panelWidth,
       height: viewportRect.height,
     }
+    const closeSize = Math.min(s.closeButtonSize, panelWidth, panelRect.height)
     const closeRect = {
-      x: panelRect.x + panelRect.width - s.padding - s.closeButtonSize,
-      y: panelRect.y + (s.titleHeight - s.closeButtonSize) / 2,
-      width: s.closeButtonSize,
-      height: s.closeButtonSize,
+      x: panelRect.x + Math.max(0, panelRect.width - s.padding - closeSize),
+      y: panelRect.y + (Math.min(s.titleHeight, panelRect.height) - closeSize) / 2,
+      width: closeSize,
+      height: closeSize,
     }
     const contentRect = {
       x: panelRect.x + s.padding,
       y: panelRect.y + s.titleHeight + s.padding,
-      width: panelRect.width - s.padding * 2,
-      height: panelRect.height - s.titleHeight - s.padding * 2,
+      width: Math.max(0, panelRect.width - s.padding * 2),
+      height: Math.max(0, panelRect.height - s.titleHeight - s.padding * 2),
     }
     return { viewportRect, panelRect, contentRect, closeRect }
   }

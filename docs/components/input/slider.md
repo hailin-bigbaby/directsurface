@@ -114,6 +114,8 @@ const slider = new RenderSlider({
 | `label` | `string` | `''` | 左侧标签。 |
 | `onChange` | `(value: number) => void` | `undefined` | 用户拖动、点击或键盘调整后触发。 |
 | `showValue` | `boolean` | `true` | 是否在右侧显示当前值。 |
+| `formatValue` | `(value: number) => string` | 自动 | 格式化数值文本，不改变实际值。 |
+| `valueWidth` | `number` 或 `'progress'` | 自动 | 预留右对齐数值的最小逻辑宽度。使用 `'progress'` 时复用进度条的右侧标签留位。 |
 
 ## 属性
 

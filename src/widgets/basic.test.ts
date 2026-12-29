@@ -18,6 +18,19 @@ const constraints: BoxConstraints = {
 }
 
 describe('RenderText style adapter', () => {
+  it('uses the same typeface and italic setting when measuring and painting a styled sample', () => {
+    const measure = vi.spyOn(TextMeasurer, 'measureWidth').mockReturnValue(46)
+    const draw = vi.spyOn(DrawList.prototype, 'fillText').mockImplementation(() => {})
+    const underline = vi.spyOn(DrawList.prototype, 'line').mockImplementation(() => {})
+    const text = new RenderText('Sample', { fontFamily: 'Georgia', size: 16, weight: 600, italic: true, underline: true })
+    text.layout(constraints)
+    text.paint(new PaintContext({} as CanvasRenderingContext2D), { x: 12, y: 5 })
+    expect(measure).toHaveBeenCalledWith('Sample', 16, 'Georgia', 600, 'italic')
+    expect(draw.mock.calls[0]!.slice(4, 10)).toEqual([16, 'Georgia', 'left', 'middle', 600, 'italic'])
+    expect(underline.mock.calls[0]![2]).toBe(12 + text.size.width)
+    text.dispose()
+  })
+
   it('derives layout typography from the owner theme', () => {
     const owner = new PipelineOwner({}, ImGuiDarkTheme)
     const text = new RenderText('Hello')

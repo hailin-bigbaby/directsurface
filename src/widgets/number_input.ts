@@ -32,11 +32,10 @@ import {
 } from '../theme/component_styles'
 import { pushSurfaceInnerClip } from './surface_appearance'
 import {
-  layoutFormFieldInlineContent,
+  layoutFormFieldInlineContent, inlineUnitWidth, paintInlineUnit,
   formFieldPaintContext,
   paintFormFieldInlineDecorations,
   paintFormFieldShell,
-  resolveFormFieldState,
   resolveFormFieldTextColor,
   type FormFieldStatus,
 } from './form_field_shell'
@@ -81,6 +80,7 @@ export class RenderNumberInput extends RenderBox implements
   Focusable,
   GestureArenaMember,
   ValueEditor<number, NumberInputValueChangeReason, NumberInputValueChangeDetail> {
+  readonly supportsFieldUnit = true
   static override debugTypeName = 'RenderNumberInput'
   readonly preventsPointerActivationOnAccept = true
   private _valueState: NumberInputValueState = 'value'
@@ -127,6 +127,7 @@ export class RenderNumberInput extends RenderBox implements
   >()
   private _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
+    getFont: () => { const s = this._inputStyle(); return { fontSize: s.fontSize, fontFamily: s.numericFontFamily } },
     getDisplayText: () => this._editText,
     measureText: text => this._measureText(text),
     getViewportWidth: () => this._textAreaRect().w,
@@ -375,6 +376,8 @@ export class RenderNumberInput extends RenderBox implements
     FocusManager.instance.clearFocusOf(this)
   }
 
+  override getMinLayoutWidthHint(): number { return 90 }
+
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const inputStyle = deriveTextInputStyle(context.theme)
     const labelWidth = this.label
@@ -421,7 +424,7 @@ export class RenderNumberInput extends RenderBox implements
     const g = this.globalOffset
     const bw = this._stepperWidth()
     const inputStyle = this._inputStyle()
-    const layout = layoutFormFieldInlineContent(inputStyle, g, this._fieldWidth - bw, this.size.height, {
+    const layout = layoutFormFieldInlineContent(inputStyle, g, this._fieldWidth - bw - inlineUnitWidth(this, this._fieldWidth - bw), this.size.height, {
       prefixText: this.prefixText,
       suffixText: this.suffixText,
     })
@@ -461,15 +464,16 @@ export class RenderNumberInput extends RenderBox implements
     const bw = resolveNumberStepperWidth(w, stepper.width)
     const fieldHeight = this.size.height
     const textColor = !this._editing && this.valueState !== 'value' && !this.disabled ? s.placeholderText : resolveFormFieldTextColor(s, this.disabled)
-    paintFormFieldShell(context, offset, w, fieldHeight, {
+    const shell = paintFormFieldShell(context, offset, w, fieldHeight, {
+      readonly: this.readonly,
       focused: this._focused,
       hovered: this._hovered,
       disabled: this.disabled,
       status: this.status,
-    })
+    }, dl)
 
     // 数值文字区域
-    const middleLayout = layoutFormFieldInlineContent(s, { x, y }, w - bw, fieldHeight, {
+    const middleLayout = layoutFormFieldInlineContent(s, { x, y }, w - bw - inlineUnitWidth(this, w - bw), fieldHeight, {
       prefixText: this.prefixText,
       suffixText: this.suffixText,
     })
@@ -485,16 +489,6 @@ export class RenderNumberInput extends RenderBox implements
     const displayText = this._displayText()
 
     if (this._editing && this._focused) {
-      const textX = resolveSingleLineTextOriginX({
-        contentX: taX,
-        contentWidth: taW,
-        textWidth: resolveSingleLineEditableTextLayout({
-          controller: this._textInput,
-          displayText,
-          measureText: value => this._measureText(value),
-        }).totalWidth,
-        align: 'right',
-      }) - this._textInput.scrollX
       paintSingleLineEditableText({
         dl,
         controller: this._textInput,
@@ -502,7 +496,7 @@ export class RenderNumberInput extends RenderBox implements
         measureText: text => this._measureText(text),
         fontSize: s.fontSize,
         fontFamily: s.numericFontFamily,
-        textX,
+        textX: { contentX: taX, contentWidth: taW, align: 'right' },
         textY: y + fieldHeight / 2,
         lineTop: y + 4,
         lineBottom: y + fieldHeight - 4,
@@ -519,17 +513,13 @@ export class RenderNumberInput extends RenderBox implements
 
     dl.popClip()
 
-    const borderState = resolveFormFieldState({
-      focused: this._focused,
-      hovered: this._hovered,
-      disabled: this.disabled,
-    })
     pushSurfaceInnerClip(
       dl,
       { x, y, width: w, height: fieldHeight },
       s.borderRadius,
-      borderState === 'focused' ? 1.5 : Math.max(1, s.borderWidth),
+      shell.borderWidth,
     )
+    paintInlineUnit(context, dl, this, offset, w, fieldHeight, this.disabled, shell.borderWidth, bw)
     paintNumberStepper(dl, {
       rect: { x: x + w - bw, y, w: bw, h: fieldHeight },
       tokens: stepper,
@@ -822,6 +812,12 @@ export class RenderNumberInput extends RenderBox implements
       resetBlink: true,
     })
     this.markNeedsPaint()
+  }
+
+  override cursorAt(position: Offset) {
+    if (this.disabled || this.readonly) return this.inactiveCursor()
+    if (this._btnAt(position)) return 'pointer'
+    return this._inValueArea(position) ? 'text' : super.cursorAt(position)
   }
 
   onPointerMove(e: PointerEvent): void {

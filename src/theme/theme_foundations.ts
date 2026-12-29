@@ -1,4 +1,5 @@
 import type { ThemeTypographyTokens } from './theme'
+import type { createFontResolver, FontRole } from '../core/font_chain'
 
 export const DefaultFontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Helvetica Neue", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
 export const DefaultMonoFontFamily = '"Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace'
@@ -10,6 +11,26 @@ interface ThemeFonts {
   fontFamily?: string
   monoFontFamily?: string
   numericFontFamily?: string
+}
+
+/** Resolve once when authoring a theme. Existing presets keep their original stacks. */
+export function resolveThemeFonts(
+  resolve: ReturnType<typeof createFontResolver>,
+  fonts: ThemeFonts = {},
+  report: (role: FontRole, error: unknown) => void = (role, error) => console.warn(role, error),
+): Required<ThemeFonts> {
+  function family(value: string | undefined, role: FontRole) {
+    try { return resolve(value, role).css }
+    catch (error) {
+      report(role, error)
+      return resolve('', role).css
+    }
+  }
+  return {
+    fontFamily: family(fonts.fontFamily, 'ui'),
+    monoFontFamily: family(fonts.monoFontFamily, 'mono'),
+    numericFontFamily: family(fonts.numericFontFamily, 'numeric'),
+  }
 }
 
 // Standard and comfortable share the same type scale. Keep weight and family

@@ -166,6 +166,7 @@ export class InputComposer {
     this._composing = false
     this._ta.readOnly = options?.readOnly ?? false
     this._resetTextareaIfNeeded(initialValue, { preserveFocus: options?.focus !== false })
+    if (!this.ownsSession(token)) return token
     this._ta.value = initialValue
     this._ta.setSelectionRange(initialValue.length, initialValue.length)
     if (options?.focus !== false) this._focusTextarea()

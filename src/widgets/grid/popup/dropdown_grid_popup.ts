@@ -1,4 +1,5 @@
 import { isImeCompositionKey } from '../../../core/keyboard_event'
+import { TextMeasurer } from '../../../core/text_measurer'
 import { DisposableBag } from '../../../core/disposable'
 import { PopupManager, clampRectToPopupViewport, type Popup, type PopupContext } from '../../../core/popup_manager'
 import {
@@ -87,10 +88,12 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
   private _filteredRows: Array<Record<string, any>> = []
   private _valueKey = ''
   private _labelKey = ''
+  private _preferredLabel?: { style: ReturnType<typeof deriveGridCellStyle>; revision: number; width: number; dirty: boolean }
   private _selectedValue = ''
   private _keyboardIndex = -1
   private _searchText = ''
   private _ownerInput = false
+  private _aboveAnchor = false
   private _searchable = false
   private _searchBehavior: 'internal' | 'external' = 'internal'
   private _scrollOffset = 0
@@ -140,6 +143,8 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     if (this.popupOpen) this.close()
     this._searchInput.endSession()
     this._columns = opts.columns
+    this._preferredLabel = undefined
+    this._aboveAnchor = false
     this._rows = opts.rows
     this._filteredRows = [...opts.rows]
     this._valueKey = opts.valueKey
@@ -197,6 +202,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
   setColumns(columns: Array<{ key: string; title: string; width?: number }>): void {
     if (columns === this._columns) return
     this._columns = columns
+    this._preferredLabel = undefined
     if (this._searchBehavior === 'internal') this._applyFilterRows()
     else this._syncGrid()
     if (this.visible) this.requestPopupPaint()
@@ -205,6 +211,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
   setRows(rows: Array<Record<string, any>>): void {
     if (rows === this._rows) return
     this._rows = rows
+    if (this._preferredLabel) this._preferredLabel.dirty = true
     if (this._searchBehavior === 'external') {
       this._filteredRows = [...rows]
       this._syncGrid()
@@ -233,7 +240,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     let contentY = py + layout.popupStyle.padding
     if (this._searchable) {
       const sx = px + layout.popupStyle.padding
-      const sw = pw - layout.popupStyle.padding * 2
+      const sw = Math.max(0, pw - layout.popupStyle.padding * 2)
       this._searchInput.paint(context, {
         x: sx,
         y: contentY,
@@ -347,7 +354,7 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     const point = event.position
     const searchY = resolvedLayout.panelY + resolvedLayout.popupStyle.padding
     const searchX = resolvedLayout.panelX + resolvedLayout.popupStyle.padding
-    const searchW = resolvedLayout.panelW - resolvedLayout.popupStyle.padding * 2
+    const searchW = Math.max(0, resolvedLayout.panelW - resolvedLayout.popupStyle.padding * 2)
     if (
       this._searchable &&
       this._searchInput.hitTest(point, { x: searchX, y: searchY, w: searchW, h: resolvedLayout.searchInputH })
@@ -446,11 +453,34 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     }
     this._grid.layout({
       minWidth: 0,
-      maxWidth: layout.panelW - layout.popupStyle.padding * 2,
+      maxWidth: Math.max(0, layout.panelW - layout.popupStyle.padding * 2),
       minHeight: 0,
       maxHeight: layout.gridH,
     }, false, { theme: layout.theme })
     this._grid.focusRow(this._filteredRows[this._keyboardIndex] ?? null, { select: true, scroll: false })
+  }
+
+  private _labelWidth(style: ReturnType<typeof deriveGridCellStyle>, gutter: number): number {
+    const revision = TextMeasurer.revision
+    const cached = this._preferredLabel
+    const valid = cached?.style === style && cached.revision === revision
+    if (valid && !cached.dirty) return Math.max(DropdownGridPopup.MIN_FLEX_COL_WIDTH, cached.width - gutter)
+    const column = this._columns.find(c => c.key === this._labelKey && !c.width)
+    let width = DropdownGridPopup.MIN_FLEX_COL_WIDTH
+    if (column) {
+      // Sample the original candidates once so filtering never makes the panel oscillate.
+      const measure = (s: string) => Math.ceil(TextMeasurer.measureWidth(s.slice(0, 128), style.fontSize, style.fontFamily))
+        + 2 * style.paddingH + 2
+      width = Math.max(width, measure(column.title))
+      for (let i = 0; i < Math.min(24, this._rows.length); i++)
+        width = Math.max(width, measure(String(this._rows[i]![column.key] ?? '')))
+    }
+    // External search replaces the row array on each keystroke. Preserve the
+    // widest result (including the scrollbar) until the popup is reopened.
+    const previous = valid && this._searchBehavior === 'external' ? cached.width : 0
+    const preferred = Math.max(previous, width + gutter)
+    this._preferredLabel = { style, revision, width: preferred, dirty: false }
+    return preferred - gutter
   }
 
   private _layout(popupContext: PopupContext = PopupManager.instance.context): DropdownGridPopupLayout {
@@ -476,15 +506,16 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
       DropdownGridPopup.MIN_PANEL_WIDTH,
       minContentW + popupStyle.padding * 2,
     )
-    const requestedPanelW = this.panelWidthOverride ?? minPanelW
-    const maxPanelW = Math.max(minPanelW, popupContext.viewport.width - 8)
-    const panelW = Math.max(minPanelW, Math.min(requestedPanelW, maxPanelW))
+    const preferred = flexCount && this.panelWidthOverride == null
+      ? this._labelWidth(gridStyle, this._searchBehavior === 'external' ? verticalScrollbarW : 0) - DropdownGridPopup.MIN_FLEX_COL_WIDTH : 0
+    const requestedPanelW = this.panelWidthOverride ?? Math.max(minPanelW, minContentW + popupStyle.padding * 2 + preferred)
+    const maxPanelW = Math.max(0, popupContext.viewport.width - 8)
+    const panelW = Math.min(maxPanelW, Math.max(minPanelW, requestedPanelW))
     const contentW = Math.max(minContentW, panelW - popupStyle.padding * 2)
     const columnContentW = Math.max(totalFixed + flexCount * DropdownGridPopup.MIN_FLEX_COL_WIDTH, contentW - verticalScrollbarW)
-    const flexW = flexCount > 0
-      ? Math.max(DropdownGridPopup.MIN_FLEX_COL_WIDTH, (columnContentW - totalFixed) / flexCount)
-      : 0
-    const colWidths = this._columns.map(c => c.width ?? flexW)
+    const extra = Math.min(preferred, Math.max(0, columnContentW - totalFixed - flexCount * DropdownGridPopup.MIN_FLEX_COL_WIDTH))
+    const flexW = flexCount ? (columnContentW - totalFixed - extra) / flexCount : 0
+    let colWidths = this._columns.map(c => c.width ?? (c.key === this._labelKey ? flexW + extra : flexW))
 
     const minGridH = headerH + itemH
     const naturalGridH = headerH + naturalVisibleCount * itemH
@@ -495,8 +526,12 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
     const panelH = Math.max(minPanelH, Math.min(requestedPanelH, maxPanelH))
     const gridH = Math.max(minGridH, panelH - searchH - popupStyle.padding - footerH)
 
-    let panelY = anchorRect.y + anchorRect.h + 4
-    if (panelY + panelH > (popupContext.viewport.y ?? 0) + popupContext.viewport.height - 4) panelY = anchorRect.y - panelH - 4
+    // Filtering may shorten the panel. Keep its attachment edge stable while it fits.
+    const top = popupContext.viewport.y ?? 0
+    const above = anchorRect.y - top - 8
+    const below = top + popupContext.viewport.height - anchorRect.y - anchorRect.h - 8
+    if ((this._aboveAnchor ? above : below) < panelH) this._aboveAnchor = above > below
+    let panelY = this._aboveAnchor ? anchorRect.y - panelH - 4 : anchorRect.y + anchorRect.h + 4
     const panelRect = clampRectToPopupViewport({ x: anchorRect.x, y: panelY, width: panelW, height: panelH }, popupContext, 4)
     const panelX = panelRect.x
     panelY = panelRect.y

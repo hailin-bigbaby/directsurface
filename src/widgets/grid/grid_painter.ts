@@ -1,20 +1,22 @@
+import { focusStrokeWidth } from '../../theme/focus_style'
+import { paintSelectionBand } from '../../rendering/selection_painter'
+import { deriveComponentPolicy } from '../../theme/component_policy'
+import { paintActions } from './grid_action_painter'
+import { paintGridCheckbox, paintGridContent, type GridActionTarget } from './grid_cell_content'
+import { paintChromeStrip, paintHeaderState, surfaceFinish } from '../../rendering/surface_material'
 import { DrawList } from '../../rendering/draw_list'
 import type { SurfaceAppearance } from '../surface_appearance'
 import { gridBodyBorderSegments, gridColumnBorderEdges } from './grid_border_geometry'
-import { paintFrozenBoundary } from '../../rendering/frozen_boundary_painter'
+import { paintGridBoundaries } from './grid_boundaries'
 import { ellipsizeText } from '../../core/text_overflow'
 import type { PaintContext } from '../../rendering/paint_context'
 import type { ResolvedTheme } from '../../theme/theme'
 import { paintHBar, paintVBar } from '../../rendering/scrollbar'
-import {
-  paintSingleLineEditableText,
-  resolveSingleLineTextOriginX,
-} from '../../rendering/single_line_text_renderer'
-import { resolveSingleLineEditableTextLayout } from '../../core/single_line_text_input'
+import { paintSingleLineEditableText } from '../../rendering/single_line_text_renderer'
 import { paintSingleLineText } from '../../rendering/text_painter'
 import {
+  compositeColor,
   resolveBgColor,
-  resolveMutedSortArrowColor,
   resolveTextColor,
   type ResolvedGridCellStyleTokens,
   type ScrollbarStyleTokens,
@@ -43,7 +45,7 @@ import type {
 import { GRID_COLUMN_RESIZE_HANDLE_SIZE, type GridViewport } from './grid_viewport'
 import type { GridEditingController } from './grid_editing_controller'
 import { resolveGridColumnEditorKind } from './grid_column_editor'
-import { gridGroupBadgeLabel, resolveGridHeaderActionLayout } from './grid_header_actions'
+import { gridGroupBadgeLabel, paintGridHeaderTitle, paintGridSortIndicator, resolveGridHeaderActionLayout } from './grid_header_actions'
 import { paintIconGlyph } from '../icon'
 import { paintNumberStepper } from '../number_stepper'
 import {
@@ -68,6 +70,9 @@ export interface GridPainterSnapshot<T extends Record<string, any>> {
   focusedItemIndex: number
   focusedColIndex: number
   hoveredItemIndex: number
+  focusedAction?: GridActionTarget<T>
+  hoveredAction?: GridActionTarget<T>
+  pressedAction?: GridActionTarget<T>
   sortState: GridSortState
   sortable: boolean
   disabled: boolean
@@ -79,7 +84,7 @@ export interface GridPainterSnapshot<T extends Record<string, any>> {
   currentCell: { row: number; col: number } | null
   dataState: GridDataState
   stateMessage: string
-  summaryCells: GridSummaryCellDebugState[]
+  summaryCells: (GridSummaryCellDebugState & { compact?: string })[]
   footerHeight: number
   textMeasurementRevision?: number
   autoRowHeight?: boolean
@@ -141,7 +146,7 @@ export class GridPainter<T extends Record<string, any> = any> {
     const sectionEdges = new Set([offset.y + snapshot.viewport.headerHeight, bodyY])
     if (snapshot.footerHeight > 0) sectionEdges.add(footerY)
     for (const edge of sectionEdges) dl.line(offset.x, edge, offset.x + viewWidth, edge, snapshot.gridTokens.separator, 1)
-    this.paintFrozenColumnBoundaries(dl, offset.x, offset.y, viewWidth, snapshot)
+    paintGridBoundaries(dl, snapshot.theme, snapshot.viewport, snapshot.columns, snapshot.visibleItems.length, offset.x, offset.y, viewWidth)
     this.paintColumnResizeAffordance(dl, offset.x, offset.y, viewWidth, snapshot)
     this.paintScrollbars(dl, offset.x, offset.y, bodyY, bodyH, scrollbarWidth, snapshot)
     if (snapshot.disabled) {
@@ -179,13 +184,13 @@ export class GridPainter<T extends Record<string, any> = any> {
   ): void {
     const tokens = snapshot.gridTokens
     const viewport = snapshot.viewport
-    dl.fillRect(x, y, viewWidth, viewport.headerHeight, resolveBgColor(tokens.headerBgState, 'normal'), 0)
+    paintChromeStrip(dl, snapshot.theme, x, y, viewWidth, viewport.headerHeight, resolveBgColor(tokens.headerBgState, 'normal'), snapshot.disabled, 'grid')
 
     for (let colIndex = 0; colIndex < snapshot.columns.length; colIndex++) {
       const column = snapshot.columns[colIndex]!
       const columnWidth = viewport.colWidths[colIndex]!
       const columnX = viewport.cellX(snapshot.columns, x, colIndex)
-      const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex)
+      const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex, columnX)
       const groupedByIndex = snapshot.groupBy.findIndex(group => group.key === column.key)
       const grouped = groupedByIndex >= 0
       const groupedDef = grouped ? snapshot.groupBy[groupedByIndex]! : null
@@ -200,6 +205,8 @@ export class GridPainter<T extends Record<string, any> = any> {
         paddingH: tokens.paddingH,
         fontSize: tokens.fontSize,
         metrics: tokens.headerAction,
+        title: column.title,
+        activeSort: isSortedColumn,
         showSort,
         showFilter: !!column.filterable,
         groupIndex: groupedByIndex,
@@ -215,7 +222,8 @@ export class GridPainter<T extends Record<string, any> = any> {
           hovered: !snapshot.disabled && viewport.hoveredHeaderCol === colIndex,
         }
         if (headerState.selected || headerState.hovered) {
-          dl.fillRect(clipX, y, clipW, viewport.headerHeight, resolveBgColor(tokens.headerBgState, headerState), 0)
+          paintHeaderState(dl, snapshot.theme, clipX, y, clipW, viewport.headerHeight,
+            resolveBgColor(tokens.headerBgState, headerState), showActiveHeader, snapshot.disabled)
         }
 
         if (grouped && actions.groupBadgeRect) {
@@ -234,37 +242,14 @@ export class GridPainter<T extends Record<string, any> = any> {
           )
         }
 
-        const headerText = column.title
-        const textClipW = Math.max(0, actions.titleRight - (columnX + tokens.paddingH))
-        if (textClipW > 0) {
-          dl.pushClip(columnX + tokens.paddingH, y, textClipW, viewport.headerHeight)
-          paintSingleLineText(dl, {
-            text: headerText,
-            x: columnX + tokens.paddingH,
-            y: y + viewport.headerHeight / 2,
-            maxWidth: textClipW,
-            color: resolveTextColor(tokens.headerTextState, headerState),
-            fontSize: tokens.fontSize,
-            fontFamily: tokens.fontFamily,
-            fontWeight: 600,
-          })
-          dl.popClip()
-        }
+        paintGridHeaderTitle(dl, snapshot.theme, column, actions, y, viewport.headerHeight, tokens,
+          resolveTextColor(tokens.headerTextState, headerState))
 
         if (showSort && actions.sortRect) {
-          const arrowX = actions.sortRect.x + actions.sortRect.w / 2
-          const arrowY = y + viewport.headerHeight / 2
-          const arrowColor = resolveTextColor(tokens.headerArrowText, headerState)
-          const order = grouped ? groupedDef?.order ?? 'asc' : snapshot.sortState.order
-          if (grouped || snapshot.sortState.key === column.key) {
-            if (order === 'asc') dl.chevron(arrowX, arrowY, 'up', arrowColor)
-            else if (order === 'desc') dl.chevron(arrowX, arrowY, 'down', arrowColor)
-          } else if (column.sortable) {
-            const headerBg = resolveBgColor(tokens.headerBgState, headerState)
-            const mutedArrowColor = resolveMutedSortArrowColor(context.theme, arrowColor, headerBg)
-            dl.chevron(arrowX, arrowY - 2.6, 'up', mutedArrowColor)
-            dl.chevron(arrowX, arrowY + 2.6, 'down', mutedArrowColor)
-          }
+          const order = grouped ? groupedDef?.order ?? 'asc'
+            : snapshot.sortState.key === column.key ? snapshot.sortState.order : null
+          paintGridSortIndicator(dl, context.theme, actions.sortRect, order,
+            resolveTextColor(tokens.headerArrowText, headerState), resolveBgColor(tokens.headerBgState, headerState))
         }
 
         if (column.filterable && actions.filterRect) {
@@ -286,7 +271,7 @@ export class GridPainter<T extends Record<string, any> = any> {
             : resolveTextColor(tokens.headerArrowText, snapshot.disabled ? 'disabled' : 'normal')
           const iconSize = actions.iconSize
           paintIconGlyph(context, {
-            name: hasFilter ? 'filter' : 'chevron-down',
+            name: hasFilter || deriveComponentPolicy(context.theme).chrome === 'glass' ? 'filter' : 'chevron-down',
             x: actions.filterRect.x + (actions.filterRect.w - iconSize) / 2,
             y: actions.filterRect.y + (actions.filterRect.h - iconSize) / 2,
             size: iconSize,
@@ -356,13 +341,13 @@ export class GridPainter<T extends Record<string, any> = any> {
     const tokens = snapshot.gridTokens
     const viewport = snapshot.viewport
     const rowHeight = viewport.filterRowHeight
-    dl.fillRect(x, y, viewWidth, rowHeight, resolveBgColor(tokens.headerBgState, 'normal'), 0)
+    paintChromeStrip(dl, snapshot.theme, x, y, viewWidth, rowHeight, resolveBgColor(tokens.headerBgState, 'normal'), snapshot.disabled, 'grid')
 
     for (let colIndex = 0; colIndex < snapshot.columns.length; colIndex++) {
       const column = snapshot.columns[colIndex]!
       const columnWidth = viewport.colWidths[colIndex]!
       const columnX = viewport.cellX(snapshot.columns, x, colIndex)
-      const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex)
+      const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex, columnX)
       if (visibleCell.w <= 0) continue
 
       const clipX = visibleCell.x
@@ -380,8 +365,13 @@ export class GridPainter<T extends Record<string, any> = any> {
       const text = this.filterRowText(column, snapshot)
       const hasText = text.length > 0
       const textClipW = Math.max(0, fieldW - tokens.paddingH * 2)
-      dl.fillRect(fieldX, inputY, fieldW, inputH, tokens.windowBg, 3)
-      dl.strokeRect(fieldX, inputY, fieldW, inputH, tokens.separator, 1, 3)
+      const inset = surfaceFinish(snapshot.theme, 'inset', snapshot.disabled)
+      if (inset) {
+        dl.fillAndStrokeRect(fieldX, inputY, fieldW, inputH, snapshot.theme.fieldBg, snapshot.theme.borderControl, 1, 3, inset)
+      } else {
+        dl.fillRect(fieldX, inputY, fieldW, inputH, tokens.windowBg, 3)
+        dl.strokeRect(fieldX, inputY, fieldW, inputH, tokens.separator, 1, 3)
+      }
       dl.pushClip(fieldX + tokens.paddingH, inputY, textClipW, inputH)
       paintSingleLineText(dl, {
         text: hasText ? text : 'Filter...',
@@ -411,6 +401,11 @@ export class GridPainter<T extends Record<string, any> = any> {
     if (virtualRange.startIndex < 0) return
     const overlays: Array<() => void> = []
     const rowOverlays: Array<() => void> = []
+    const visibleColumns = viewport.visibleColumnClips(snapshot.columns, x)
+    const active = !snapshot.disabled && (snapshot.focused || snapshot.filterPopupColumn >= 0)
+    const single = snapshot.selectedRanges.length === 1 ? snapshot.selectedRanges[0] : undefined
+    const focusOnly = single && single.startRow === single.endRow && single.startCol === single.endCol &&
+      deriveComponentPolicy(snapshot.theme).selection === 'satin'
 
     for (let itemIndex = virtualRange.startIndex; itemIndex <= virtualRange.endIndex; itemIndex++) {
       const item = snapshot.visibleItems[itemIndex]!
@@ -423,8 +418,9 @@ export class GridPainter<T extends Record<string, any> = any> {
 
       const isSelected = snapshot.selectedRows.has(item.dataRowIndex)
       const isHovered = snapshot.hoveredItemIndex === itemIndex
-      const isFocused = snapshot.focused && snapshot.focusedItemIndex === itemIndex
+      const isFocused = active && snapshot.focusedItemIndex === itemIndex
       const rowPresentation = resolveGridRowPresentation({
+        activeSelection: snapshot.disabled ? undefined : active,
         item,
         theme: snapshot.theme,
         tokens,
@@ -437,7 +433,10 @@ export class GridPainter<T extends Record<string, any> = any> {
         },
         resolveRowStyle: snapshot.resolveRowStyle,
       })
-      if (rowPresentation.backgroundColor) {
+      if (rowPresentation.material) {
+        paintSelectionBand(dl, x, rowY, viewWidth, rowHeight, rowPresentation.material, 0,
+          isSelected && !rowPresentation.borderColor ? rowPresentation.material.edge : null)
+      } else if (rowPresentation.backgroundColor) {
         dl.fillRect(x, rowY, viewWidth, rowHeight, rowPresentation.backgroundColor, 0)
       }
 
@@ -454,16 +453,14 @@ export class GridPainter<T extends Record<string, any> = any> {
         ))
       }
 
-      for (let colIndex = 0; colIndex < snapshot.columns.length; colIndex++) {
+      for (const { colIndex, columnX, clipX, clipW } of visibleColumns) {
         const column = snapshot.columns[colIndex]!
         if (snapshot.rowMerges?.runAt(itemIndex, column.key)) continue
         const columnWidth = viewport.colWidths[colIndex]!
-        const columnX = viewport.cellX(snapshot.columns, x, colIndex)
         const isEditing = snapshot.editableState?.row === item.dataRowIndex && snapshot.editableState?.col === colIndex
         const isCellFocused = isFocused && snapshot.focusedColIndex === colIndex
-        const isCellSelected = this.isCellSelected(item.dataRowIndex, colIndex, snapshot.selectedRanges)
-        const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex)
-        if (visibleCell.w <= 0) continue
+        const isCellSelected = !(focusOnly && isCellFocused && rowPresentation.material) &&
+          this.isCellSelected(item.dataRowIndex, colIndex, snapshot.selectedRanges)
         const cellError = snapshot.getCellError?.(item.sourceIndex, column.key, item.dataRowIndex, colIndex) ?? null
         const editPolicy = snapshot.getCellEditPolicy?.(item.dataRowIndex, colIndex)
         const cellPresentation = resolveGridCellPresentation({
@@ -485,17 +482,18 @@ export class GridPainter<T extends Record<string, any> = any> {
           resolveCellStyle: snapshot.resolveCellStyle,
           lookupValues: snapshot.lookupValues,
         })
-        const clipX = visibleCell.x
-        const clipW = visibleCell.w
         dl.pushClip(clipX + 1, rowY, Math.max(0, clipW - 2), rowHeight)
-        if (isCellSelected && !isEditing) {
-          dl.fillRect(columnX + 1, rowY + 1, columnWidth - 2, rowHeight - 2, tokens.selectionBg, 0)
+        // Keep the selection above custom fills, just like merged cells.
+        if (!isEditing) {
+          const background = isCellSelected ? tokens.selectionBg : cellPresentation.backgroundColor
+          if (background) dl.fillRect(columnX + 1, rowY + 1, columnWidth - 2, rowHeight - 2, background, 0)
         }
         if (isEditing) {
           const editorBounds = viewport.editorRowBounds(rowY, rowHeight, bodyY)
           this.paintEditCell(context, dl, column, columnX, editorBounds.y, columnWidth, editorBounds.h, snapshot, cellPresentation)
         } else {
-          this.paintReadCell(dl, column, columnX, rowY, columnWidth, rowHeight, snapshot, cellPresentation)
+          this.paintReadCell(context, dl, column, columnX, rowY, columnWidth, rowHeight, snapshot, cellPresentation, editPolicy?.state === 'disabled',
+            isCellSelected ? rowPresentation.args.backgroundColor : undefined)
         }
         if (editPolicy?.state === 'disabled') {
           dl.fillRect(
@@ -510,7 +508,7 @@ export class GridPainter<T extends Record<string, any> = any> {
         dl.popClip()
         const borderX = clipX + 1
         const borderW = Math.max(0, clipW - 2)
-        if (cellPresentation.borderColor && borderW > 0) {
+        if (cellPresentation.borderColor && borderW > 0 && !cellError && (!isCellFocused || isEditing)) {
           const borderColor = cellPresentation.borderColor
           overlays.push(() => dl.strokeRect(
             borderX,
@@ -522,7 +520,7 @@ export class GridPainter<T extends Record<string, any> = any> {
             0,
           ))
         }
-        if (isCellFocused && !isEditing && borderW > 0) {
+        if (!snapshot.disabled && isCellFocused && !isEditing && !cellError && borderW > 0) {
           const borderColor = tokens.focusedRowBorder
           overlays.push(() => dl.strokeRect(
             borderX,
@@ -530,7 +528,7 @@ export class GridPainter<T extends Record<string, any> = any> {
             borderW,
             rowHeight - 2,
             borderColor,
-            1.5,
+            focusStrokeWidth(snapshot.theme),
             0,
           ))
         }
@@ -551,7 +549,7 @@ export class GridPainter<T extends Record<string, any> = any> {
     // Merge backgrounds mask row-level outlines; otherwise a focused row would
     // draw a horizontal line through the interior of a vertical merge.
     for (const paintRowOverlay of rowOverlays) paintRowOverlay()
-    this.paintMergedCells(dl, x, bodyY, virtualRange.startIndex, virtualRange.endIndex, snapshot, overlays)
+    this.paintMergedCells(context, dl, x, bodyY, virtualRange.startIndex, virtualRange.endIndex, snapshot, overlays)
     const borders = gridBodyBorderSegments({ viewport, columns: snapshot.columns, items: snapshot.visibleItems,
       merges: snapshot.rowMerges, x, bodyY, footer: snapshot.footerHeight > 0 })
     if (tokens.separator === tokens.rowSeparator) {
@@ -564,6 +562,7 @@ export class GridPainter<T extends Record<string, any> = any> {
   }
 
   private paintMergedCells(
+    context: PaintContext,
     dl: DrawList,
     x: number,
     bodyY: number,
@@ -579,9 +578,9 @@ export class GridPainter<T extends Record<string, any> = any> {
     for (let colIndex = 0; colIndex < snapshot.columns.length; colIndex++) {
       const column = snapshot.columns[colIndex]!
       if (!column.mergeRows) continue
-      const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex)
-      if (visibleCell.w <= 0) continue
       const columnX = viewport.cellX(snapshot.columns, x, colIndex)
+      const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex, columnX)
+      if (visibleCell.w <= 0) continue
       const columnWidth = viewport.colWidths[colIndex]!
       for (const run of snapshot.rowMerges.intersecting(first, last, column.key)) {
         const item = snapshot.visibleItems[run.startItemIndex]
@@ -592,7 +591,7 @@ export class GridPainter<T extends Record<string, any> = any> {
         const bottom = Math.min(bodyBottom, endY)
         if (bottom <= top) continue
         const fullySelected = snapshot.isMergeFullySelected?.(run) ?? false
-        const focused = snapshot.focused && snapshot.focusedColIndex === colIndex &&
+        const focused = !snapshot.disabled && (snapshot.focused || snapshot.filterPopupColumn >= 0) && snapshot.focusedColIndex === colIndex &&
           snapshot.focusedItemIndex >= run.startItemIndex && snapshot.focusedItemIndex <= run.endItemIndex
         const rowPresentation = resolveGridRowPresentation({
           item, theme: snapshot.theme, tokens,
@@ -614,23 +613,20 @@ export class GridPainter<T extends Record<string, any> = any> {
         const selected = this.isCellSelected(run.anchorDataRowIndex, colIndex, snapshot.selectedRanges)
         if (selected) dl.fillRect(columnX + 1, top, columnWidth - 2, bottom - top, tokens.selectionBg, 0)
         const centerY = (top + bottom) / 2
+        const disabled = snapshot.getCellEditPolicy?.(run.anchorDataRowIndex, colIndex).state === 'disabled'
         if (column.type === 'checkbox') {
-          const boxSize = tokens.fontSize
-          const boxX = columnX + (columnWidth - boxSize) / 2
-          const boxY = centerY - boxSize / 2
-          dl.fillRect(boxX, boxY, boxSize, boxSize, tokens.checkboxBg, tokens.frameRounding)
-          dl.strokeRect(boxX, boxY, boxSize, boxSize, tokens.checkboxBorder, 1, tokens.frameRounding)
-          if (cellPresentation.args.value) dl.drawCheckmark(boxX, boxY, boxSize, tokens.checkMark, 2)
+          paintGridCheckbox(dl, snapshot.theme, columnX + columnWidth / 2, centerY,
+            Math.min(columnWidth, bottom - top), !!cellPresentation.args.value, disabled || snapshot.disabled)
         } else {
           const textBox = gridColumnWraps(column, snapshot.autoRowHeight ?? false)
             ? layoutGridMergedCellText(cellPresentation, columnWidth, {
               top: startY, bottom: endY, viewportTop: bodyY, viewportHeight: viewport.viewHeight,
             }, tokens.paddingH, this.resolveCellTextOverflow(column, snapshot), snapshot.measureText)
             : { y: top, height: bottom - top, layout: undefined }
-          this.paintReadCell(dl, column, columnX, textBox.y, columnWidth, textBox.height,
-            snapshot, cellPresentation, false, textBox.layout)
+          this.paintReadCell(context, dl, column, columnX, textBox.y, columnWidth, textBox.height,
+            snapshot, cellPresentation, disabled, selected ? cellPresentation.args.backgroundColor : undefined, textBox.layout)
         }
-        if (snapshot.getCellEditPolicy?.(run.anchorDataRowIndex, colIndex).state === 'disabled') {
+        if (disabled) {
           dl.fillRect(columnX + 1, top, columnWidth - 2, bottom - top, tokens.disabledOverlay, 0)
         }
         if (cellPresentation.borderColor || focused) overlays.push(() => {
@@ -640,7 +636,7 @@ export class GridPainter<T extends Record<string, any> = any> {
             startY >= bodyY, endY <= bodyBottom, cellPresentation.borderColor, 1)
           if (focused) this.paintMergeOutline(dl,
             visibleCell.x + 1, Math.max(0, visibleCell.w - 2), top + 1, bottom - 1,
-            startY >= bodyY, endY <= bodyBottom, tokens.focusedRowBorder, 1.5)
+            startY >= bodyY, endY <= bodyBottom, tokens.focusedRowBorder, focusStrokeWidth(snapshot.theme))
           dl.popClip()
         })
         dl.popClip()
@@ -657,52 +653,6 @@ export class GridPainter<T extends Record<string, any> = any> {
     if (showBottom) dl.line(x, bottom, x + width, bottom, color, strokeWidth)
   }
 
-  private paintFrozenColumnBoundaries(
-    dl: DrawList,
-    x: number,
-    y: number,
-    viewWidth: number,
-    snapshot: GridPainterSnapshot<T>,
-  ): void {
-    const viewport = snapshot.viewport
-    const leftWidth = viewport.fixedRegionWidth(snapshot.columns)
-    const rightWidth = viewport.rightFixedRegionWidth(snapshot.columns)
-    const scrollableContentWidth = viewport.scrollableContentWidth(snapshot.columns)
-    const scrollableViewWidth = viewport.scrollableViewWidth(snapshot.columns)
-    if (scrollableContentWidth <= 0 || scrollableViewWidth <= 0) return
-
-    const height = viewport.headerSectionHeight + viewport.viewHeight + viewport.footerHeight
-    if (height <= 0) return
-    const maxScrollX = Math.max(
-      0,
-      scrollableContentWidth - scrollableViewWidth,
-    )
-    dl.pushClip(x, y, viewWidth, height)
-    if (leftWidth > 0 && leftWidth < viewWidth) {
-      paintFrozenBoundary(dl, {
-        side: 'right',
-        x: x + leftWidth,
-        y,
-        length: height,
-        active: viewport.scrollX > 0,
-        lineColor: snapshot.theme.borderDataStrong,
-        shadowColor: snapshot.theme.elevation.popupShadowColor,
-      })
-    }
-    if (rightWidth > 0 && rightWidth < viewWidth) {
-      paintFrozenBoundary(dl, {
-        side: 'left',
-        x: x + viewWidth - rightWidth,
-        y,
-        length: height,
-        active: maxScrollX > 0 && viewport.scrollX < maxScrollX,
-        lineColor: snapshot.theme.borderDataStrong,
-        shadowColor: snapshot.theme.elevation.popupShadowColor,
-      })
-    }
-    dl.popClip()
-  }
-
   private paintGroupRow(
     dl: DrawList,
     x: number,
@@ -716,7 +666,7 @@ export class GridPainter<T extends Record<string, any> = any> {
     const tokens = snapshot.gridTokens
     const viewport = snapshot.viewport
     const isHovered = snapshot.hoveredItemIndex === itemIndex
-    const isFocused = snapshot.focusedItemIndex === itemIndex && !snapshot.editableState
+    const isFocused = snapshot.focused && !snapshot.disabled && snapshot.focusedItemIndex === itemIndex && !snapshot.editableState
     const state = isFocused ? 'focused' : isHovered ? 'hovered' : 'normal'
     dl.fillRect(x, rowY, viewWidth, viewport.rowHeightAt(itemIndex), resolveBgColor(tokens.groupRowBgState, state), 0)
 
@@ -727,7 +677,7 @@ export class GridPainter<T extends Record<string, any> = any> {
         viewWidth - 2,
         viewport.rowHeightAt(itemIndex) - 2,
         resolveBgColor(tokens.groupRowBorderState, 'focused'),
-        1,
+        focusStrokeWidth(snapshot.theme),
         0,
       ))
     }
@@ -766,6 +716,7 @@ export class GridPainter<T extends Record<string, any> = any> {
   }
 
   private paintReadCell(
+    context: PaintContext,
     dl: DrawList,
     column: GridColumnDef<T>,
     columnX: number,
@@ -774,7 +725,8 @@ export class GridPainter<T extends Record<string, any> = any> {
     rowHeight: number,
     snapshot: GridPainterSnapshot<T>,
     presentation: GridResolvedCellPresentation<T>,
-    paintBackground = true,
+    disabled: boolean,
+    selectionBase: Color | undefined,
     textLayout?: ReturnType<typeof layoutGridCellText>,
   ): void {
     const value = presentation.args.value
@@ -783,17 +735,23 @@ export class GridPainter<T extends Record<string, any> = any> {
     let textX = columnX + tokens.paddingH
     if (align === 'center') textX = columnX + columnWidth / 2
     else if (align === 'right') textX = columnX + columnWidth - tokens.paddingH
-    if (paintBackground && presentation.backgroundColor) {
-      dl.fillRect(columnX + 1, rowY + 1, columnWidth - 2, rowHeight - 2, presentation.backgroundColor, 0)
-    }
 
-    if (column.type === 'checkbox') {
-      const boxSize = tokens.fontSize
-      const boxX = columnX + (columnWidth - boxSize) / 2
-      const boxY = rowY + (rowHeight - boxSize) / 2
-      dl.fillRect(boxX, boxY, boxSize, boxSize, tokens.checkboxBg, tokens.frameRounding)
-      dl.strokeRect(boxX, boxY, boxSize, boxSize, tokens.checkboxBorder, 1, tokens.frameRounding)
-      if (value) dl.drawCheckmark(boxX, boxY, boxSize, tokens.checkMark, 2)
+    if (column.actions?.length) {
+      paintActions(context, dl, column, presentation.args.row, columnX, rowY, columnWidth, rowHeight,
+        disabled || snapshot.disabled, snapshot.hoveredAction, snapshot.pressedAction, snapshot.focusedAction)
+      return
+    }
+    const selection = presentation.content?.kind === 'rowSelection'
+    if (column.type === 'checkbox' || selection) {
+      paintGridCheckbox(dl, snapshot.theme, columnX + columnWidth / 2, rowY + rowHeight / 2,
+        Math.min(columnWidth, rowHeight), selection ? presentation.args.selected : !!value, disabled || snapshot.disabled)
+      return
+    }
+    if (column.action || presentation.content) {
+      const base = compositeColor(selectionBase ?? presentation.args.backgroundColor, tokens.windowBg)
+      const backdrop = selectionBase ? compositeColor(tokens.selectionBg, base) : base
+      paintGridContent(context, dl, presentation, columnX, rowY, columnWidth, rowHeight, tokens.paddingH,
+        disabled || snapshot.disabled, backdrop, snapshot.hoveredAction, snapshot.pressedAction)
       return
     }
 
@@ -860,20 +818,6 @@ export class GridPainter<T extends Record<string, any> = any> {
       const displayText = edit.text
       const contentX = columnX + tokens.paddingH
       const contentWidth = Math.max(0, columnWidth - tokens.paddingH * 2 - stepperWidth)
-      const textX = resolveSingleLineTextOriginX({
-        contentX,
-        contentWidth,
-        textWidth: resolveSingleLineEditableTextLayout({
-          controller: input,
-          displayText,
-          measureText: text => snapshot.measureText(
-            text,
-            presentation.fontSize,
-            presentation.fontFamily,
-          ),
-        }).totalWidth,
-        align: presentation.align,
-      }) - input.scrollX
       if (stepperWidth > 0) {
         dl.pushClip(
           columnX + 1,
@@ -889,7 +833,7 @@ export class GridPainter<T extends Record<string, any> = any> {
         measureText: text => snapshot.measureText(text, presentation.fontSize, presentation.fontFamily),
         fontSize: presentation.fontSize,
         fontFamily: presentation.fontFamily,
-        textX,
+        textX: { contentX, contentWidth, align: presentation.align },
         textY: rowY + rowHeight / 2,
         lineTop: rowY + Math.max(4, (rowHeight - presentation.fontSize * 1.4) / 2),
         lineBottom: rowY + rowHeight - Math.max(4, (rowHeight - presentation.fontSize * 1.4) / 2),
@@ -1003,7 +947,8 @@ export class GridPainter<T extends Record<string, any> = any> {
       message,
       x + width / 2,
       y + height / 2,
-      resolveTextColor(tokens.cellTextState, 'disabled'),
+      !snapshot.disabled
+        ? snapshot.theme.textSecondary : resolveTextColor(tokens.cellTextState, 'disabled'),
       tokens.fontSize,
       tokens.fontFamily,
       'center',
@@ -1025,24 +970,26 @@ export class GridPainter<T extends Record<string, any> = any> {
       const column = snapshot.columns[colIndex]!
       const columnWidth = viewport.colWidths[colIndex]!
       const columnX = viewport.cellX(snapshot.columns, x, colIndex)
-      const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex)
+      const visibleCell = viewport.visibleCellRect(snapshot.columns, x, colIndex, columnX)
       if (visibleCell.w <= 0) continue
       const clipX = visibleCell.x
       const clipW = visibleCell.w
 
       const cell = snapshot.summaryCells.find(entry => entry.key === column.key)
       if (!cell && (snapshot.summaryCells.length === 0 || colIndex !== 0)) continue
-      const text = cell?.text ?? 'Summary'
+      const available = Math.max(0, columnWidth - tokens.paddingH * 2)
+      const fits = cell?.compact !== undefined &&
+        snapshot.measureText(cell.text, tokens.fontSize, tokens.fontFamily) <= available
       const align = cell ? column.align ?? 'right' : 'left'
       const textX = align === 'right'
         ? columnX + columnWidth - tokens.paddingH
         : align === 'center'
           ? columnX + columnWidth / 2
           : columnX + tokens.paddingH
-      const paintText = this.resolvePaintText(
-        text,
+      const paintText = fits ? cell.text : this.resolvePaintText(
+        cell?.compact ?? cell?.text ?? 'Summary',
         column.cellTextOverflow ?? snapshot.cellTextOverflow,
-        Math.max(0, columnWidth - tokens.paddingH * 2),
+        available,
         tokens.fontSize,
         tokens.fontFamily,
         snapshot,

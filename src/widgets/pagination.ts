@@ -1,7 +1,9 @@
+import { deriveComponentPolicy } from '../theme/component_policy'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject, constrainSize } from '../core/render_object'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { isPrimaryPointerButton } from '../gestures/hit_test'
+import { paintControlSurface, surfacePaintBounds } from './surface_appearance'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { TextMeasurer } from '../core/text_measurer'
@@ -82,6 +84,10 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
     })
   }
 
+  override get paintBounds() {
+    return deriveComponentPolicy(this.currentTheme).pagination === 'buttons' ? surfacePaintBounds(super.paintBounds) : super.paintBounds
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
     const theme = this.themeForLayoutMetrics(context.theme)
     const style = derivePaginationStyle(theme)
@@ -90,8 +96,11 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
     const rects = this._segmentRects(style, theme.fontFamily)
     const { x, y } = offset
 
-    dl.fillRect(x, y, this.size.width, this.size.height, colors.backgroundColor, style.borderRadius)
-    dl.strokeRect(x, y, this.size.width, this.size.height, colors.borderColor, 1, style.borderRadius)
+    const raised = deriveComponentPolicy(context.theme).pagination === 'buttons'
+    if (!raised) {
+      dl.fillRect(x, y, this.size.width, this.size.height, colors.backgroundColor, style.borderRadius)
+      dl.strokeRect(x, y, this.size.width, this.size.height, colors.borderColor, 1, style.borderRadius)
+    }
 
     for (const rect of rects) {
       const { segment, index } = rect
@@ -104,11 +113,19 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
           selected: segment.kind === 'page' && segment.selected,
           hovered: this._hoveredIndex === index,
           pressed: this._pressedIndex === index && this._hoveredIndex === index,
-          focused: this.isFocusVisible && this._hoveredIndex === index,
+          focused: this.isFocusVisible && segment.kind === 'page' && segment.selected,
         }
-        dl.fillRect(segX, y + 2, rect.width, this.size.height - 4, resolveBgColor(colors.itemBg, state), style.borderRadius)
-        if (this.isFocused && this._hoveredIndex === index && !this.isDisabled && !interactive.disabled) {
-          paintFocusRing(dl, context.theme.focusBorder, segX, y + 2, rect.width, this.size.height - 4, style.borderRadius)
+        const bg = resolveBgColor(colors.itemBg, state)
+        if (raised) {
+          paintControlSurface(dl, { x: segX, y: y + 2, width: rect.width, height: Math.max(0, this.size.height - 4) }, {
+            background: bg, border: context.theme.borderControl,
+            borderWidth: state.selected && !state.disabled ? 0 : 1, borderRadius: style.borderRadius,
+          }, { interactive: true, role: state.selected ? 'primary' : 'secondary', ...deriveComponentPolicy(context.theme).controlSurface, disabled: state.disabled, pressed: state.pressed })
+        } else {
+          dl.fillRect(segX, y + 2, rect.width, Math.max(0, this.size.height - 4), bg, style.borderRadius)
+        }
+        if (state.focused && !state.disabled) {
+          paintFocusRing(dl, context.theme.focusBorder, segX, y + 2, rect.width, Math.max(0, this.size.height - 4), style.borderRadius, bg)
         }
         dl.fillText(
           segment.label,
@@ -283,7 +300,7 @@ export class RenderPagination extends FocusableControl implements InteractiveRen
 
   private _segmentWidth(style: PaginationStyleTokens, fontFamily: string, segment: PaginationSegment): number {
     const textWidth = TextMeasurer.measureWidth(segment.label, style.fontSize, fontFamily)
-    if (segment.kind === 'summary') return textWidth
+    if (segment.kind === 'summary') return textWidth + style.itemPaddingH
     if (segment.kind === 'ellipsis') return Math.max(style.minItemWidth * 0.5, textWidth + style.itemPaddingH)
     return Math.max(style.minItemWidth, textWidth + style.itemPaddingH * 2)
   }

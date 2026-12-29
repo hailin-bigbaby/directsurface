@@ -1,3 +1,4 @@
+import { GraphiteDarkTheme, SilverLightTheme } from '../theme/modern_theme'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PipelineOwner, type BoxConstraints } from '../core/render_object'
 import { PaintContext } from '../rendering/paint_context'
@@ -7,7 +8,7 @@ import { PopupManager } from '../core/popup_manager'
 import { GET_POPUP_ANCHOR_RECT } from '../core/popup_anchor'
 import { TextMeasurer } from '../core/text_measurer'
 import { ImGuiDarkTheme, ImGuiLightTheme } from '../theme/default_theme'
-import { colorToCSS } from '../theme/theme'
+import { colorToCSS, createTheme } from '../theme/theme'
 import { deriveDatePickerStyle, deriveTextInputStyle, resolveBgColor } from '../theme/component_styles'
 import { DatePickerPopup, RenderDatePicker } from './date_picker'
 import { layoutFormFieldInlineContent } from './form_field_shell'
@@ -254,6 +255,8 @@ describe('DatePickerPopup lifecycle', () => {
   })
 
   it('recomputes panel layout when popup context changes', () => {
+    const viewport = { width: 640, height: 540, dpr: 1 }
+    setPopupTestContext(ImGuiDarkTheme, viewport)
     const popup = new DatePickerPopup()
 
     popup.open({
@@ -268,11 +271,14 @@ describe('DatePickerPopup lifecycle', () => {
       ...ImGuiLightTheme,
       fontSize: ImGuiLightTheme.fontSize + 2,
       controlHeight: ImGuiLightTheme.controlHeight + 4,
-    })
+    }, viewport)
     const after = popup.debugState()
 
     expect(after.panelW).toBeGreaterThan(before.panelW)
     expect(after.panelH).toBeGreaterThan(before.panelH)
+    setPopupTestContext(ImGuiLightTheme, { width: 320, height: 240, dpr: 1 })
+    const constrained = popup.debugState()
+    expect(constrained.panelY + constrained.panelH).toBeLessThanOrEqual(236)
   })
 
   it('uses token-derived nav and footer hover backgrounds in popup chrome', () => {
@@ -1266,6 +1272,66 @@ describe('RenderDatePicker contexts', () => {
     picker.dispose()
   })
 
+  it.each(['Tab', 'Enter', 'Escape'])('preserves an untouched date on %s', key => {
+    const onChange = vi.fn()
+    const picker = new RenderDatePicker({ value: '2026-04-23', onChange })
+    picker['_activateSegment']('year')
+    picker.onKeyDown(new KeyboardEvent('keydown', { key }))
+    expect(picker.value).toBe('2026-04-23')
+    expect(onChange).not.toHaveBeenCalled()
+    picker.dispose()
+  })
+
+  it('discards unfinished digits on Escape and clamps dates after changing year or month', () => {
+    const picker = new RenderDatePicker({ value: '2024-02-29' })
+    const press = (key: string) => picker.onKeyDown(new KeyboardEvent('keydown', { key }))
+    picker['_activateSegment']('year')
+    press('1')
+    press('Escape')
+    expect(picker.value).toBe('2024-02-29')
+    picker['_activateSegment']('year')
+    press('ArrowUp')
+    expect(picker.value).toBe('2025-02-28')
+    picker.value = '2026-01-31'
+    picker['_activateSegment']('month')
+    press('0')
+    press('2')
+    expect(picker.value).toBe('2026-02-28')
+    picker.dispose()
+  })
+
+  it.each([
+    ['2026-12-31', 'day', 'ArrowUp', '2027-01-01'],
+    ['2024-03-01', 'day', 'ArrowDown', '2024-02-29'],
+    ['2026-12-31', 'month', 'ArrowUp', '2027-01-31'],
+    ['2024-01-31', 'month', 'ArrowUp', '2024-02-29'],
+    ['9999-02-28', 'year', 'ArrowUp', '9999-02-28'],
+    ['0001-01-01', 'day', 'ArrowDown', '0001-01-01'],
+    ['9999-12-31', 'month', 'ArrowUp', '9999-12-31'],
+  ] as const)('steps %s by %s with %s', (value, segment, key, expected) => {
+    const picker = new RenderDatePicker({ value })
+    picker['_activateSegment'](segment)
+    picker.onKeyDown(new KeyboardEvent('keydown', { key }))
+    expect(picker.value).toBe(expected)
+    picker.dispose()
+  })
+
+  it('reverses Tab, respects composing and leaves modified navigation to the host', () => {
+    const picker = new RenderDatePicker({ value: '2026-12-31' })
+    picker['_activateSegment']('month')
+    const key = (key: string, init: KeyboardEventInit = {}) => picker.onKeyDown(new KeyboardEvent('keydown', { key, ...init }))
+    expect(key('Tab', { ctrlKey: true })).toBe(false)
+    expect(key('ArrowDown', { isComposing: true })).toBe(false)
+    key('Tab', { shiftKey: true })
+    expect(picker['_activeSegment']).toBe('year')
+    key('ArrowRight')
+    expect(picker['_activeSegment']).toBe('month')
+    key('ArrowLeft')
+    expect(picker['_activeSegment']).toBe('year')
+    expect(picker.value).toBe('2026-12-31')
+    picker.dispose()
+  })
+
   it('tabs across date segments and deactivates on Enter or Escape', () => {
     const picker = new RenderDatePicker({
       value: '2026-04-14',
@@ -1822,4 +1888,62 @@ describe('date popup confirmation session isolation', () => {
     expect(popup.debugState().selected).toEqual(next)
     popup.dispose()
   })
+})
+
+it('fits a full date and its editable segments while preserving clear and popup hits', () => {
+  const measure = vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+  try {
+    for (const theme of [SilverLightTheme, GraphiteDarkTheme, ImGuiDarkTheme]) {
+      const picker = new RenderDatePicker({ value: '2026-12-25', clearable: true })
+      const layout = (width: number) => {
+        picker.layout({ minWidth: width, maxWidth: width, minHeight: 30, maxHeight: 30 }, false, { theme })
+        return picker['_triggerLayout']()
+      }
+      expect(layout(200).leadingTextRect).not.toBeNull()
+      const narrow = layout(136)
+      expect(narrow.leadingTextRect).toBeNull()
+      expect(narrow.valueRect.w).toBeGreaterThanOrEqual(80)
+      const day = picker['_segmentRects']().day
+      expect(day.x + day.w).toBeLessThanOrEqual(narrow.clearRect!.x)
+      expect(picker['_segmentAt'](day.x + day.w / 2)).toBe('day')
+      expect(narrow.clearRect!.x + narrow.clearRect!.w).toBeLessThan(narrow.trailingRect!.x)
+      picker.onPointerDown({ pointerId: 1, type: 'down', position: { x: narrow.clearRect!.x + 4, y: 15 } })
+      expect(picker.value).toBe('')
+      expect(picker['_triggerLayout']().leadingTextRect).not.toBeNull()
+    }
+  } finally {
+    measure.mockRestore()
+  }
+})
+
+it('keeps the visible month and its pointer target aligned across a paint-only theme change', () => {
+  const measure = vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+  const owner = new PipelineOwner({}, SilverLightTheme)
+  const picker = new RenderDatePicker({ value: '2026-12-25', clearable: true })
+  try {
+    picker.attach(owner)
+    picker.layout({ minWidth: 136, maxWidth: 136, minHeight: 30, maxHeight: 30 }, false, { theme: SilverLightTheme })
+    const next = createTheme(SilverLightTheme, { contrastMode: 'high' })
+    expect(owner.updateTheme(next)).toBe('paint')
+    const { context, fillText } = createTextRecordingPaintContext(next)
+    picker.performPaint(context, { x: 0, y: 0 })
+    const date = fillText.mock.calls.find(call => call[0] === '2026-12-25')!
+    expect(date[1]).toBe(picker['_triggerLayout']().valueRect.x)
+    picker.onPointerDown({ type: 'down', pointerId: 1, position: { x: date[1] + 46, y: 15 } })
+    expect(picker['_activeSegment']).toBe('month')
+  } finally {
+    picker.dispose()
+    measure.mockRestore()
+  }
+})
+
+it('keeps tiny clearable dates inside the field and exposes the full value on overflow', () => {
+  const picker = new RenderDatePicker({ value: '2026-12-26', clearable: true })
+  picker.layout({ minWidth: 36, maxWidth: 36, minHeight: 28, maxHeight: 28 }, false, { theme: ImGuiLightTheme })
+  const layout = picker['_triggerLayout']()
+  expect(layout.clearRect).toBeNull()
+  expect(layout.trailingRect!.x).toBeGreaterThanOrEqual(0)
+  paintDatePickerShell(picker, ImGuiLightTheme)
+  expect(picker.tooltip).toBe('2026-12-26')
+  picker.dispose()
 })

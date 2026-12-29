@@ -1,3 +1,4 @@
+import { paintChromeStrip } from '../rendering/surface_material'
 // MenuBar: 顶部菜单栏
 // 顶层菜单项通过 proxy popup + MenuPopup branch 驱动，可直接打开 submenu
 
@@ -32,6 +33,7 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
   static override debugTypeName = 'RenderMenuBar'
   items: MenuBarItem[]
 
+  embedded = false
   private _disabled = false
   private _hoveredKey = ''
   private _keyboardKey = ''
@@ -81,8 +83,10 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
     const s = this._menuTokens(this.themeForLayoutMetrics(context.theme))
     const colors = this._menuTokens(context.theme)
 
-    dl.fillRect(x, y, w, h, colors.barBg, 0)
-    dl.line(x, y + h, x + w, y + h, colors.separator, 1)
+    if (!this.embedded) {
+      paintChromeStrip(dl, context.theme, x, y, w, h, colors.barBg, this.isDisabled)
+      dl.line(x, y + h, x + w, y + h, colors.separator, 1)
+    }
 
     const rects = this._itemRects(s)
     for (const r of rects) {
@@ -215,13 +219,22 @@ export class RenderMenuBar extends FocusableControl implements InteractiveRender
     this._onSelect = undefined
   }
 
+  /** Width of all interactive items, independent of the available strip width. */
+  measureItemsWidth(theme: ResolvedTheme): number {
+    const style = this._menuTokens(theme)
+    return this.items.reduce((width, item) => width + this._itemWidth(item, style), 0)
+  }
+
+  private _itemWidth(item: MenuBarItem, style: MenuBarStyleTokens): number {
+    return TextMeasurer.measureWidth(item.label, style.fontSize, style.fontFamily) + style.padding * 2
+  }
+
   private _itemRects(style: MenuBarStyleTokens = this._currentMenuTokens()): Array<{ key: string; x: number; w: number }> {
     const g = this.globalOffset
     const rects: Array<{ key: string; x: number; w: number }> = []
     let curX = g.x
     for (const item of this.items) {
-      const textW = TextMeasurer.measureWidth(item.label, style.fontSize, style.fontFamily)
-      const w = textW + style.padding * 2
+      const w = this._itemWidth(item, style)
       rects.push({ key: item.key, x: curX, w })
       curX += w
     }

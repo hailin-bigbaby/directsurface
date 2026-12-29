@@ -73,6 +73,7 @@ export interface GridControllerBundleOptions<T extends Record<string, any>> {
   onAutoFitColumn?: (colIndex: number) => void
   isInGroupToggleHitBox: (item: GridGroupItem<T>, position: Offset) => boolean
   onRevealItem?: (itemIndex: number, colIndex?: number) => void
+  onProjectionChange?: () => void
   onCancelPendingReveal?: () => void
   createEmbeddedGrid: () => GridEmbeddedPopupGrid
 }
@@ -207,6 +208,7 @@ export function createGridControllerBundle<T extends Record<string, any>>(
     onMarkNeedsLayout: () => options.owner.markNeedsLayout(),
   })
   options.dataModel.onVisibleRowsInvalidated = reason => {
+    options.onProjectionChange?.()
     // Reset intent precedes notifications, so a new reveal requested by a listener wins.
     if (reason === 'sort' || reason === 'filter') options.onCancelPendingReveal?.()
     stateController.handleVisibleRowsInvalidated(reason)

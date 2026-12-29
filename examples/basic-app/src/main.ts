@@ -1,7 +1,7 @@
 import {
   Application,
-  ImGuiDarkTheme,
-  ImGuiLightTheme,
+  GraphiteDarkTheme,
+  SilverLightTheme,
   RenderAdaptiveGridPanel,
   RenderBadge,
   RenderButton,
@@ -72,7 +72,7 @@ function controlsPage(state: ShowcaseState, setTheme: (dark: boolean) => void): 
 
   const actions = new RenderWrapPanel({ spacing: 8, runSpacing: 8 })
   actions.addChild(new RenderButton({
-    label: 'Run action',
+    label: 'Run action', cursor: 'pointer',
     variant: 'primary',
     onClick: () => { actionStatus.text = `Actions run: ${++state.actionCount}` },
   }))
@@ -190,13 +190,33 @@ function dataPage(): RenderStackPanel {
     { id: 'p4', name: 'Example apps', owner: 'Jamie', status: 'Planned', tasks: 12 },
     { id: 'p5', name: 'Performance', owner: 'Taylor', status: 'Active', tasks: 31 },
   ]
+  const detail = new RenderText('Choose View or open the menu for a project.', { role: 'secondary' })
+  const show = (row: ProjectRow) => { detail.text = row.name + ' · ' + row.status + ' · ' + row.tasks + ' tasks' }
   const grid = new RenderDataGrid<ProjectRow>({
+    resolveCellStyle: ({ column, value }) => {
+      if (column.key === 'status') return { content: { kind: 'badge', status: value === 'Active' ? 'success' : 'normal' } }
+      if (column.key === 'tasks') return { content: { kind: 'progress', fraction: Number(value) / 50 } }
+    },
     rowKey: 'id',
     columns: [
       { key: 'name', title: 'Project', type: 'text', width: 220, sortable: true, autoRowHeight: true },
       { key: 'owner', title: 'Owner', type: 'text', width: 130, sortable: true },
       { key: 'status', title: 'Status', type: 'text', width: 130, sortable: true },
-      { key: 'tasks', title: 'Tasks', type: 'number', width: 90, align: 'right', sortable: true },
+      { key: 'tasks', title: 'Tasks', type: 'number', width: 162, align: 'right', sortable: true },
+      {
+        key: 'actions', title: 'Actions', type: 'text', pinned: 'right', width: 164,
+        actions: [
+          { key: 'view', label: 'View', invoke: show },
+          {
+            key: 'owner', kind: 'split', label: 'Owner', appearance: 'button',
+            invoke: row => { detail.text = row.name + ' · ' + row.owner },
+            items: [
+              { key: 'tasks', label: 'Show workload', invoke: row => { detail.text = row.owner + ' · ' + row.tasks + ' of 50 tasks' } },
+              { key: 'id', label: 'Show project ID', invoke: row => { detail.text = row.name + ' · ' + row.id } },
+            ],
+          },
+        ],
+      },
     ],
     rows,
     selectionMode: 'row',
@@ -219,8 +239,8 @@ function dataPage(): RenderStackPanel {
     new RenderParagraph('Select a row, click a column header to sort, and hover the chart to inspect values. All data on this page is sample data.'),
     new RenderCard({
       title: 'Projects',
-      description: 'Automatic row height: resize the Project column to change text wrapping.',
-      child: grid,
+      description: 'Resize the Actions column to move extra commands into the overflow menu.',
+      child: column([grid, detail], 10),
     }),
     new RenderCard({
       title: 'Delivery trend',
@@ -254,7 +274,7 @@ function createApp(): AppHost {
     try { localStorage.setItem('ds-showcase-theme', dark ? 'dark' : 'light') } catch {}
     themeSelector.value = dark ? 'dark' : 'light'
     if (state.themeSwitch) state.themeSwitch.checked = dark
-    appHost?.setTheme(dark ? ImGuiDarkTheme : ImGuiLightTheme)
+    appHost?.setTheme(dark ? GraphiteDarkTheme : SilverLightTheme)
     document.body.style.background = dark ? '#171a21' : '#f6f7fb'
   }
 
@@ -276,7 +296,7 @@ function createApp(): AppHost {
   const accountRow = new RenderStackPanel({ orientation: 'horizontal', spacing: 12, mainAxisAlignment: 'end', crossAxisAlignment: 'center' })
   accountRow.addChild(new RenderBadge({ value: 'AM', status: 'primary', appearance: 'filled' }))
   accountRow.addChild(identity)
-  accountRow.addChild(new RenderButton({ label: 'Procurement demo', onClick: () => { window.location.href = new URL('procurement/', window.location.href).href } }))
+  accountRow.addChild(new RenderButton({ label: 'Procurement demo', cursor: 'pointer', onClick: () => { window.location.href = new URL('procurement/', window.location.href).href } }))
   accountRow.addChild(settings)
   const header = new RenderAdaptiveGridPanel({ minColumnWidth: 280, maxColumns: 2, columnGap: 12, rowGap: 10, padding: { left: 24, right: 24, top: 16, bottom: 14 } })
   header.addChild(brand)
@@ -339,7 +359,7 @@ function createApp(): AppHost {
   root.addChild(viewer, 1)
 
   mainWindow.setChildren([new RenderPage({ child: root })])
-  appHost = Application.mount('#app').run(mainWindow, { theme: state.darkTheme ? ImGuiDarkTheme : ImGuiLightTheme })
+  appHost = Application.mount('#app').run(mainWindow, { theme: state.darkTheme ? GraphiteDarkTheme : SilverLightTheme })
   setTheme(state.darkTheme)
   mainWindow.manage(() => {
     navigation.dispose()

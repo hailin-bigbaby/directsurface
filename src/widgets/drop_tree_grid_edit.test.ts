@@ -688,7 +688,8 @@ describe('RenderDropTreeGridEdit', () => {
     const painted = paintField(field)
 
     expect(field.tooltip).toBe('DeviceAlpha  CODE06')
-    expect(painted.some(text => text.includes('...'))).toBe(true)
+    expect(painted).toContain('DeviceAlpha')
+    expect(painted).not.toContain('CODE06')
 
     measureWidth.mockRestore()
   })

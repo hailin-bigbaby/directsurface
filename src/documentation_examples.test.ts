@@ -6,9 +6,9 @@ it('type-checks the updated grid, navigation, editor and inspector examples with
   const cases = [
     ['docs/components/data/data-grid.md', 'maxRowHeight: 180'],
     ['docs/components/navigation/dock-workbench.md', 'function guardGridNavigation'],
-    ['docs/components/visualization/code-editor.md', 'const expression = new RenderCodeEditor'],
+    ['docs/migration-0.7.md', 'export function projects'],
     ['docs/migration-0.6.md', 'const editor = new RenderTextBox'],
-    ['docs/migration-0.6.md', 'class ProjectEditor extends RenderCodeEditor'],
+    ['docs/components/input/text-box.md', 'const editor = new RenderPlainTextEditor'],
     ['docs/migration-0.6.md', 'const theme = createSeedTheme'],
     ['docs/document-navigation.md', 'const taskRoute = defineUriRoute'],
     ['docs/document-navigation.md', 'new DocumentNavigationController<TaskView>'],

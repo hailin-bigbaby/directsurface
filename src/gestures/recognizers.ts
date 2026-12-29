@@ -1,4 +1,5 @@
 import { CursorController } from '../core/mouse_cursor'
+import { WheelScroll, webWheelDelta } from './wheel_scroll'
 import { dispatchPointerListeners, pointerWindowPath, pointerActivationEntry } from './pointer_event_listeners'
 import { PopupManager } from '../core/popup_manager'
 // EventDispatcher: 基于 HitTestResult 路径的事件分发
@@ -41,6 +42,8 @@ export type DebugPointerMoveListener = (position: Offset) => void
 
 export interface EventDispatcherOptions {
   setCursor?: (cursor: string) => void
+  /** Logical viewport size before CSS scaling. */
+  getCanvasSize?: () => { width: number; height: number }
   onPointerDownDispatchComplete?: (event: import('./hit_test').PointerEvent) => void
 }
 
@@ -315,6 +318,8 @@ export class EventDispatcher {
   private debugIgnoredRoots = new Set<RenderObject>()
   private popupAnchorRoot: RenderObject | null = null
   private rootGeneration = 0
+  private readonly wheelScroll = new WheelScroll()
+  cancelWheelScroll(): void { this.wheelScroll.cancel() }
   private wheelFrameGeneration = 0
   private disposed = false
 
@@ -350,6 +355,7 @@ export class EventDispatcher {
     if (this.disposed) return
     this.disposed = true
     this.rootGeneration++
+    this.wheelScroll.cancel()
     this.wheelFrameGeneration++
     let firstError: unknown
     const attempt = (callback: () => void): void => {
@@ -667,8 +673,8 @@ export class EventDispatcher {
       const session = this.sessions.get(identity)
       if (!session) continue
       const ownsActiveSequence =
-        session.activePath?.first?.target === root ||
-        session.capturedPath?.first?.target === root ||
+        session.activePath?.path.some(entry => entry.target === root) ||
+        session.capturedPath?.path.some(entry => entry.target === root) ||
         (
           !!session.capturedTarget &&
           this._targetBelongsToRoot(session.capturedTarget, root)
@@ -781,6 +787,7 @@ export class EventDispatcher {
   }
 
   private _routePointerDown(pe: import('./hit_test').PointerEvent): void {
+    this.wheelScroll.cancel()
     if (this.disposed) return
     FocusManager.instance.notifyPointerInput()
     if (this.sessions.isTerminating(pe)) return
@@ -1110,6 +1117,7 @@ export class EventDispatcher {
           this.rootGeneration === hitRootGeneration
         ) {
           releasePath = candidate
+          this.cursors.rememberRelease(candidate)
         }
       } catch (error) {
         recordFailure(error)
@@ -1291,6 +1299,7 @@ export class EventDispatcher {
   }
 
   private _cancelPointerSequencesFromWindow(overlaysOnly = false, keepPosition = false): void {
+    this.wheelScroll.cancel()
     let firstError: unknown
     let failed = false
     for (const identity of this.sessions.pointerIdentities()) {
@@ -1322,6 +1331,44 @@ export class EventDispatcher {
     }
     if (!overlaysOnly) this.cursors.reset(keepPosition)
     if (failed) throw firstError
+  }
+
+  private _handleWheel(we: import('./hit_test').WheelPointerEvent): void {
+    if (this.disposed) return
+    if (this.sessions.isTerminating(0)) return
+    const wheelFrame = ++this.wheelFrameGeneration
+    const isWheelFrameCurrent = (): boolean =>
+      !this.disposed && this.wheelFrameGeneration === wheelFrame
+    this.sessions.preventActivation(0)
+    this.activationSequencer.cancel(0)
+    const pos = we.position
+    TooltipService.currentOrNull?.hide()
+    this.cursors.geometryChanged()
+    if (this.routeArbiter.routeWheel(we)) { this.wheelScroll.cancel(); return }
+    if (!isWheelFrameCurrent()) return
+
+    const hitRootGeneration = this.rootGeneration
+    const result = this._hitTest(pos)
+    if (
+      !isWheelFrameCurrent() ||
+      this.rootGeneration !== hitRootGeneration
+    ) {
+      return
+    }
+    this._setPopupAnchorRoot(result)
+    if (!isWheelFrameCurrent()) return
+
+    const route = pointerWindowPath(result)
+    const observed = dispatchPointerListeners(route, 'wheel', we, {
+      isCurrent: () => isWheelFrameCurrent() && this.rootGeneration === hitRootGeneration,
+    })
+    if (!isWheelFrameCurrent()) return
+    if (observed.defaultPrevented || observed.invalidated) { this.wheelScroll.cancel(); return }
+    for (let i = route.path.length - 1; i >= 0; i--) {
+      const target = route.path[i]!.target
+      if (this.wheelScroll.route(target, we) || !isWheelFrameCurrent()) return
+    }
+    this.wheelScroll.cancel()
   }
 
   private _handleMouseLeave(
@@ -1513,10 +1560,26 @@ export class EventDispatcher {
   // ---- 坐标换算 ----
 
   private _getCanvasPos(e: MouseEvent | Touch): Offset {
-    const rect = this.canvas.getBoundingClientRect()
+    const canvas = this.canvas
+    const rect = canvas.getBoundingClientRect()
+    const x = e.clientX - rect.left, y = e.clientY - rect.top
+    const size = this.options.getCanvasSize?.() ?? { width: canvas.clientWidth, height: canvas.clientHeight }
+    // CSS pixels, not backing-store pixels. Preserve out-of-bounds drag coordinates.
+    if (!size.width || !size.height || !rect.width || !rect.height) return { x, y }
+    const style = canvas.ownerDocument?.defaultView?.getComputedStyle(canvas)
+    if (rect.width === size.width && rect.height === size.height &&
+        style?.boxSizing !== 'border-box') return { x, y }
+    const px = (s?: string) => parseFloat(s ?? '') || 0
+    const left = px(style?.borderLeftWidth) + px(style?.paddingLeft)
+    const top = px(style?.borderTopWidth) + px(style?.paddingTop)
+    const horizontal = left + px(style?.borderRightWidth) + px(style?.paddingRight)
+    const vertical = top + px(style?.borderBottomWidth) + px(style?.paddingBottom)
+    const borderBox = style?.boxSizing === 'border-box'
+    const width = (px(style?.width) || size.width) - (borderBox ? horizontal : 0)
+    const height = (px(style?.height) || size.height) - (borderBox ? vertical : 0)
     return {
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
+      x: width > 0 ? (x * (width + horizontal) / rect.width - left) * size.width / width : x,
+      y: height > 0 ? (y * (height + vertical) / rect.height - top) * size.height / height : y,
     }
   }
 
@@ -1532,6 +1595,7 @@ export class EventDispatcher {
 // ---- 事件绑定 ----
 
   private _bindEvents(): void {
+    this._listenWindow('keydown', () => this.cancelWheelScroll())
     // ---- Mouse ----
     this._listen('mousedown', (e) => {
       if (e.button !== 0) return
@@ -1608,47 +1672,12 @@ export class EventDispatcher {
     // 滚轮事件
     this._listen('wheel', (e) => {
       e.preventDefault()
-      if (this.sessions.isTerminating(0)) return
-      const wheelFrame = ++this.wheelFrameGeneration
-      const isWheelFrameCurrent = (): boolean =>
-        !this.disposed && this.wheelFrameGeneration === wheelFrame
-      this.sessions.preventActivation(0)
-      this.activationSequencer.cancel(0)
-      const pos = this._getCanvasPos(e)
-      const we: import('./hit_test').WheelPointerEvent = {
-        pointerId: 0, position: pos, type: 'wheel',
-        deltaX: e.deltaX, deltaY: e.deltaY,
+      this._handleWheel({
+        pointerId: 0, position: this._getCanvasPos(e), type: 'wheel',
+        ...webWheelDelta(e, this.canvas.clientWidth, this.canvas.clientHeight),
+        timeStamp: e.timeStamp,
         ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, metaKey: e.metaKey, altKey: e.altKey,
-      }
-      TooltipService.currentOrNull?.hide()
-      this.cursors.geometryChanged()
-      if (this.routeArbiter.routeWheel(we)) return
-      if (!isWheelFrameCurrent()) return
-
-      const hitRootGeneration = this.rootGeneration
-      const result = this._hitTest(pos)
-      if (
-        !isWheelFrameCurrent() ||
-        this.rootGeneration !== hitRootGeneration
-      ) {
-        return
-      }
-      this._setPopupAnchorRoot(result)
-      if (!isWheelFrameCurrent()) return
-
-      const route = pointerWindowPath(result)
-      const observed = dispatchPointerListeners(route, 'wheel', we, {
-        isCurrent: () => isWheelFrameCurrent() && this.rootGeneration === hitRootGeneration,
       })
-      if (observed.defaultPrevented || observed.invalidated || !isWheelFrameCurrent()) return
-      for (let i = route.path.length - 1; i >= 0; i--) {
-        const target = route.path[i]!.target
-        if (typeof (target as any).onWheel === 'function') {
-          const consumed = (target as any).onWheel(we)
-          if (!isWheelFrameCurrent()) return
-          if (consumed !== false) break
-        }
-      }
     }, { passive: false })
 
     // ---- Touch ----

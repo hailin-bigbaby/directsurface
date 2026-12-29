@@ -1,5 +1,5 @@
 import type { RenderObject } from './render_object'
-import { DisposableBag, type DisposeFn } from './disposable'
+import { DisposableBag, runCleanupSteps, type DisposeFn } from './disposable'
 import { availableTextInputPort, resolveDefaultTextInputPort } from './text_input_port_binding'
 import {
   cloneTextInputSessionState,
@@ -47,6 +47,7 @@ export class TextInputController {
   private _compositionText = ''
   private _cursorTimerDisposer?: DisposeFn
   private _sessionHandle?: TextInputSessionHandle
+  private _sessionGeneration = 0
   private _secureSession = false
   private _sessionState = createTextInputSessionState('')
   private _disposables = new DisposableBag()
@@ -92,9 +93,12 @@ export class TextInputController {
     initialValue = '',
     options?: TextInputSessionOptions,
   ): void {
-    this.endSession('replaced')
-    this.resetBlink()
+    if (this._disposables.disposed) return
+    const generation = this._finishSession('replaced')
+    if (generation !== this._sessionGeneration) return
     const port = this._port
+    const secure = options?.secure ?? false
+    this.resetBlink()
     this._sessionState = createTextInputSessionState(initialValue)
     if (options?.readOnly) {
       this._sessionState = cloneTextInputSessionState({
@@ -102,34 +106,50 @@ export class TextInputController {
         readOnly: true,
       })
     }
-    const handle = port.beginSession({
-      contractVersion: textInputContractVersion,
-      windowId: options?.windowId ?? 'window-1',
-      inputPurpose: options?.inputPurpose ?? 'text',
-      multiline: options?.multiline ?? false,
-      secure: options?.secure ?? false,
-      ...(this._directionalSelection ? { directionalSelection: true } : {}),
-      focus: options?.focus !== false,
-      state: this._sessionState,
-    }, {
-      dispatch: event => this._dispatchPortEvent(event, handlers),
-    })
-    if (!handle || typeof handle.sessionId !== 'string' || handle.sessionId.length === 0) {
-      throw new Error('TextInputPort returned an invalid session handle')
+    this._secureSession = secure
+    let handle: TextInputSessionHandle
+    try {
+      handle = port.beginSession({
+        contractVersion: textInputContractVersion,
+        windowId: options?.windowId ?? 'window-1',
+        inputPurpose: options?.inputPurpose ?? 'text',
+        multiline: options?.multiline ?? false,
+        secure,
+        ...(this._directionalSelection ? { directionalSelection: true } : {}),
+        focus: options?.focus !== false,
+        state: this._sessionState,
+      }, {
+        dispatch: event => this._dispatchPortEvent(event, handlers),
+      })
+      if (!handle || typeof handle.sessionId !== 'string' || handle.sessionId.length === 0) {
+        throw new Error('TextInputPort returned an invalid session handle')
+      }
+    } catch (error) {
+      if (secure && generation === this._sessionGeneration) this.endSession()
+      throw error
     }
-    this._secureSession = options?.secure ?? false
+    // Focusing the host can synchronously cancel this start or install a newer session.
+    if (generation !== this._sessionGeneration) {
+      port.endSession(handle, 'replaced')
+      return
+    }
     this._sessionPort = port
     this._sessionHandle = handle
     this._startCursorTimer()
   }
 
   endSession(reason: TextInputEndReason = 'blur'): void {
+    this._finishSession(reason)
+  }
+
+  private _finishSession(reason: TextInputEndReason): number {
+    const generation = ++this._sessionGeneration
     this._stopCursorTimer()
     const handle = this._sessionHandle
     const port = this._sessionPort
     this._sessionHandle = undefined
     this._sessionPort = undefined
-    if (handle) port?.endSession(handle, reason)
+    // Finish local cleanup before the host can throw or start another session.
     this._composing = false
     this._compositionText = ''
     if (this._secureSession) {
@@ -141,11 +161,17 @@ export class TextInputController {
       this._sessionState = cloneTextInputSessionState({ ...this._sessionState, composition: null })
     }
     this.resetBlink()
+    if (handle) port?.endSession(handle, reason)
+    return generation
   }
 
   dispose(): void {
-    this.endSession('disposed')
-    this._disposables.dispose()
+    if (this._disposables.disposed) return
+    // Close the start gate before the host can reenter from endSession.
+    runCleanupSteps([
+      () => this._disposables.dispose(),
+      () => this.endSession('disposed'),
+    ])
   }
 
   resetBlink(): void {

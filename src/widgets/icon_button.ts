@@ -1,4 +1,5 @@
 import type { MouseCursor } from '../core/mouse_cursor'
+import { createInteractionTransition } from '../animation/interaction_transition'
 import type { RenderBoxOptions } from '../layout/render_box'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
@@ -13,8 +14,6 @@ import type { PaintContext } from '../rendering/paint_context'
 import {
   deriveButtonStyle,
   type ButtonVariant,
-  interpolateBgColor,
-  resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
 import { resolveThemeMotion } from '../theme/theme'
@@ -63,8 +62,8 @@ export class RenderIconButton extends FocusableControl implements InteractiveRen
     this._variant = options.variant ?? 'default'
     this._buttonSize = options.size
     this._iconSize = options.iconSize
-    this._hoverAnim = new AnimationController({ duration: 120, curve: Curves.easeOut })
-    this._pressAnim = new AnimationController({ duration: 80, curve: Curves.easeOut })
+    this._hoverAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'fastDuration', { duration: 120, curve: Curves.easeOut })
+    this._pressAnim = createInteractionTransition(() => ({ theme: this.currentTheme, animationClock: this.owner?.animationClock }), 'fastDuration', { duration: 80, curve: Curves.easeOut })
     this._pointer = new ButtonPointerInteraction(this, this._interaction, this._pendingGesture, this._hoverAnim, this._pressAnim)
     this._hoverAnim.addListener(() => this.markNeedsPaint())
     this._pressAnim.addListener(() => this.markNeedsPaint())
@@ -109,16 +108,7 @@ export class RenderIconButton extends FocusableControl implements InteractiveRen
     const { x, y } = offset
     const { width, height } = this.size
 
-    const hoverBg = this._interaction.isHovered
-      ? resolveBgColor(style, 'hovered')
-      : this._hoverAnim.value > 0
-        ? interpolateBgColor(style, 'normal', 'hovered', this._hoverAnim.value)
-        : resolveBgColor(style, 'normal')
-    const bg = this._interaction.isDisabled
-      ? resolveBgColor(style, 'disabled')
-      : this._interaction.isPressed
-        ? resolveBgColor(style, 'pressed')
-        : hoverBg
+    const { bg, pressProgress, hoverProgress, controlSurface } = this._pointer.resolveSurface(context.theme, style)
     const isBorderlessVariant = this._variant === 'text'
     paintControlSurface(
       dl,
@@ -130,14 +120,16 @@ export class RenderIconButton extends FocusableControl implements InteractiveRen
         borderRadius: style.borderRadius,
       },
       {
+        theme: context.theme, hoverProgress,
         interactive: !isBorderlessVariant,
         pressed: this._interaction.isPressed,
+        pressProgress,
         disabled: this._interaction.isDisabled,
-        highContrast: context.theme.contrastMode === 'high',
+        ...controlSurface,
       },
     )
     if (this.isFocused && !this.isDisabled) {
-      paintFocusRing(dl, style.focusedBorder, x, y, width, height, style.borderRadius)
+      paintFocusRing(dl, style.focusedBorder, x, y, width, height, style.borderRadius, bg)
     }
 
     const iconSize = this._iconSize ?? Math.max(12, style.fontSize * 0.95)

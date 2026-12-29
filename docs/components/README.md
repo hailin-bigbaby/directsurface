@@ -1,6 +1,6 @@
 # Component guides
 
-These 85 detailed component guides are adapted for the public `directsurface` API. One additional page covers framework foundations and diagnostics. A guide can cover several render classes, so the guide count differs from the 119 exported `Render*` values. The original guides are in Chinese; see the [English catalog](../components.md) for the full export list.
+These 83 detailed component guides are adapted for the public `directsurface` API. One additional page covers framework foundations and diagnostics. A guide can cover several render classes, so the guide count differs from the 119 exported `Render*` values. The original guides are in Chinese; see the [English catalog](../components.md) for the full export list.
 
 ## Framework foundations and diagnostics
 
@@ -109,9 +109,7 @@ These 85 detailed component guides are adapted for the public `directsurface` AP
 - [ChartRangeSlider 范围选择器](visualization/charts/range-slider.md)
 - [Sparkline 迷你趋势](visualization/charts/sparkline.md)
 - [Charts 图表](visualization/charts.md)
-- [CodeEditor 代码编辑器](visualization/code-editor.md)
 - [ImagePreview 图片预览](visualization/image-preview.md)
-- [MarkdownViewer](visualization/markdown-viewer.md)
 - [PlainTextEditor 大文本编辑器](visualization/plain-text-editor.md)
 
 - [Common layout properties](common-layout-properties.md)

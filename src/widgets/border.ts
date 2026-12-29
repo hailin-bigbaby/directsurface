@@ -1,6 +1,7 @@
+import { surfaceFinish } from '../rendering/surface_material'
 import { pushSurfaceInnerClip } from './surface_appearance'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
-import { RenderBox, RenderPanel, resolveChildLayout, type RenderPanelOptions } from '../layout/render_box'
+import { RenderBox, replaceBoxChild, RenderPanel, resolveChildLayout, type RenderPanelOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { deriveBorderStyle, type BorderBackground } from '../theme/component_styles'
@@ -17,6 +18,7 @@ function normalizeOptionalNonNegative(value: number | undefined): number | undef
 }
 
 export interface RenderBorderOptions extends RenderPanelOptions {
+  material?: 'glass' | 'elevated'
   background?: BorderBackground | Color
   borderColor?: Color
   borderWidth?: number
@@ -28,6 +30,7 @@ export interface RenderBorderOptions extends RenderPanelOptions {
 
 export class RenderBorder extends RenderPanel {
   static override debugTypeName = 'RenderBorder'
+  private readonly _material?: RenderBorderOptions['material']
   private _background: BorderBackground | Color
   private _borderColor?: Color
   private _borderWidth?: number
@@ -37,6 +40,7 @@ export class RenderBorder extends RenderPanel {
   child?: RenderBox
   constructor(options: RenderBorderOptions = {}) {
     super(options)
+    this._material = options.material
     this._background = options.background ?? 'panel'
     this._borderColor = options.borderColor
     this._borderWidth = normalizeOptionalNonNegative(options.borderWidth)
@@ -97,17 +101,7 @@ export class RenderBorder extends RenderPanel {
   }
 
   setChild(child?: RenderBox): void {
-    if (this.child === child) return
-    if (this.child) {
-      this.child.parent = undefined
-      if (this.child.owner) this.child.detach()
-    }
-    this.child = child
-    if (child) {
-      child.parent = this
-      if (this.owner && child.owner !== this.owner) child.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.child, child, value => { this.child = value })
   }
 
   visitChildren(visitor: (child: RenderObject) => void): void {
@@ -147,7 +141,10 @@ export class RenderBorder extends RenderPanel {
     const borderWidth = this._borderWidth ?? style.borderWidth
     const radius = this._cornerRadius ?? style.borderRadius
     const dl = new DrawList(context)
-    dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, backgroundColor, radius)
+    const finish = this._material && surfaceFinish(context.theme, this._material)
+    if (finish) dl.fillAndStrokeRect(offset.x, offset.y, this.size.width, this.size.height,
+      backgroundColor, undefined, 0, radius, finish)
+    else dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, backgroundColor, radius)
     if (this._accentSide && this._accentWidth > 0) {
       const accent = this.accentRect(offset)
       dl.pushRoundedClip(offset.x, offset.y, this.size.width, this.size.height, radius)

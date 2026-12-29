@@ -1,3 +1,4 @@
+import { createInteractionTransition } from '../animation/interaction_transition'
 import { isImeCompositionKey } from '../core/keyboard_event'
 import { RenderBox } from '../layout/render_box'
 import { RenderObject } from '../core/render_object'
@@ -61,7 +62,7 @@ export class RenderModal extends RenderBox implements Popup {
   }) {
     super()
     this.title = opts.title
-    this.intent = opts.intent === undefined ? 'info' : opts.intent
+    this.intent = opts.intent === undefined ? (opts.buttons?.some(button => button.danger) ? 'warning' : 'info') : opts.intent
     this.content = opts.content
     this.buttons = opts.buttons ?? [
       { label: '取消', key: 'cancel' },
@@ -74,7 +75,7 @@ export class RenderModal extends RenderBox implements Popup {
     this._disposeAppContextOnDispose = opts.disposeAppContextOnDispose ?? false
     this.onClose = opts.onClose
 
-    this._fadeAnim = new AnimationController({ duration: DefaultThemeMotion.normalDuration, curve: Curves.easeOut })
+    this._fadeAnim = createInteractionTransition(() => PopupManager.instance.contextFor(this), 'normalDuration', { duration: DefaultThemeMotion.normalDuration, curve: Curves.easeOut })
     this._fadeAnim.addListener(() => PopupManager.instance.requestPaint())
 
     if (this.visible) this._fadeAnim.resetValue(1)
@@ -153,7 +154,7 @@ export class RenderModal extends RenderBox implements Popup {
   }
 
   onWheel(event: WheelPointerEvent, context = PopupManager.instance.context): boolean {
-    this._scroller.wheel(event, this._resolveLayout(context, { x: context.viewport.x ?? 0, y: context.viewport.y ?? 0 }, 1))
+    this._scroller.wheel(event, this._resolveLayout(context, { x: context.viewport.x ?? 0, y: context.viewport.y ?? 0 }, 1), this, context)
     return true
   }
 

@@ -1,6 +1,6 @@
 import { unionRect } from '../core/geometry'
 import { Compositor, type DirtyRect, type LayerName } from '../rendering/compositor'
-import type { PaintContext } from '../rendering/paint_context'
+import { withPaintClip, type PaintContext } from '../rendering/paint_context'
 
 export interface LayerPaintScope {
   layer: LayerName
@@ -31,29 +31,29 @@ export interface LayerDirtyDebugInfo {
 }
 
 export class LayerManager {
-  private readonly _layers = new Map<LayerName, { clear: boolean }>()
+  private readonly _layers = new Map<LayerName, { clear: boolean; rebuild?: boolean }>()
   private readonly _painters: LayerPainterRegistration[] = []
   private readonly _dirtyLayers = new Map<LayerName, DirtyRect | null>()
 
-  constructor(private readonly _compositor: Compositor) {}
+  constructor(private readonly _compositor: Compositor, private readonly _requestFrame?: () => void) {}
 
   registerLayer(registration: LayerRegistration): () => void {
     this._compositor.registerLayer(registration.layer)
-    this._layers.set(registration.layer, { clear: registration.clear ?? true })
+    const entry = { clear: registration.clear ?? true }
+    this._layers.set(registration.layer, entry)
     this.markDirty(registration.layer)
-    if (registration.paint) {
-      const unregisterPainter = this.registerPainter({
+    const removePainter = registration.paint
+      ? this.registerPainter({
         layer: registration.layer,
         paint: registration.paint,
         shouldPaint: registration.shouldPaint,
         dirtyRect: registration.dirtyRect,
       })
-      return () => {
-        unregisterPainter()
-        this.unregisterLayer(registration.layer)
-      }
+      : undefined
+    return () => {
+      if (this._layers.get(registration.layer) === entry) this.unregisterLayer(registration.layer)
+      else removePainter?.()
     }
-    return () => this.unregisterLayer(registration.layer)
   }
 
   unregisterLayer(layer: LayerName): void {
@@ -63,6 +63,7 @@ export class LayerManager {
       if (this._painters[i]!.layer === layer) this._painters.splice(i, 1)
     }
     this._compositor.unregisterLayer(layer)
+    this._requestFrame?.()
   }
 
   registerPainter(registration: LayerPainterRegistration): () => void {
@@ -74,7 +75,13 @@ export class LayerManager {
     this.markDirty(registration.layer)
     return () => {
       const idx = this._painters.indexOf(registration)
-      if (idx >= 0) this._painters.splice(idx, 1)
+      if (idx < 0) return
+      this._painters.splice(idx, 1)
+      // Even an accumulating layer must drop the removed painter's old pixels.
+      const entry = this._layers.get(registration.layer)
+      if (entry) entry.rebuild = true
+      this.markDirty(registration.layer)
+      this._requestFrame?.()
     }
   }
 
@@ -141,24 +148,31 @@ export class LayerManager {
         continue
       }
       try {
-        if (registration.clear) this._compositor.clearLayer(layer, paintRect)
+        if (registration.clear || registration.rebuild) this._compositor.clearLayer(layer, paintRect)
+        registration.rebuild = false
         const context = this._compositor.getContext(layer)
         for (const painter of painters) {
           // Each painter gets the same damage clip and starts from the layer's base transform.
           // Restore even on exceptions so a painter cannot leak its clip or drawing state.
           context.ctx.save()
           try {
-            if (paintRect) context.clipRect(paintRect.x, paintRect.y, paintRect.width, paintRect.height)
-            painter.paint({ layer, context })
+            if (paintRect) {
+              context.clipRect(paintRect.x, paintRect.y, paintRect.width, paintRect.height)
+              withPaintClip(context, paintRect, () => painter.paint({ layer, context }))
+            } else {
+              painter.paint({ layer, context })
+            }
           } finally {
             context.ctx.restore()
           }
         }
       } catch (error) {
+        if (!registration.clear) registration.rebuild = true
         if (layerDirty === null) this.markDirty(layer)
         else this.markDirtyRect(layer, layerDirty)
         throw error
       }
+      if (!this._layers.has(layer)) continue
       if (paintRect) this._compositor.markDirtyRect(layer, paintRect)
       else this._compositor.markDirty(layer)
       timings[layer] = now() - startedAt

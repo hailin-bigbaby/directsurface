@@ -28,7 +28,7 @@ export class AnimationClock {
       if (this._disposed || this._suspended) break
       if (!this._entries.has(entry)) continue
       try {
-        if (entry.isActive()) active = true
+        if (entry.isActive() && this._entries.has(entry)) active = true
         else entry.lastTime = undefined
       } catch (error) {
         this._entries.delete(entry)
@@ -36,7 +36,7 @@ export class AnimationClock {
       }
     }
     if (failed) throw firstError
-    return active
+    return active && !this._disposed && !this._suspended && this._entries.size > 0
   }
 
   subscribe(tick: AnimationTick, isActive: () => boolean = () => true): () => void {
@@ -65,7 +65,7 @@ export class AnimationClock {
       if (this._disposed || this._suspended) break
       if (!this._entries.has(entry)) continue
       try {
-        if (!entry.isActive()) {
+        if (!entry.isActive() || this._disposed || this._suspended || !this._entries.has(entry)) {
           entry.lastTime = undefined
           continue
         }

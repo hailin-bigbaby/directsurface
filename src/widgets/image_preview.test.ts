@@ -4,7 +4,6 @@ import { ImGuiLightTheme } from '../theme/default_theme'
 import { colorToCSS } from '../theme/theme'
 import { RenderImagePreview } from './image_preview'
 import { resolveImageLoader } from '../core/image_loader_binding'
-import { RenderMarkdownViewer } from './markdown_viewer'
 
 class StubImage {
   static instances: StubImage[] = []
@@ -87,10 +86,10 @@ describe('RenderImagePreview', () => {
     second.dispose(); expect(close).not.toHaveBeenCalled()
   })
 
-  it('shares an in-flight image with the original Markdown image branch while cancelling one subscriber', () => {
+  it('shares an in-flight image with another preview while cancelling one subscriber', () => {
     vi.stubGlobal('Image', StubImage)
     const preview = new RenderImagePreview({ src: 'shared-image.png' })
-    const viewer = new RenderMarkdownViewer({ markdown: '![Image](image.png)', resolveImageSrc: () => 'shared-image.png' })
+    const viewer = new RenderImagePreview({ src: 'shared-image.png' })
     viewer.layout({ minWidth: 0, maxWidth: 200, minHeight: 0, maxHeight: 200 })
     expect(StubImage.instances).toHaveLength(1)
     preview.source = null; preview.dispose()

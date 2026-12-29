@@ -1,3 +1,4 @@
+import { runCleanupSteps } from '../../core/disposable'
 import { FocusManager, type Focusable } from '../../core/focus_manager'
 import type { Offset } from '../../core/render_object'
 import type { PointerEvent, WheelPointerEvent } from '../../gestures/recognizers'
@@ -15,6 +16,17 @@ import type { GridInteractionController } from './grid_interaction_controller'
 import type { GridColumnDef, GridGroupItem, GridVisibleItem } from './grid_types'
 import { GRID_COLUMN_RESIZE_HANDLE_SIZE, type GridViewport } from './grid_viewport'
 import type { GridHeaderActionStyleTokens } from '../../theme/component_styles'
+
+/** Release even when propagation fails, without allocating a nested cleanup list on every drag. */
+export function releaseGridPointerCapture(event: PointerEvent | undefined, release?: () => void): void {
+  try {
+    event?.stopPropagation?.()
+  } catch (error) {
+    try { release?.() } catch { /* Preserve the propagation error. */ }
+    throw error
+  }
+  release?.()
+}
 
 export interface GridPointerControllerOptions<T extends Record<string, any>> {
   focusableOwner: Focusable
@@ -321,29 +333,12 @@ export class GridPointerController<T extends Record<string, any> = any> {
       if (editingNumberStepper) {
         if (!this.beginNumberStepperPointer(event)) return
         let handled = false
-        let firstError: unknown
-        let hasError = false
-        try {
-          handled = this._editing.handlePointerDownInEditingCell(
-            event.position.x,
-            event.position.y,
-            event,
-          )
-        } catch (error) {
-          firstError = error
-          hasError = true
-        }
-        if (!handled) {
-          try {
-            this.endNumberStepperPointer(event)
-          } catch (error) {
-            if (!hasError) {
-              firstError = error
-              hasError = true
-            }
-          }
-        }
-        if (hasError) throw firstError
+        runCleanupSteps([
+          () => {
+            handled = this._editing.handlePointerDownInEditingCell(event.position.x, event.position.y, event)
+          },
+          () => { if (!handled) this.endNumberStepperPointer(event) },
+        ])
         if (handled) return
       } else if (
         this._editing.handlePointerDownInEditingCell(
@@ -504,9 +499,8 @@ export class GridPointerController<T extends Record<string, any> = any> {
 
   onPointerUp(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
-    if (this.hasForeignPointerOwner(event)) {
-      return
-    }
+    const key = pointerKey(event)
+    if (this._dragPointerKey !== undefined && this._dragPointerKey !== key) return
     const hadPointerInteraction = this._hasCapturedDrag()
     const draggingCol = this._viewport.draggingCol
     const dropTargetCol = this._viewport.dropTargetCol
@@ -518,155 +512,110 @@ export class GridPointerController<T extends Record<string, any> = any> {
     let resizeAction: { colIndex: number; width: number } | undefined
     let keepResizeHover = false
 
-    let firstError: unknown
-    let hasError = false
-    const attempt = (callback: () => void): void => {
-      try {
-        callback()
-      } catch (error) {
-        if (!hasError) {
-          firstError = error
-          hasError = true
+    try {
+      if (draggingCol >= 0) {
+        const dragDistance = Math.abs(event.position.x - this._viewport.dragColStartX)
+        if (dragDistance < 5 && dropTargetCol >= 0) {
+          columnAction = {
+            kind: 'sort',
+            x: event.position.x,
+            additive: event.shiftKey,
+          }
+        } else if (dropTargetCol >= 0 && draggingCol !== dropTargetCol) {
+          columnAction = {
+            kind: 'move',
+            fromIndex: draggingCol,
+            toIndex: dropTargetCol,
+          }
         }
       }
-    }
-
-    attempt(() => {
-      if (draggingCol < 0) return
-      const dragDistance = Math.abs(event.position.x - this._viewport.dragColStartX)
-      if (dragDistance < 5 && dropTargetCol >= 0) {
-        columnAction = {
-          kind: 'sort',
-          x: event.position.x,
-          additive: event.shiftKey,
-        }
-      } else if (dropTargetCol >= 0 && draggingCol !== dropTargetCol) {
-        columnAction = {
-          kind: 'move',
-          fromIndex: draggingCol,
-          toIndex: dropTargetCol,
-        }
+      if (resizedCol >= 0) {
+        const column = this._getColumns()[resizedCol]
+        const minWidth = column?.minWidth ?? 40
+        const width = Math.max(minWidth, this._viewport.resizeStartW + event.position.x - this._viewport.resizeStartX)
+        const committedGuideX = this._viewport.resizeStartX + width - this._viewport.resizeStartW
+        keepResizeHover =
+          Math.abs(event.position.x - committedGuideX) <= GRID_COLUMN_RESIZE_HANDLE_SIZE &&
+          this._canResizeColumns() &&
+          !!column &&
+          (column.widthMode ?? 'interactive') !== 'fixed'
+        resizeAction = { colIndex: resizedCol, width }
       }
-    })
-    attempt(() => {
-      if (resizedCol < 0) return
-      const column = this._getColumns()[resizedCol]
-      const minWidth = column?.minWidth ?? 40
-      const width = Math.max(minWidth, this._viewport.resizeStartW + event.position.x - this._viewport.resizeStartX)
-      const committedGuideX = this._viewport.resizeStartX + width - this._viewport.resizeStartW
-      keepResizeHover =
-        Math.abs(event.position.x - committedGuideX) <= GRID_COLUMN_RESIZE_HANDLE_SIZE &&
-        this._canResizeColumns() &&
-        !!column &&
-        (column.widthMode ?? 'interactive') !== 'fixed'
-      resizeAction = { colIndex: resizedCol, width }
-    })
-
-    // Clear ownership and transient state before notifying callbacks. A
-    // callback may throw, but the completed sequence must never remain active.
-    this._viewport.draggingCol = -1
-    this._viewport.dropTargetCol = -1
-    this._viewport.resizingCol = -1
-    this._viewport.resizeCurrentX = 0
-    if (resizedCol >= 0) {
-      this._viewport.hoveredResizeCol = -1
-    }
-    const globalOffset = this._getGlobalOffset()
-    const columns = this._getColumns()
-    this._vScrollbarController.endPointer(
-      event.position,
-      this._viewport.vScrollbarGeometry(globalOffset, this._dataModel.visibleItemCount()),
-      pointerKey(event),
-    )
-    this._hScrollbarController.endPointer(
-      event.position,
-      this._viewport.hScrollbarGeometry(globalOffset, columns),
-      pointerKey(event),
-    )
-    attempt(() => this._stopRangeAutoScroll())
-    attempt(() => this._releasePointerOwner(event))
-    attempt(() => this._interaction.endPointerRangeSelection())
-    attempt(() => {
-      this._editing.finishNumberStepperPress?.(
-        event.position.x,
-        event.position.y,
-        true,
-        event,
+      // Clear ownership and transient state before notifying callbacks.
+      this._viewport.draggingCol = -1
+      this._viewport.dropTargetCol = -1
+      this._viewport.resizingCol = -1
+      this._viewport.resizeCurrentX = 0
+      if (resizedCol >= 0) this._viewport.hoveredResizeCol = -1
+      const offset = this._getGlobalOffset()
+      this._vScrollbarController.endPointer(
+        event.position, this._viewport.vScrollbarGeometry(offset, this._dataModel.visibleItemCount()), key,
       )
-    })
-    attempt(() => this._editing.stopDrag())
-
-    const resolvedColumnAction = columnAction
-    if (resolvedColumnAction?.kind === 'sort') {
-      attempt(() => this._onToggleSortAt(
-        resolvedColumnAction.x,
-        resolvedColumnAction.additive,
-      ))
-    } else if (resolvedColumnAction?.kind === 'move') {
-      attempt(() => this._onMoveColumn(
-        resolvedColumnAction.fromIndex,
-        resolvedColumnAction.toIndex,
-      ))
+      this._hScrollbarController.endPointer(
+        event.position, this._viewport.hScrollbarGeometry(offset, this._getColumns()), key,
+      )
+    } catch (error) {
+      // Invalid geometry aborts the action. Cancellation still releases capture and drag state.
+      try { this.onPointerCancel(event) } catch { /* Preserve the preparation error. */ }
+      throw error
     }
-    const resolvedResizeAction = resizeAction
-    if (resolvedResizeAction) {
-      attempt(() => this._onResizeColumn(
-        resolvedResizeAction.colIndex,
-        resolvedResizeAction.width,
-      ))
-    }
-    if (resizedCol >= 0) {
-      this._viewport.hoveredResizeCol = keepResizeHover ? resizedCol : -1
-      attempt(() => this._onSetCursor(
-        keepResizeHover ? 'col-resize' : 'default',
-      ))
-    }
-    if (hadPointerInteraction) {
-      attempt(() => this._onMarkNeedsPaint())
-    }
-    if (hasError) throw firstError
+    let readyToCommit = false
+    runCleanupSteps([
+      () => {
+        try {
+          runCleanupSteps([
+            () => this._stopRangeAutoScroll(),
+            () => this._releasePointerOwner(event, undefined, key),
+            () => this._interaction.endPointerRangeSelection(),
+          ])
+        } catch (error) {
+          try { this._editing.cancelNumberStepperPress(true, event) } catch { /* Preserve the release error. */ }
+          throw error
+        }
+        this._editing.finishNumberStepperPress?.(event.position.x, event.position.y, true, event)
+        readyToCommit = true
+      },
+      () => {
+        this._editing.stopDrag()
+        if (!readyToCommit) return
+        if (columnAction?.kind === 'sort') this._onToggleSortAt(columnAction.x, columnAction.additive)
+        else if (columnAction?.kind === 'move') this._onMoveColumn(columnAction.fromIndex, columnAction.toIndex)
+        else if (resizeAction) this._onResizeColumn(resizeAction.colIndex, resizeAction.width)
+      },
+      () => {
+        if (resizedCol < 0) return
+        this._viewport.hoveredResizeCol = keepResizeHover ? resizedCol : -1
+        this._onSetCursor(keepResizeHover ? 'col-resize' : 'default')
+      },
+      () => { if (hadPointerInteraction) this._onMarkNeedsPaint() },
+    ])
   }
 
   onPointerCancel(event?: PointerEvent): void {
-    if (event && this.hasForeignPointerOwner(event)) {
-      return
-    }
-    let firstError: unknown
-    let hasError = false
-    const attempt = (callback: () => void): void => {
-      try {
-        callback()
-      } catch (error) {
-        if (!hasError) {
-          firstError = error
-          hasError = true
-        }
-      }
-    }
-
+    const key = event && pointerKey(event)
+    if (key !== undefined && this._dragPointerKey !== undefined && this._dragPointerKey !== key) return
     this._viewport.draggingCol = -1
     this._viewport.dropTargetCol = -1
     this._viewport.resizingCol = -1
     this._viewport.resizeCurrentX = 0
     this._viewport.hoveredResizeCol = -1
-    const key = event ? pointerKey(event) : undefined
     this._vScrollbarController.cancelPointer(key)
     this._hScrollbarController.cancelPointer(key)
     this._viewport.hoveredHeaderCol = -1
     this._viewport.hoveredFilterCol = -1
-    attempt(() => this._stopRangeAutoScroll())
-    attempt(() => this._releasePointerOwner(event))
-    attempt(() => this._interaction.endPointerRangeSelection())
-    if (event) {
-      attempt(() => this._editing.cancelNumberStepperPress(true, event))
-      attempt(() => this._editing.stopDrag())
-    } else {
-      attempt(() => this._editing.clearPointerState())
-    }
-    attempt(() => this._interaction.clearPointerState())
-    attempt(() => this._onSetCursor('default'))
-    attempt(() => this._onMarkNeedsPaint())
-    if (hasError) throw firstError
+    runCleanupSteps([
+      () => this._stopRangeAutoScroll(),
+      () => this._releasePointerOwner(event, undefined, key),
+      () => this._interaction.endPointerRangeSelection(),
+      () => {
+        if (event) this._editing.cancelNumberStepperPress(true, event)
+        else this._editing.clearPointerState()
+      },
+      () => { if (event) this._editing.stopDrag() },
+      () => this._interaction.clearPointerState(),
+      () => this._onSetCursor('default'),
+      () => this._onMarkNeedsPaint(),
+    ])
   }
 
   onPointerLeave(event?: PointerEvent): void {
@@ -702,40 +651,50 @@ export class GridPointerController<T extends Record<string, any> = any> {
   }
 
   dispose(): void {
-    this._releasePointerOwner()
-    this._vScrollbarController.reset()
-    this._hScrollbarController.reset()
-    this._rangeAutoScrollDriver.dispose()
-    this._onSetCursor('default')
+    runCleanupSteps([
+      () => this._releasePointerOwner(),
+      () => this._vScrollbarController.reset(),
+      () => this._hScrollbarController.reset(),
+      () => this._rangeAutoScrollDriver.dispose(),
+      () => this._onSetCursor('default'),
+    ])
   }
 
   cancelTransientInteraction(): void {
-    this._releasePointerOwner()
-    this._viewport.draggingCol = -1
-    this._viewport.dropTargetCol = -1
-    this._viewport.resizingCol = -1
-    this._viewport.resizeCurrentX = 0
-    this._viewport.hoveredResizeCol = -1
-    this._vScrollbarController.reset()
-    this._hScrollbarController.reset()
-    this._viewport.hoveredHeaderCol = -1
-    this._viewport.hoveredFilterCol = -1
-    this._stopRangeAutoScroll()
-    this._interaction.endPointerRangeSelection()
-    this._interaction.clearPointerState()
-    this._editing.stopDrag()
-    this._onSetCursor('default')
-    this._onMarkNeedsPaint()
+    runCleanupSteps([
+      () => this._releasePointerOwner(),
+      () => {
+        this._viewport.draggingCol = -1
+        this._viewport.dropTargetCol = -1
+        this._viewport.resizingCol = -1
+        this._viewport.resizeCurrentX = 0
+        this._viewport.hoveredResizeCol = -1
+        this._vScrollbarController.reset()
+        this._hScrollbarController.reset()
+        this._viewport.hoveredHeaderCol = -1
+        this._viewport.hoveredFilterCol = -1
+      },
+      () => this._stopRangeAutoScroll(),
+      () => this._interaction.endPointerRangeSelection(),
+      () => this._interaction.clearPointerState(),
+      () => this._editing.stopDrag(),
+      () => this._onSetCursor('default'),
+      () => this._onMarkNeedsPaint(),
+    ])
   }
 
   cancelColumnResize(): void {
     if (this._viewport.resizingCol < 0 && this._viewport.hoveredResizeCol < 0) return
-    if (this._viewport.resizingCol >= 0) this._releaseCapturedDrag()
-    this._viewport.resizingCol = -1
-    this._viewport.resizeCurrentX = 0
-    this._viewport.hoveredResizeCol = -1
-    this._onSetCursor('default')
-    this._onMarkNeedsPaint()
+    runCleanupSteps([
+      () => { if (this._viewport.resizingCol >= 0) this._releaseCapturedDrag() },
+      () => {
+        this._viewport.resizingCol = -1
+        this._viewport.resizeCurrentX = 0
+        this._viewport.hoveredResizeCol = -1
+        this._onSetCursor('default')
+      },
+      () => this._onMarkNeedsPaint(),
+    ])
   }
 
   stopRangeAutoScroll(): void {
@@ -777,26 +736,20 @@ export class GridPointerController<T extends Record<string, any> = any> {
   }
 
   onWheel(event: WheelPointerEvent): boolean {
+    return this.beginWheel(event) && this.applyScroll(event)
+  }
+
+  beginWheel(event: WheelPointerEvent): boolean {
     if (!this._hitTest(event.position)) return false
     if (event.deltaX !== 0 || event.deltaY !== 0) this._onUserScroll()
-    const columns = this._getColumns()
-    const visibleItemCount = this._dataModel.visibleItemCount()
-    const canScrollX = this._viewport.canScrollX(columns)
-    const canScrollY = this._viewport.canScrollY(visibleItemCount)
-    const beforeX = this._viewport.scrollX
-    const beforeY = this._viewport.scrollY
-    if (event.deltaX !== 0) {
-      this._viewport.setScrollX(columns, this._viewport.scrollX + (event.deltaX > 0 ? 60 : -60))
-    }
-    if (event.deltaY !== 0) {
-      this._viewport.setScrollY(
-        visibleItemCount,
-        this._viewport.scrollY + (event.deltaY > 0 ? 60 : -60),
-      )
-    }
-    if (this._viewport.scrollX === beforeX && this._viewport.scrollY === beforeY) {
-      return (event.deltaX !== 0 && canScrollX) || (event.deltaY !== 0 && canScrollY)
-    }
+    return true
+  }
+
+  applyScroll(event: WheelPointerEvent): boolean {
+    const result = this._viewport.scrollByWheel(
+      this._getColumns(), this._dataModel.visibleItemCount(), event.deltaX, event.deltaY,
+    )
+    if (result !== 'moved') return result === 'contained'
     this._onSyncEditingViewportState()
     this._onMarkNeedsPaint()
     return true
@@ -830,13 +783,9 @@ export class GridPointerController<T extends Record<string, any> = any> {
   private _releasePointerOwner(
     event?: PointerEvent,
     expectedMode?: GridPointerOwnerMode,
+    key = event && pointerKey(event),
   ): boolean {
-    if (
-      event &&
-      this.hasForeignPointerOwner(event)
-    ) {
-      return false
-    }
+    if (key !== undefined && this._dragPointerKey !== undefined && this._dragPointerKey !== key) return false
     if (
       expectedMode !== undefined &&
       this._dragPointerKey !== undefined &&
@@ -849,25 +798,7 @@ export class GridPointerController<T extends Record<string, any> = any> {
     this._dragPointerKey = undefined
     this._pointerOwnerMode = undefined
     this._releasePointerCapture = undefined
-    if (hadOwner) {
-      let firstError: unknown
-      let hasError = false
-      try {
-        event?.stopPropagation?.()
-      } catch (error) {
-        firstError = error
-        hasError = true
-      }
-      try {
-        releasePointerCapture?.()
-      } catch (error) {
-        if (!hasError) {
-          firstError = error
-          hasError = true
-        }
-      }
-      if (hasError) throw firstError
-    }
+    if (hadOwner) releaseGridPointerCapture(event, releasePointerCapture)
     return hadOwner
   }
 

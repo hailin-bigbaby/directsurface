@@ -27,6 +27,28 @@ describe('TimeSelectionPanel', () => {
     expect(onChange).toHaveBeenCalled()
   })
 
+  it('accumulates precision input only in the current column and session', () => {
+    const panel = new TimeSelectionPanel({ precision: 'minute', minuteStep: 5 })
+    const style = deriveDatePickerStyle(ImGuiDarkTheme)
+    const rect = { x: 0, y: 0, width: TimeSelectionPanel.minimumWidth(style, 'minute') }
+    const wheel = (deltaY: number, minute = true, scrollInput: 'step' | 'pixel' = 'pixel') =>
+      panel.handleWheel({ type: 'wheel', pointerId: 0, timeStamp: 1, scrollInput, deltaX: 0, deltaY,
+        position: { x: rect.width * (minute ? .75 : .25), y: style.headerHeight + style.cellSize } }, rect, style)
+    panel.reset('09:30')
+    for (let i = 0; i < 10; i++) wheel(.3)
+    expect(panel.value).toBe('09:30')
+    wheel(style.cellSize - 2)
+    expect(panel.value).toBe('09:35')
+    wheel(style.cellSize * .75)
+    wheel(style.cellSize * .5, false)
+    expect(panel.value).toBe('09:35')
+    panel.reset('09:30')
+    wheel(style.cellSize * .6, false)
+    expect(panel.value).toBe('09:30')
+    wheel(100, true, 'step')
+    expect(panel.value).toBe('09:35')
+  })
+
   it('applies wheel changes to the column under the pointer', () => {
     const panel = new TimeSelectionPanel({
       value: '08:58:59',
@@ -99,10 +121,11 @@ it('marks the active time column only in the active range panel', () => {
   const panel = new TimeSelectionPanel({ value: '08:09', precision: 'minute' })
   panel.reset('08:09')
   const style = deriveDatePickerStyle(ImGuiDarkTheme)
-  const dl = { fillRect: vi.fn(), fillText: vi.fn(), line: vi.fn() }
+  const dl = { fillAndStrokeRect: vi.fn(), fillRect: vi.fn(), fillText: vi.fn(), line: vi.fn() }
   const rect = { x: 0, y: 0, width: TimeSelectionPanel.minimumWidth(style, 'minute') }
   const paint = (active: boolean) => panel.paint({ theme: ImGuiDarkTheme } as any, dl as any, rect, style, derivePopupStyle(ImGuiDarkTheme), { active })
   paint(false)
+  expect(dl.fillAndStrokeRect).toHaveBeenCalledTimes(1)
   expect(dl.line.mock.calls.filter(args => args[5] === 2)).toHaveLength(0)
   dl.line.mockClear()
   paint(true)

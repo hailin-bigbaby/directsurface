@@ -8,6 +8,8 @@ import { ImGuiDarkTheme, ImGuiLightTheme } from '../theme/default_theme'
 import { colorToCSS } from '../theme/theme'
 import { MenuPopup } from './menu_popup'
 import { RenderTabs } from './tabs'
+import { DrawList } from '../rendering/draw_list'
+import { SilverLightTheme, GraphiteDarkTheme } from '../theme/modern_theme'
 
 const constraints: BoxConstraints = {
   minWidth: 0,
@@ -127,6 +129,73 @@ afterEach(() => {
 })
 
 describe('RenderTabs runtime invalidation', () => {
+  it('reuses natural widths until a label, decoration or font generation changes', () => {
+    const tabs = createTabs()
+    const measure = vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    tabs.layout(constraints, false, { theme: SilverLightTheme })
+    const first = tabs.tabRect('a')!.width
+    measure.mockClear()
+    tabs.tabRect('a')
+    tabs.tabRect('b')
+    expect(measure).not.toHaveBeenCalled()
+    tabs.tabs[0]!.label = 'Longer'
+    const wider = tabs.tabRect('a')!.width
+    expect(wider).toBeGreaterThan(first)
+    tabs.tabs[0]!.closable = true
+    expect(tabs.tabRect('a')!.width).toBeGreaterThan(wider)
+    measure.mockClear()
+    TextMeasurer.clearCache()
+    tabs.tabRect('a')
+    expect(measure).toHaveBeenCalled()
+    tabs.dispose()
+  })
+
+  it('coalesces rapid tab changes and limits animation damage to the indicator band', () => {
+    const time = vi.spyOn(performance, 'now').mockReturnValue(100)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    const tabs = createTabs()
+    tabs.layout(constraints)
+    const invalidation = vi.spyOn(tabs, 'markNeedsPaint')
+    tabs.activeKey = 'b'
+    const animation = (tabs as any)._underlineAnim
+    expect(animation.isAnimating).toBe(true)
+    const rect = invalidation.mock.calls.find(([area]) => area)?.[0]
+    expect(rect!.height).toBeLessThan(tabs.size.height)
+    time.mockReturnValue(130)
+    tabs.activeKey = 'a'
+    expect(animation.isAnimating).toBe(false)
+    expect(animation.value).toBe(1)
+    time.mockReturnValue(650)
+    tabs.activeKey = 'b'
+    expect(animation.isAnimating).toBe(true)
+    tabs.dispose()
+  })
+
+  it.each([SilverLightTheme, GraphiteDarkTheme])('only accents the active dock group and interpolates the underline', theme => {
+    const tabs = createTabs()
+    const context = new PaintContext(createPaintContext().ctx, theme)
+    tabs.layout(constraints, false, { theme })
+    const fills = vi.spyOn(DrawList.prototype, 'fillRect')
+    const paint = () => {
+      fills.mockClear()
+      tabs.performPaint(context, { x: 0, y: 0 })
+      return fills.mock.calls.find(call => call[4] === deriveTabsStyle(theme).indicatorBg)?.[0]
+    }
+    tabs.paneActive = false
+    expect(paint()).toBeUndefined()
+    tabs.paneActive = true
+    const start = paint()!
+    tabs.activeKey = 'b'
+    const anim = (tabs as any)._underlineAnim
+    vi.spyOn(anim, 'isAnimating', 'get').mockReturnValue(true)
+    vi.spyOn(anim, 'value', 'get').mockReturnValue(0.5)
+    const halfway = paint()!
+    expect(halfway).toBeGreaterThan(start)
+    expect(halfway).toBeLessThan(tabs.tabRect('b')!.x)
+    tabs.dispose()
+  })
+
   it.each([1, 2, 3])('keeps its border flush with the background at DPR %s', dpr => {
     const tabs = new RenderTabs({ tabs: [], activeKey: '' })
     tabs.size = { width: 100, height: 32 }
@@ -469,6 +538,27 @@ describe('RenderTabs runtime invalidation', () => {
     })
 
     expect(onTabChange).toHaveBeenCalledWith(layout.overflowTabs[0]!.key)
+  })
+
+  it.each(['icon-strip', 'menu'] as const)('fits the active tab and retains the original tooltip in %s mode', mode => {
+    const measure = vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 9)
+    const label = 'Properties and preferences'
+    const tabs = new RenderTabs({ tabs: [{ key: 'p', label, icon: 'settings', closable: true }],
+      activeKey: 'p', overflowMode: mode })
+    const style = deriveTabsStyle(ImGuiDarkTheme)
+    tabs.layout({ ...constraints, maxWidth: 150 }, false, { theme: ImGuiDarkTheme })
+    const layout = tabs['_visibleTabLayout'](style)
+    const rect = layout.rects[0]!
+    expect(rect.fittedLabel).toMatch(/\.\.\.$/)
+    expect(tabs['_hitAtX'](rect.x + 3, layout).tooltip).toBe(label)
+    measure.mockClear()
+    tabs['_visibleTabLayout'](style)
+    expect(measure).not.toHaveBeenCalled()
+    tabs.tabs[0]!.tooltip = 'Custom'
+    expect(tabs['_hitAtX'](rect.x + 3, layout).tooltip).toBe('Custom')
+    tabs.layout({ ...constraints, maxWidth: 440 }, false, { theme: ImGuiDarkTheme })
+    expect(tabs['_visibleTabLayout'](style).rects[0]?.fittedLabel).toBeUndefined()
+    tabs.dispose()
   })
 
   it('uses a compact icon strip instead of an overflow menu when requested', () => {
@@ -1010,4 +1100,45 @@ describe('RenderTabs runtime invalidation', () => {
     expect(positions).toEqual([10])
     tabs.dispose()
   })
+})
+
+it('hands a click to the active document and preserves default tab focus for non-participants', () => {
+  const handoff = vi.fn((key: string) => key === 'editor')
+  const tabs = new RenderTabs({ tabs: [{ key: 'editor', label: 'Editor' }], activeKey: 'editor', onTabPointerFocus: handoff })
+  const focus = vi.spyOn(tabs, 'requestFocus').mockReturnValue(true)
+  tabs.attach(new PipelineOwner({}, ImGuiDarkTheme))
+  tabs.layout(constraints, false, { theme: ImGuiDarkTheme })
+  const position = { x: 20, y: 10 }
+  const click = () => {
+    tabs.onPointerDown({ pointerId: 1, position, type: 'down' })
+    tabs.onPointerUp({ pointerId: 1, position, type: 'up' })
+  }
+  click()
+  expect(handoff).toHaveBeenCalledWith('editor')
+  expect(focus).not.toHaveBeenCalled()
+  handoff.mockReturnValue(false)
+  click()
+  expect(focus).toHaveBeenCalledOnce()
+  tabs.dispose()
+})
+
+it('fits all tabs including close and dirty markers at the measured intrinsic width', () => {
+  const tabs = new RenderTabs({ activeKey: 'a', tabs: [
+    { key: 'a', label: '城市笔记.md', closable: true },
+    { key: 'b', label: 'Other.md', closable: true, icon: 'document' },
+  ] })
+  const owner = new PipelineOwner()
+  tabs.attach(owner)
+  try {
+    const clean = tabs.naturalWidth(owner.layoutContext)
+    tabs.tabs[1]!.dirty = true
+    const dirty = tabs.naturalWidth(owner.layoutContext)
+    expect(dirty).toBeGreaterThan(clean)
+    tabs.layout({ ...constraints, maxWidth: dirty })
+    const last = tabs.tabRect('b')!
+    expect(Math.ceil(last.x + last.width)).toBe(dirty)
+    tabs.layout({ ...constraints, maxWidth: 90 })
+    expect(tabs.naturalWidth(owner.layoutContext)).toBe(dirty)
+    expect(tabs.tabRect('a')).toBeDefined()
+  } finally { tabs.dispose() }
 })

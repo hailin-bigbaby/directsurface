@@ -68,7 +68,6 @@ const width = measure?.('16px sans-serif', 'Project name').width
 
 - 输入框或可编辑文本。
 - 代码编辑器或几十万行文本。
-- Markdown 文档渲染。
 - 需要逐字符选择和复制的内容区域。
 
 ## RenderText 最小示例
@@ -254,7 +253,7 @@ const help = new RenderParagraph(
 )
 ```
 
-`RenderParagraph` 没有省略号模式。需要单行省略时用 `RenderText`；需要大段 Markdown、标题层级、代码块或表格时用 [MarkdownViewer](../visualization/markdown-viewer.md)。
+`RenderParagraph` 没有省略号模式。需要单行省略时用 `RenderText`。
 
 ## 测量和性能
 
@@ -277,7 +276,6 @@ const help = new RenderParagraph(
 - 列表、表格、树节点中的短文本优先用 `RenderText`。
 - 大量行内文本需要省略时，尽量减少文本内容和布局宽度的频繁变化。
 - 长文档、日志、代码、JSON 使用 [PlainTextEditor](../visualization/plain-text-editor.md)。
-- Markdown 文档使用 [MarkdownViewer](../visualization/markdown-viewer.md)。
 
 ## 复制和选择
 
@@ -287,21 +285,20 @@ const help = new RenderParagraph(
 
 - [ListView](../data/list-view.md) 的 `copyText`。
 - ObjectInspector 的节点复制。
-- [MarkdownViewer](../visualization/markdown-viewer.md) 的文档选区复制。
 - [PlainTextEditor](../visualization/plain-text-editor.md) 的文本选择复制。
 
 不要期望用户像浏览器 DOM 文本一样直接拖选 `RenderText`。
 
 ## 与输入和文档组件的区别
 
-| 能力 | `RenderText` | `RenderParagraph` | `RenderTextBox` | `RenderTextArea` | `RenderMarkdownViewer` |
-| --- | --- | --- | --- | --- | --- |
-| 是否可编辑 | 否 | 否 | 是 | 是 | 否 |
-| 行数 | 单行 | 多行 | 单行 | 多行 | 多块文档 |
-| 省略号 | 支持 | 不支持 | 输入框内部行为 | 输入框内部行为 | 由块渲染决定 |
-| 自动换行 | 不支持 | 支持 | 不支持 | 支持 | 支持 |
-| 文字选择复制 | 不支持 | 不支持 | 支持输入选择 | 支持输入选择 | 支持文档选区 |
-| 适合场景 | 标签、标题、短值 | 说明段落 | 表单输入 | 多行输入 | 文档阅读 |
+| 能力 | `RenderText` | `RenderParagraph` | `RenderTextBox` | `RenderTextArea` |
+| --- | --- | --- | --- | --- |
+| 是否可编辑 | 否 | 否 | 是 | 是 |
+| 行数 | 单行 | 多行 | 单行 | 多行 |
+| 省略号 | 支持 | 不支持 | 输入框内部行为 | 输入框内部行为 |
+| 自动换行 | 不支持 | 支持 | 不支持 | 支持 |
+| 文字选择复制 | 不支持 | 不支持 | 支持输入选择 | 支持输入选择 |
+| 适合场景 | 标签、标题、短值 | 说明段落 | 表单输入 | 多行输入 |
 
 ## 常见问题
 
@@ -332,7 +329,6 @@ DirectSurface UI 的基础文本是 canvas 绘制对象，不是 DOM 文本。�
 - [TextBox](../input/text-box.md)
 - [TextArea](../input/text-area.md)
 - [ListView](../data/list-view.md)
-- [MarkdownViewer](../visualization/markdown-viewer.md)
 - [PlainTextEditor](../visualization/plain-text-editor.md)
 - [主题与状态](../../themes.md)
 - [布局与约束](../../lifecycle.md)

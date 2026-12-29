@@ -52,3 +52,16 @@ A batch follows native Canvas single-path rasterization, which can differ slight
 ## Stable sizing and automatic row height
 
 Default controls, tabs and fixed-height data rows retain their height when interaction colors change. DataGrid columns that explicitly enable `autoRowHeight` follow their content, column width and font metrics, while preserving the scroll anchor. Color-only hover and selection styles do not change row height. See [DataGrid automatic row height](components/data/data-grid.md#自动行高与换行) for the sizing contract.
+
+## Silver and Graphite
+
+```ts
+import { SilverLightTheme, GraphiteDarkTheme } from 'directsurface'
+
+const theme = matchMedia('(prefers-color-scheme: dark)').matches
+  ? GraphiteDarkTheme : SilverLightTheme
+```
+
+Pass the result to `Application.mount('#app').run(mainWindow, { theme })` or call `host.setTheme(theme)` to switch an existing app. The presets share component policies for focus, selection, separators and surface contrast.
+
+Call `await loadDirectSurfaceFonts()` after registering browser fonts. Optional `sourceHan: true` uses an application-hosted Source Han Sans CN 2.005R file at the exported `sourceHanWebPath` relative to `baseURL` or the document base. The package does not ship this file. The loader checks its digest and falls back to local fonts on failure. Use `isSourceHanReady()` to check registration.

@@ -75,6 +75,20 @@ afterEach(() => {
 })
 
 describe('TooltipManager lifecycle', () => {
+  it('clears the hovered control when flipping above it near the bottom', () => {
+    vi.useFakeTimers()
+    const manager = new TooltipManager()
+    setPopupTestContext()
+    const target = { globalOffset: { x: 70, y: 196 }, size: { width: 80, height: 40 } }
+    manager.showForTarget(target, 'Hint', { x: 95, y: 232 }, 0)
+    vi.advanceTimersByTime(200)
+    const context = createPaintContext()
+    manager.paint(context, { x: 0, y: 0 })
+    const box = vi.mocked(context.ctx.roundRect).mock.calls[0]!
+    expect(box[1] + box[3]).toBeLessThan(target.globalOffset.y)
+    manager.dispose()
+  })
+
   it('does not retire a newer target displaying the same text', () => {
     vi.useFakeTimers()
     const presenter = new TooltipManager()

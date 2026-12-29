@@ -79,6 +79,7 @@ export class PopupRenderNode extends BaseRenderObject implements InteractiveRend
 export type PopupRenderSurfaceSync = (root: RenderObject, popupContext: PopupContext) => void
 
 export class PopupRenderSurface {
+  private _cursorHit?: { x: number; y: number; path: HitTestResult }
   private readonly _host: PopupRenderHost
   private _root: RenderObject | null
   private _sync?: PopupRenderSurfaceSync
@@ -103,6 +104,7 @@ export class PopupRenderSurface {
 
   setRoot(root: RenderObject | null): void {
     if (this._root === root) return
+    this._cursorHit = undefined
     this._root = root
     this._host.setRoot(root)
   }
@@ -113,8 +115,17 @@ export class PopupRenderSurface {
 
   hitTest(point: Offset, popupContext: PopupContext): boolean {
     this._syncRoot(popupContext)
-    if (!this._root) return false
-    return this._root.hitTestPath(point, new HitTestResult())
+    const path = new HitTestResult()
+    const hit = this._root?.hitTestPath(point, path) ?? false
+    this._cursorHit = hit ? { x: point.x, y: point.y, path } : undefined
+    return hit
+  }
+
+  /** Reuse the hit from the manager's window/occlusion check. */
+  cursorAt(point: Offset): string | undefined {
+    const hit = this._cursorHit
+    if (!hit || point.x !== hit.x || point.y !== hit.y) return undefined
+    return this._host.cursorAt(point, hit.path)
   }
 
   handlePointerDown(event: PointerEvent, popupContext: PopupContext): boolean {
@@ -142,6 +153,8 @@ export class PopupRenderSurface {
     return this._host.handlePointerLeave(event)
   }
 
+  cancelWheelScroll(): void { this._host.cancelWheelScroll() }
+
   handleWheel(event: WheelPointerEvent, popupContext: PopupContext): boolean {
     this._syncRoot(popupContext)
     return this._host.handleWheel(event)
@@ -157,10 +170,12 @@ export class PopupRenderSurface {
   }
 
   reset(): void {
+    this._cursorHit = undefined
     try { this._host.reset() } finally { this._host.suspendAnimations() }
   }
 
   dispose(): void {
+    this._cursorHit = undefined
     this._host.dispose()
     this._root = null
     this._sync = undefined

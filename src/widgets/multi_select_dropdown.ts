@@ -1,3 +1,5 @@
+import { paintFocusOutline } from '../rendering/focus_ring'
+import { deriveComponentPolicy } from '../theme/component_policy'
 import { isImeCompositionKey } from '../core/keyboard_event'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
@@ -9,14 +11,12 @@ import {
 import type { PaintContext } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import {
-  blendColor,
   deriveCheckboxStyle,
   deriveDropdownStyle,
   derivePopupStyle,
   deriveScrollbarStyle,
   deriveTextInputStyle,
   resolveBgColor,
-  resolveContrastText,
   resolveTextColor,
 } from '../theme/component_styles'
 import { constrainSize, RenderObject } from '../core/render_object'
@@ -37,19 +37,20 @@ import {
   resolvePopupAnchorTarget,
   resolvePopupAnchorRect,
 } from '../core/popup_anchor'
-import { drawPopupPanel } from '../rendering/popup_painter'
+import { drawPopupPanel, paintPickerFooterButtons, pickerFooterLayout } from '../rendering/popup_painter'
+import { paintCheckboxBox } from './surface_appearance'
 import { TextMeasurer } from '../core/text_measurer'
 import { ellipsizeText } from '../core/text_overflow'
 import { PopupTextInput } from './popup_text_input'
 import { resolveDropdownPopupLayout, type DropdownOption, type DropdownPopupLayout } from './dropdown'
 import { TooltipService } from './tooltip'
 import {
-  layoutFormFieldInlineContent,
   formFieldPaintContext,
+  pointInField,
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
-import { paintTriggerFieldShell } from './trigger_field_shell'
+import { layoutDropdownTrigger, paintTriggerFieldShell, triggerPaintBounds } from './trigger_field_shell'
 import { measureChipLayout, paintChip } from './chip'
 import { paintIconGlyph } from './icon'
 import {
@@ -80,6 +81,7 @@ function summaryText(
   placeholder: string,
   availableWidth: number,
   measureText: (text: string) => number,
+  separator = ', ',
 ): { text: string; placeholder: boolean } {
   const selectedOptions = resolveSelectedOptions(options, values)
   if (selectedOptions.length === 0) {
@@ -89,16 +91,18 @@ function summaryText(
     }
   }
 
-  const fullText = selectedOptions.map(option => option.label).join(', ')
+  const fullText = selectedOptions.map(option => option.label).join(separator)
   if (measureText(fullText) <= availableWidth) {
     return { text: fullText, placeholder: false }
   }
 
+  // Use the compact separator before sacrificing a whole selected label.
+  const compact = separator === '、' ? ', ' : separator
   let visibleLabels = ''
   let bestText = ''
   for (let index = 0; index < selectedOptions.length; index += 1) {
     const option = selectedOptions[index]!
-    const nextLabels = visibleLabels ? `${visibleLabels}, ${option.label}` : option.label
+    const nextLabels = visibleLabels ? `${visibleLabels}${compact}${option.label}` : option.label
     const hiddenCount = selectedOptions.length - index - 1
     const candidate = hiddenCount > 0 ? `${nextLabels} +${hiddenCount}` : nextLabels
     if (measureText(candidate) > availableWidth) break
@@ -627,8 +631,9 @@ export class MultiSelectDropdownPopup extends PopupShell {
     const popupStyle = derivePopupStyle(context.theme)
     const y = contentY + listHeight + popupStyle.padding
     if (point.y < y || point.y > y + itemHeight || point.x < rect.x || point.x > rect.x + rect.w) return null
-    const buttonWidth = rect.w / 3
-    const index = Math.min(2, Math.max(0, Math.floor((point.x - rect.x) / buttonWidth)))
+    const { inset, buttonWidth } = pickerFooterLayout(rect.w, 4, 3)
+    if (buttonWidth <= 0 || point.x < rect.x + inset || point.x > rect.x + rect.w - inset) return null
+    const index = Math.min(2, Math.floor((point.x - rect.x - inset) / buttonWidth))
     return index === 0 ? 'ok' : index === 1 ? 'cancel' : 'clear'
   }
 
@@ -843,7 +848,7 @@ export class MultiSelectDropdownPopup extends PopupShell {
     if (!this.visible || !this.hitTest(event.position, context)) return false
     const maxScroll = this._rowsScroll.max()
     if (maxScroll <= 0 || event.deltaY === 0) return false
-    this._rowsScroll.wheel(event.deltaY)
+    this._rowsScroll.wheel(event, deriveDropdownStyle(context.theme).itemHeight)
     return true
   }
 
@@ -943,10 +948,12 @@ export class MultiSelectDropdownPopup extends PopupShell {
       const itemY = rowY + 1
       const itemDrawH = Math.max(0, itemHeight - 2)
       if (itemState !== 'normal' && itemW > 0 && itemDrawH > 0) {
-        dl.fillRect(itemX, itemY, itemW, itemDrawH, resolveBgColor(dropdown.itemBg, itemState), dropdown.itemRadius)
+        dl.fillRect(itemX, itemY, itemW, itemDrawH,
+          hovered && !option.disabled && deriveComponentPolicy(context.theme).selection === 'satin'
+            ? context.theme.selectionMuted : resolveBgColor(dropdown.itemBg, itemState), dropdown.itemRadius)
       }
       if (keyboardActive && !option.disabled && itemW > 2 && itemDrawH > 2) {
-        dl.strokeRect(itemX, itemY, itemW, itemDrawH, context.theme.focusBorder, 1.5, dropdown.itemRadius)
+        paintFocusOutline(dl, context.theme, itemX, itemY, itemW, itemDrawH, context.theme.focusBorder, dropdown.itemRadius)
       }
 
       const boxBg = selected
@@ -955,16 +962,15 @@ export class MultiSelectDropdownPopup extends PopupShell {
       const boxBorder = !selected || context.theme.contrastMode === 'high'
         ? resolveBgColor(checkbox.boxBorder, checkboxState)
         : undefined
-      dl.fillAndStrokeRect(
-        checkboxX,
-        checkboxY,
-        checkboxSize,
-        checkboxSize,
-        boxBg,
-        boxBorder,
-        1,
-        checkbox.borderRadius,
-        { hairline: true },
+      paintCheckboxBox(
+        dl,
+        { x: checkboxX, y: checkboxY, width: checkboxSize, height: checkboxSize },
+        { background: boxBg, border: boxBorder, borderWidth: 1, borderRadius: checkbox.borderRadius },
+        {
+          checkedProgress: selected ? 1 : 0,
+          disabled: !!option.disabled,
+          ...deriveComponentPolicy(context.theme).controlSurface,
+        },
       )
       if (selected) {
         dl.drawCheckmark(
@@ -1014,59 +1020,27 @@ export class MultiSelectDropdownPopup extends PopupShell {
 
     if (this._showFooter) {
       const footerY = contentY + listHeight + popupStyle.padding
-      const buttonWidth = rect.w / 3
-      const labels: Array<{ action: MultiSelectFooterAction; text: string }> = [
-        { action: 'ok', text: '确定' },
-        { action: 'cancel', text: '取消' },
-        { action: 'clear', text: '清除' },
-      ]
-      dl.line(
-        rect.x + 1,
-        footerY - 0.5,
-        rect.x + rect.w - 1,
-        footerY - 0.5,
-        dropdown.separator,
-        1,
+      paintPickerFooterButtons<MultiSelectFooterAction>(
+        dl,
+        context.theme,
+        { x: rect.x, y: footerY, width: rect.w, height: itemHeight },
+        {
+          padding: 4,
+          separator: dropdown.separator,
+          footerButtonBg: dropdown.itemBg,
+          borderRadius: dropdown.itemRadius,
+          fontSize: dropdown.fontSize,
+          fontFamily: dropdown.fontFamily,
+          text: resolveTextColor(dropdown.itemText, 'normal'),
+          textDisabled: resolveTextColor(dropdown.itemText, 'disabled'),
+          hoveredKey: this._hoveredFooterAction,
+          buttons: [
+            { key: 'ok', label: '确定', role: 'primary' },
+            { key: 'cancel', label: '取消', role: 'cancel' },
+            { key: 'clear', label: '清除', role: 'secondary' },
+          ],
+        },
       )
-      for (let i = 0; i < labels.length; i++) {
-        const item = labels[i]!
-        const buttonX = rect.x + i * buttonWidth
-        const itemState = this._hoveredFooterAction === item.action ? 'hovered' : 'normal'
-        const btnX = buttonX + 4
-        const btnY = footerY + 2
-        const btnW = Math.max(0, buttonWidth - 8)
-        const btnH = Math.max(0, itemHeight - 4)
-        if (itemState !== 'normal' && btnW > 0 && btnH > 0) {
-          dl.fillRect(btnX, btnY, btnW, btnH, resolveBgColor(dropdown.itemBg, itemState), dropdown.itemRadius)
-        }
-        if (i > 0) {
-          dl.line(
-            buttonX + 0.5,
-            footerY + 6,
-            buttonX + 0.5,
-            footerY + itemHeight - 6,
-            dropdown.separator,
-            1,
-          )
-        }
-        const btnBg = itemState !== 'normal'
-          ? resolveBgColor(dropdown.itemBg, itemState)
-          : popupStyle.bgColor
-        const textColor = item.action === 'ok'
-          ? resolveContrastText(context.theme, btnBg, context.theme.textAccent, popupStyle.bgColor)
-          : resolveTextColor(dropdown.itemText, itemState)
-        dl.fillText(
-          item.text,
-          buttonX + buttonWidth / 2,
-          footerY + itemHeight / 2,
-          textColor,
-          dropdown.fontSize,
-          dropdown.fontFamily,
-          'center',
-          'middle',
-          item.action === 'ok' ? 500 : undefined,
-        )
-      }
     }
   }
 
@@ -1103,6 +1077,7 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     MultiSelectDropdownValueChangeReason,
     readonly DropdownOption[]
   > {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   static override debugTypeName = 'RenderMultiSelectDropdown'
   private _options: DropdownOption[]
   private _values: string[]
@@ -1338,6 +1313,8 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     const dropdown = deriveDropdownStyle(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, width, {
+      editable: this.searchable,
+      readonly: readonlyVisual,
       height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._focused,
       hovered: readonlyVisual ? false : this._hovered,
@@ -1349,14 +1326,6 @@ export class RenderMultiSelectDropdown extends RenderBox implements
       reserveTrailingWidth: dropdown.fontSize,
     })
     const fieldHeight = shell.fieldHeight
-    if (readonlyVisual) {
-      const readonlyTint = blendColor(
-        resolveBgColor(input.inputBg, 'normal'),
-        input.placeholderText,
-        0.06,
-      )
-      dl.fillRect(offset.x + 1, offset.y + 1, Math.max(0, width - 2), Math.max(0, fieldHeight - 2), readonlyTint, Math.max(0, input.borderRadius - 1))
-    }
     const chips = this._chipLayouts(shell.valueRect)
     const paintedChips = this._paintChips(context, chips, {
       x: shell.valueRect.x,
@@ -1371,6 +1340,7 @@ export class RenderMultiSelectDropdown extends RenderBox implements
         this.placeholder,
         shell.valueRect.w,
         text => TextMeasurer.measureWidth(text, dropdown.fontSize, dropdown.fontFamily),
+        deriveComponentPolicy(context.theme).selection === 'satin' ? '、' : ', ',
       )
       const textColor = this.disabled
         ? input.textDisabled
@@ -1432,7 +1402,7 @@ export class RenderMultiSelectDropdown extends RenderBox implements
   onPointerDown(event: PointerEvent): void {
     if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
     if (!isPrimaryPointerButton(event)) return
-    if (this.disabled || this.readonly || !this._hitField(event.position)) return
+    if (this.disabled || this.readonly || !pointInField(this, event.position)) return
     const action = this._pointerActionAt(event.position)
     if (action) {
       event.preventActivation?.()
@@ -1483,13 +1453,8 @@ export class RenderMultiSelectDropdown extends RenderBox implements
   }
 
   private _triggerLayout() {
-    const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
-      prefixText: this.prefixText,
-      suffixText: this.suffixText,
-      showClearButton: this._showClearButton(),
-      reserveTrailingWidth: deriveDropdownStyle(this.themeForLayoutMetrics()).fontSize,
-    })
+    return layoutDropdownTrigger(this.themeForLayoutMetrics(), this.globalOffset, this.size,
+      this.prefixText, this.suffixText, this._showClearButton())
   }
 
   private _clearValues(): void {
@@ -1550,7 +1515,7 @@ export class RenderMultiSelectDropdown extends RenderBox implements
 
   onPointerMove(event: PointerEvent): void {
     if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(event)) return
-    const hovered = !this.disabled && !this.readonly && this._hitField(event.position)
+    const hovered = !this.disabled && !this.readonly && pointInField(this, event.position)
     const chipHit = hovered ? this._locateChipHit(event.position) : { chipValue: null, removeValue: null }
     if (
       hovered === this._hovered &&
@@ -1614,15 +1579,6 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     if (hadPressedAction) this.markNeedsPaint()
   }
 
-  private _hitField(position: Offset): boolean {
-    const global = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= global.x &&
-      position.x <= global.x + this.size.width &&
-      position.y >= global.y &&
-      position.y <= global.y + fieldHeight
-  }
-
   dispose(): void {
     this._pendingGesture.resolveTerminal(
       'rejected',
@@ -1633,10 +1589,6 @@ export class RenderMultiSelectDropdown extends RenderBox implements
       () => { this._focused = false },
       () => super.dispose(),
     )
-  }
-
-  private _inputStyle(): ReturnType<typeof deriveTextInputStyle> {
-    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
   private _chipLayouts(valueRect: { x: number; y: number; w: number; h: number }): TriggerChipLayout[] {
@@ -1754,7 +1706,7 @@ export class RenderMultiSelectDropdown extends RenderBox implements
   }
 
   private _pointerActionAt(position: Offset): MultiSelectPointerAction | null {
-    if (!this._hitField(position)) return null
+    if (!pointInField(this, position)) return null
     if (pointInFormFieldRect(this._triggerLayout().clearRect, position)) {
       return this._showClearButton() ? { kind: 'clear' } : null
     }

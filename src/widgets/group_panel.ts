@@ -1,6 +1,7 @@
+import { paintChromeStrip } from '../rendering/surface_material'
 import { TextMeasurer } from '../core/text_measurer'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
-import { RenderBox, resolveChildLayout, type RenderBoxOptions } from '../layout/render_box'
+import { RenderBox, replaceBoxChild, resolveChildLayout, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { deriveGroupPanelStyle } from '../theme/component_styles'
@@ -48,45 +49,15 @@ export class RenderGroupBox extends RenderBox {
   }
 
   setChild(child?: RenderBox): void {
-    if (this.child === child) return
-    if (this.child) {
-      this.child.parent = undefined
-      if (this.child.owner) this.child.detach()
-    }
-    this.child = child
-    if (child) {
-      child.parent = this
-      if (this.owner && child.owner !== this.owner) child.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.child, child, value => { this.child = value })
   }
 
   setHeaderActions(headerActions?: RenderBox): void {
-    if (this.headerActions === headerActions) return
-    if (this.headerActions) {
-      this.headerActions.parent = undefined
-      if (this.headerActions.owner) this.headerActions.detach()
-    }
-    this.headerActions = headerActions
-    if (headerActions) {
-      headerActions.parent = this
-      if (this.owner && headerActions.owner !== this.owner) headerActions.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.headerActions, headerActions, value => { this.headerActions = value })
   }
 
   setHeaderLeading(headerLeading?: RenderBox): void {
-    if (this.headerLeading === headerLeading) return
-    if (this.headerLeading) {
-      this.headerLeading.parent = undefined
-      if (this.headerLeading.owner) this.headerLeading.detach()
-    }
-    this.headerLeading = headerLeading
-    if (headerLeading) {
-      headerLeading.parent = this
-      if (this.owner && headerLeading.owner !== this.owner) headerLeading.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.headerLeading, headerLeading, value => { this.headerLeading = value })
   }
 
   visitChildren(visitor: (child: RenderObject) => void): void {
@@ -254,14 +225,7 @@ export class RenderGroupBox extends RenderBox {
     const dl = new DrawList(context)
     dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, style.backgroundColor, style.borderRadius)
     dl.pushRoundedClip(offset.x, offset.y, this.size.width, this.size.height, style.borderRadius)
-    dl.fillRect(
-      offset.x,
-      offset.y,
-      this.size.width,
-      Math.min(this._headerHeight, this.size.height),
-      style.headerBgBottom,
-      0,
-    )
+    paintChromeStrip(dl, context.theme, offset.x, offset.y, this.size.width, Math.min(this._headerHeight, this.size.height), style.headerBgBottom)
     dl.popClip()
     dl.line(
       offset.x,

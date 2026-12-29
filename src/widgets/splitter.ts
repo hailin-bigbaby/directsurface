@@ -1,6 +1,8 @@
 // Splitter: 可拖拽分割面板
 // 水平（左右）或垂直（上下）分割，拖拽或键盘调整比例
 
+import { FocusManager } from '../core/focus_manager'
+import { PopupManager } from '../core/popup_manager'
 import { DrawList } from '../rendering/draw_list'
 import {
   deriveSplitterStyle,
@@ -8,6 +10,7 @@ import {
   resolveTextColor,
 } from '../theme/component_styles'
 import type { PaintContext } from '../rendering/paint_context'
+import { deriveComponentPolicy } from '../theme/component_policy'
 import type { BoxConstraints, LayoutContext, Offset } from '../core/render_object'
 import { RenderObject } from '../core/render_object'
 import type { PointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
@@ -17,6 +20,15 @@ import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } fro
 import { assertFiniteNumber } from '../core/finite_geometry'
 
 export type SplitDirection = 'horizontal' | 'vertical'
+
+export const defaultSplitterSize = 5
+
+export function splitGeometry(extent: number, ratio: number, size = defaultSplitterSize) {
+  const bar = Math.min(Math.max(0, extent), Math.max(0, size))
+  const available = Math.max(0, extent - bar)
+  const first = Math.max(0, Math.min(available, Math.round(available * ratio)))
+  return { first, second: available - first, bar }
+}
 
 export class RenderSplitter extends FocusableControl implements InteractiveRenderObject {
   static override debugTypeName = 'RenderSplitter'
@@ -30,6 +42,8 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   private _maxRatio = 0.9
   private _fixedSize = 0
   readonly splitterSize: number
+  readonly variant: 'standard' | 'subtle' | 'dock'
+  private _collapsed: 'first' | 'second' | null = null
 
   private _releaseCursor?: () => void
   private _dragging = false
@@ -58,17 +72,21 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     minRatio?: number
     maxRatio?: number
     splitterSize?: number
+    variant?: 'standard' | 'subtle' | 'dock'
+    collapsed?: 'first' | 'second' | null
     fixedSize?: number
     onChange?: (ratio: number) => void
   }) {
-    super({ disabled: opts.disabled ?? false })
+    super({ disabled: !!opts.disabled || !!opts.collapsed })
+    this.variant = opts.variant ?? 'standard'
+    this._collapsed = opts.collapsed ?? null
     this.first = opts.first
     this.second = opts.second
     this.direction = opts.direction ?? 'horizontal'
     this._disabled = opts.disabled ?? false
     this._minRatio = assertFiniteNumber(opts.minRatio ?? 0.1, 'Splitter minRatio')
     this._maxRatio = assertFiniteNumber(opts.maxRatio ?? 0.9, 'Splitter maxRatio')
-    this.splitterSize = assertFiniteNumber(opts.splitterSize ?? 5, 'Splitter splitterSize')
+    this.splitterSize = assertFiniteNumber(opts.splitterSize ?? (this.variant === 'subtle' ? 1 : defaultSplitterSize), 'Splitter splitterSize')
     this._fixedSize = assertFiniteNumber(opts.fixedSize ?? 0, 'Splitter fixedSize')
     const ratio = assertFiniteNumber(opts.ratio ?? 0.5, 'Splitter ratio')
     this._ratio = Math.max(this._minRatio, Math.min(this._maxRatio, ratio))
@@ -117,13 +135,56 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   set disabled(value: boolean) {
     if (this._disabled === value) return
     this._disabled = value
-    this.setDisabledState(value)
+    this.setDisabledState(value || !!this._collapsed)
+  }
+
+  get collapsed() { return this._collapsed }
+  set collapsed(value: 'first' | 'second' | null) {
+    if (value === this._collapsed) return
+    this._collapsed = value
+    if (value) this.owner?.cancelPointersForSubtree(this._dragging ? this : this[value])
+    this.setDisabledState(this._disabled || !!value)
+    this.markNeedsLayout()
+    if (value) {
+      const hidden = this[value]
+      const owners = new Set<object>()
+      const snapshot = (child: RenderObject) => {
+        if (owners.has(child)) return
+        owners.add(child)
+        child.visitChildren(snapshot)
+      }
+      snapshot(hidden)
+      // A popup can restore its opener when it closes.
+      try { PopupManager.instance.closeOwnedByAny(owners) }
+      finally { FocusManager.clearFocusWithinIfInitialized(hidden) }
+    }
+  }
+
+  // Both children remain owned for disposal, but only expanded content can receive focus.
+  override visitContentChildren(visitor: (child: RenderObject) => void): void {
+    if (!this._disposeChildren) return
+    if (this.collapsed !== 'first') visitor(this.first)
+    if (this.collapsed !== 'second') visitor(this.second)
+  }
+
+  override isFocusChildActive(child: RenderObject): boolean {
+    return !(this.collapsed && this[this.collapsed] === child) && super.isFocusChildActive(child)
   }
 
   visitChildren(visitor: (child: RenderObject) => void): void {
     if (!this._disposeChildren) return
     visitor(this.first)
     visitor(this.second)
+  }
+
+  private _endInteractions(): void {
+    this.owner?.cancelPointersForSubtree(this)
+    // A standalone owner may not provide a dispatcher.
+    if (this._dragging || this._hovered) this._cancelDrag()
+  }
+
+  override detach(): void {
+    try { this._endInteractions() } finally { super.detach() }
   }
 
   disposeKeepingChildren(): void {
@@ -143,6 +204,11 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
         : constraints.maxHeight
     this.size = { width: w, height: h }
 
+    if (this.collapsed) {
+      const active = this.collapsed === 'first' ? this.second : this.first
+      this._layoutChildInSlot(active, { x: 0, y: 0, width: w, height: h }, context)
+      return
+    }
     if (this.direction === 'horizontal') {
       const { first: firstW, second: secondW, bar } = this._splitGeometry(w)
 
@@ -157,10 +223,8 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   }
 
   private _splitGeometry(extent: number): { first: number; second: number; bar: number } {
-    const bar = Math.min(Math.max(0, extent), Math.max(0, this.splitterSize))
-    const available = Math.max(0, extent - bar)
-    const first = Math.max(0, Math.min(available, Math.round(available * this.ratio)))
-    return { first, second: available - first, bar }
+    if (this.collapsed) return { first: this.collapsed === 'first' ? 0 : extent, second: this.collapsed === 'second' ? 0 : extent, bar: 0 }
+    return splitGeometry(extent, this.ratio, this.splitterSize)
   }
 
   private _layoutChildInSlot(child: RenderObject, slot: { x: number; y: number; width: number; height: number }, context: LayoutContext): void {
@@ -195,11 +259,43 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     const splitterColor = resolveBgColor(s.barBg, state)
     const gripColor = resolveTextColor(s.gripText, state)
 
-    this.first.paint(context, { x: x + this.first.offset.x, y: y + this.first.offset.y })
-    this.second.paint(context, { x: x + this.second.offset.x, y: y + this.second.offset.y })
+    this.visitContentChildren(child => child.paint(context, { x: x + child.offset.x, y: y + child.offset.y }))
 
     const { first, bar } = this._splitGeometry(this.direction === 'horizontal' ? w : h)
     if (bar <= 0 || w <= 0 || h <= 0) return
+    const slim = deriveComponentPolicy(context.theme).chrome === 'glass'
+    if (this.variant === 'dock') {
+      const horizontal = this.direction === 'horizontal'
+      const length = horizontal ? h : w
+      const grip = Math.min(length, context.theme.controlHeight)
+      const thickness = Math.min(bar, 3)
+      const active = this.isFocusVisible || state === 'pressed' || state === 'hovered'
+      const ink = active ? context.theme.focusBorder : context.theme.contrastMode === 'high'
+        ? context.theme.textPrimary : context.theme.borderDataStrong
+      const pos = first + (bar - thickness) / 2
+      if (active) {
+        if (horizontal) dl.fillRect(x + first, y, bar, h, splitterColor)
+        else dl.fillRect(x, y + first, w, bar, splitterColor)
+      }
+      if (horizontal) dl.fillRect(x + pos, y + (h - grip) / 2, thickness, grip, ink, thickness / 2)
+      else dl.fillRect(x + (w - grip) / 2, y + pos, grip, thickness, ink, thickness / 2)
+      return
+    }
+    if (this.variant === 'subtle' || slim) {
+      const horizontal = this.direction === 'horizontal'
+      const extent = horizontal ? w : h
+      const active = this.isFocusVisible || state === 'pressed'
+      const thickness = Math.min(extent, active ? s.subtle.pressedSize : state === 'hovered' ? s.subtle.hoverSize : 1)
+      if (slim && this.variant !== 'subtle') {
+        if (horizontal) dl.fillRect(x + first, y, bar, h, context.theme.surfaceNav, 0)
+        else dl.fillRect(x, y + first, w, bar, context.theme.surfaceNav, 0)
+      }
+      const start = Math.min(extent - thickness, Math.max(0, Math.round(first + (bar - thickness) / 2)))
+      const color = resolveBgColor(s.subtle.line, active ? 'pressed' : state)
+      if (horizontal) dl.fillRect(x + start, y, thickness, h, color, 0)
+      else dl.fillRect(x, y + start, w, thickness, color, 0)
+      return
+    }
     if (this.direction === 'horizontal') {
       const sx = x + first
       dl.fillRect(sx, y, bar, h, splitterColor, 0)
@@ -238,6 +334,14 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     const g = this.globalOffset
     const { first, bar } = this._splitGeometry(this.direction === 'horizontal' ? this.size.width : this.size.height)
     if (bar <= 0 || this.size.width <= 0 || this.size.height <= 0) return false
+    if (this.variant === 'subtle') {
+      const x = p.x - g.x, y = p.y - g.y
+      if (x < 0 || x >= this.size.width || y < 0 || y >= this.size.height || this.isDisabled) return false
+      const axis = this.direction === 'horizontal' ? x : y
+      const hit = Math.max(bar, deriveSplitterStyle(this.currentTheme).subtle.hitSize)
+      const start = first + (bar - hit) / 2
+      return axis >= start && axis < start + hit
+    }
     if (this.direction === 'horizontal') {
       const sx = g.x + first
       return p.x >= sx && p.x <= sx + bar &&
@@ -258,6 +362,12 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     if (!this.hitTest(point)) return false
 
     const g = this.globalOffset
+    if (this.collapsed) {
+      const active = this.collapsed === 'first' ? this.second : this.first
+      active.prepareForRenderOrHitTest()
+      return active.hitTestPath(point, result)
+    }
+
     result.add({
       target: this as unknown as HitTestTarget,
       localPosition: { x: point.x - g.x, y: point.y - g.y },
@@ -302,8 +412,9 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
       const delta = this.direction === 'horizontal'
         ? e.position.x - this._dragStartPos
         : e.position.y - this._dragStartPos
+      const previous = this.ratio
       this.ratio = this._dragStartRatio + delta / total
-      this._onChange?.(this.ratio)
+      if (previous !== this.ratio) this._onChange?.(this.ratio)
       return
     }
 
@@ -313,6 +424,10 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   private _updateHover(e: PointerEvent): void {
     if (this.isDisabled || this._dragging) return
     const isHovered = this._inSplitter(e.position)
+    if (this.variant !== 'standard') {
+      if (isHovered) this.owner?.setCursor(this.direction === 'horizontal' ? 'col-resize' : 'row-resize')
+      else if (this._interaction.isHovered) this.owner?.setCursor('default')
+    }
     const hoverChanged = isHovered
       ? this._interaction.enterHover()
       : this._interaction.leaveHover()
@@ -328,12 +443,22 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     this._interaction.release()
     this._releaseCapture()
     if (wasDragging) {
+      if (this.variant !== 'standard') {
+        // The window's pointer-up handler resets its own resize cursor.
+        e.stopPropagation?.()
+        if (!this._inSplitter(e.position)) this.owner?.setCursor('default')
+      }
       this._updateHover(e)
       this.markNeedsPaint()
     }
   }
 
   onPointerCancel(_e: PointerEvent): void {
+    this._cancelDrag()
+  }
+
+  private _cancelDrag(): void {
+    if (this.variant !== 'standard' && (this._dragging || this._hovered)) this.owner?.setCursor('default')
     const hadState = this._dragging || this._interaction.isHovered || this._interaction.isPressed
     this._dragging = false
     this._releaseCursor?.()
@@ -345,6 +470,7 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   }
 
   onPointerLeave(_e: PointerEvent): void {
+    if (this.variant !== 'standard' && this._hovered && !this._dragging) this.owner?.setCursor('default')
     if (!this._interaction.leaveHover()) return
     this.markNeedsPaint()
   }
@@ -415,6 +541,7 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
 
   protected override onDisabledStateChanged(disabled: boolean, previous: ControlInteractionSnapshot): void {
     if (!disabled) return
+    if (this.variant !== 'standard' && (previous.hovered || this._dragging)) this.owner?.setCursor('default')
     this._dragging = false
     this._releaseCursor?.()
     this._releaseCursor = undefined
@@ -426,10 +553,7 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
   dispose(): void {
     if (this._disposed) return
     this._disposed = true
-    this._releaseCapture()
-    this._dragging = false
-    this._releaseCursor?.()
-    this._releaseCursor = undefined
+    this._endInteractions()
     super.dispose()
     this._onChange = undefined
   }

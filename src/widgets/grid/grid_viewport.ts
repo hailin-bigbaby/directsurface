@@ -31,6 +31,9 @@ export interface GridColumnSizingOptions<T extends Record<string, any> = any> {
 
 export const GRID_COLUMN_RESIZE_HANDLE_SIZE = 4
 
+// Fractional column widths can sum to just over the viewport width.
+const GRID_GEOMETRY_EPSILON = 1e-7
+
 export class GridViewport<T extends Record<string, any> = any> {
   rowHeight: number
   headerHeight: number
@@ -61,17 +64,25 @@ export class GridViewport<T extends Record<string, any> = any> {
   private _usesThemeHeaderHeight: boolean
   private _scrollbarWidth: number
   private _scrollbarStyle: ScrollbarStyleTokens
+  private readonly _fitRows: number
+  private _minRowHeight: number
   private _reserveScrollbars: boolean
+  private readonly _autoHorizontalGutter: boolean
+  private _horizontalOverflow?: boolean
+  private _heightWithoutHBar?: number
   private _lastColumns: GridColumnDef<T>[] = []
   private _lastVisibleRowCount = 0
 
+  onHorizontalScroll?: () => void
   onScrollChange?: (scrollY: number) => void
 
   constructor(options: {
     rowHeight?: number
+    fitRows?: number
     headerHeight?: number
     filterRowHeight?: number
     reserveScrollbars?: boolean
+    autoHorizontalGutter?: boolean
     onScrollChange?: (scrollY: number) => void
     footerHeight?: number
   }) {
@@ -79,12 +90,15 @@ export class GridViewport<T extends Record<string, any> = any> {
     this._usesThemeRowHeight = options.rowHeight === undefined
     this._usesThemeHeaderHeight = options.headerHeight === undefined
     this.rowHeight = options.rowHeight ?? defaultStyle.rowHeight
+    this._minRowHeight = this.rowHeight
+    this._fitRows = Number.isFinite(options.fitRows) ? Math.max(0, Math.floor(options.fitRows!)) : 0
     this.headerHeight = options.headerHeight ?? defaultStyle.headerHeight
     this._scrollbarStyle = deriveScrollbarStyle(ImGuiDarkTheme)
     this._scrollbarWidth = this._scrollbarStyle.gutterSize
     this.filterRowHeight = options.filterRowHeight ?? 0
     this.footerHeight = options.footerHeight ?? 0
     this._reserveScrollbars = options.reserveScrollbars ?? true
+    this._autoHorizontalGutter = options.autoHorizontalGutter ?? false
     this.onScrollChange = options.onScrollChange
   }
 
@@ -96,13 +110,15 @@ export class GridViewport<T extends Record<string, any> = any> {
   set reserveScrollbars(value: boolean) { this._reserveScrollbars = value }
 
   get viewWidth(): number {
-    const reservation = this._effectiveScrollbarReservation()
-    return Math.max(0, this._size.width - (reservation.vertical ? this.scrollbarWidth() : 0))
+    const vertical = this.reserveScrollbars || this._effectiveScrollbarReservation().vertical
+    return Math.max(0, this._size.width - (vertical ? this.scrollbarWidth() : 0))
   }
 
   get viewHeight(): number {
-    const reservation = this._effectiveScrollbarReservation()
-    return Math.max(0, this._size.height - this.headerSectionHeight - this.footerHeight - (reservation.horizontal ? this.scrollbarWidth() : 0))
+    const horizontal = this._reserveScrollbars === false
+      ? this._effectiveScrollbarReservation().horizontal
+      : this.reserveHorizontalGutter()
+    return Math.max(0, this._size.height - this.headerSectionHeight - this.footerHeight - (horizontal ? this.scrollbarWidth() : 0))
   }
 
   get headerSectionHeight(): number {
@@ -115,11 +131,13 @@ export class GridViewport<T extends Record<string, any> = any> {
     if (this._usesThemeHeaderHeight) this.headerHeight = tokens.headerHeight
     this._scrollbarStyle = deriveScrollbarStyle(theme)
     this._scrollbarWidth = this._scrollbarStyle.gutterSize
+    this._horizontalOverflow = undefined
   }
 
   setRowHeight(value: number): boolean {
     const next = Math.max(1, Number.isFinite(value) ? value : this.rowHeight)
-    if (!this._usesThemeRowHeight && next === this.rowHeight) return false
+    if (!this._usesThemeRowHeight && next === this._minRowHeight) return false
+    this._minRowHeight = next
     this._usesThemeRowHeight = false
     this.rowHeight = next
     return true
@@ -144,12 +162,27 @@ export class GridViewport<T extends Record<string, any> = any> {
       width: constraints.maxWidth === Infinity ? 600 : constraints.maxWidth,
       height: constraints.maxHeight === Infinity ? 400 : constraints.maxHeight,
     })
-    this._lastColumns = columns
     this.initColumnWidths(columns, theme, sizing)
+    if (this._fitRows) {
+      const minimum = this._usesThemeRowHeight ? this.rowHeight : this._minRowHeight
+      const horizontal = this.reserveHorizontalGutter()
+      const free = this._size.height - this.headerSectionHeight - this.footerHeight - (horizontal ? this._scrollbarWidth : 0)
+      this.rowHeight = Math.max(minimum, Math.floor(free / this._fitRows))
+    }
+    // Column resizing can clear the width cache before the next layout starts.
+    this._heightWithoutHBar = this._autoHorizontalGutter && this._reserveScrollbars && !this.reserveHorizontalGutter()
+      ? this.viewHeight : undefined
     return this._size
   }
 
+  focusedEndVisible(itemCount: number, focusedItemIndex: number): boolean {
+    const height = this._heightWithoutHBar
+    return height !== undefined && height > 0 && itemCount > 0 && focusedItemIndex === itemCount - 1 &&
+      this.scrollY + height >= this.totalContentHeight(itemCount) - GRID_GEOMETRY_EPSILON
+  }
+
   resetColumnWidths(): void {
+    this._horizontalOverflow = undefined
     this._colWidths = []
   }
 
@@ -158,6 +191,8 @@ export class GridViewport<T extends Record<string, any> = any> {
     theme: ResolvedTheme,
     sizing: GridColumnSizingOptions<T> = {},
   ): void {
+    this._lastColumns = columns
+    this._horizontalOverflow = undefined
     const totalWidth = this._size.width - (this._reserveScrollbars ? this.scrollbarWidth() : 0)
     const fixed = columns.filter(column => column.width).reduce((sum, column) => sum + (column.width ?? 0), 0)
     const flexCount = columns.filter(column => !column.width).length
@@ -234,8 +269,9 @@ export class GridViewport<T extends Record<string, any> = any> {
     for (let i = 0; i < heights.length; i++) rows.setMeasuredSizeAt(i, heights[i]!)
     this._variableRows = rows
     this._lastVisibleRowCount = keys.length
-    if (anchor) {
-      const index = rows.sizeCache.getIndex(anchor.key) ?? Math.min(anchor.index, keys.length - 1)
+    if (anchor && keys.length) {
+      const found = rows.sizeCache.getIndex(anchor.key)
+      const index = found < 0 ? Math.min(anchor.index, keys.length - 1) : found
       anchor.offsetWithinItem = Math.min(anchor.offsetWithinItem, Math.max(0, rows.getSize(index) - 1))
     }
     this.setScrollY(keys.length, anchor ? rows.preserveAnchor(anchor, this.viewHeight) : this.scrollY)
@@ -251,7 +287,8 @@ export class GridViewport<T extends Record<string, any> = any> {
     }
     if (!changed) return
     if (anchor) {
-      const index = rows.sizeCache.getIndex(anchor.key) ?? anchor.index
+      const found = rows.sizeCache.getIndex(anchor.key)
+      const index = found < 0 ? anchor.index : found
       anchor.offsetWithinItem = Math.min(anchor.offsetWithinItem, Math.max(0, rows.getSize(index) - 1))
     }
     this.setScrollY(rows.itemCount, anchor ? rows.preserveAnchor(anchor, this.viewHeight) : this.scrollY)
@@ -326,11 +363,25 @@ export class GridViewport<T extends Record<string, any> = any> {
   }
 
   scrollableContentWidth(columns: GridColumnDef<T>[]): number {
-    return Math.max(0, this.totalContentWidth() - this.fixedContentWidth(columns) - this.rightFixedContentWidth(columns))
+    const left = this.fixedContentWidth(columns)
+    const right = this.rightFixedContentWidth(columns)
+    const content = Math.max(0, this.totalContentWidth() - left - right)
+    const available = Math.max(0, this.viewWidth - left - right)
+    return Math.abs(content - available) <= GRID_GEOMETRY_EPSILON ? available : content
   }
 
   scrollableViewWidth(columns: GridColumnDef<T>[]): number {
     return Math.max(0, this.viewWidth - this.fixedRegionWidth(columns) - this.rightFixedRegionWidth(columns))
+  }
+
+  /** Preserve boundary containment without measuring the other axis on every frame. */
+  scrollByWheel(columns: GridColumnDef<T>[], rows: number, dx: number, dy: number): 'moved' | 'contained' | 'bubble' {
+    const x = this.scrollX
+    const y = this.scrollY
+    if (dx) this.setScrollX(columns, x + dx)
+    if (dy) this.setScrollY(rows, y + dy)
+    if (x !== this.scrollX || y !== this.scrollY) return 'moved'
+    return (dx && this.canScrollX(columns)) || (dy && this.canScrollY(rows)) ? 'contained' : 'bubble'
   }
 
   canScrollX(columns: GridColumnDef<T>[]): boolean {
@@ -378,12 +429,23 @@ export class GridViewport<T extends Record<string, any> = any> {
     }
   }
 
+  // Reuse pinned offsets and clips across rows, never across scroll or resize passes.
+  visibleColumnClips(columns: GridColumnDef<T>[], originX: number) {
+    const visible = []
+    for (let colIndex = 0; colIndex < columns.length; colIndex++) {
+      const columnX = this.cellX(columns, originX, colIndex)
+      const clip = this.visibleCellRect(columns, originX, colIndex, columnX)
+      if (clip.w > 0) visible.push({ colIndex, columnX, clipX: clip.x, clipW: clip.w })
+    }
+    return visible
+  }
+
   visibleCellRect(
     columns: GridColumnDef<T>[],
     originX: number,
     colIndex: number,
+    columnX = this.cellX(columns, originX, colIndex),
   ): { x: number; w: number } {
-    const columnX = this.cellX(columns, originX, colIndex)
     const columnWidth = this._colWidths[colIndex] ?? 0
     const region = this.columnRegion(columns, colIndex, originX)
     const x = Math.max(region.x, columnX)
@@ -434,11 +496,13 @@ export class GridViewport<T extends Record<string, any> = any> {
   setScrollX(columns: GridColumnDef<T>[], scrollX: number): void {
     const viewportSize = this.scrollableViewWidth(columns)
     const contentSize = this.scrollableContentWidth(columns)
+    const before = this.scrollX
     if (viewportSize <= 0 || contentSize <= viewportSize) {
       this._scroll.setScrollX(0, { viewportSize: 0, contentSize: 0 })
-      return
+    } else {
+      this._scroll.setScrollX(scrollX, { viewportSize, contentSize })
     }
-    this._scroll.setScrollX(scrollX, { viewportSize, contentSize })
+    if (before !== this.scrollX) this.onHorizontalScroll?.()
   }
 
   setScrollY(visibleRowCount: number, scrollY: number): void {
@@ -451,11 +515,13 @@ export class GridViewport<T extends Record<string, any> = any> {
     if (next !== before) this.onScrollChange?.(next)
   }
 
-  clampScrollOffsets(columns: GridColumnDef<T>[], visibleRowCount: number): void {
+  clampScrollOffsets(columns: GridColumnDef<T>[], visibleRowCount: number, keepFocusedEnd = false): void {
+    if (columns !== this._lastColumns) this._horizontalOverflow = undefined
     this._lastColumns = columns
     this._lastVisibleRowCount = visibleRowCount
     this.setScrollX(columns, this.scrollX)
-    this.setScrollY(visibleRowCount, this.scrollY)
+    const followEnd = keepFocusedEnd && this.reserveHorizontalGutter()
+    this.setScrollY(visibleRowCount, followEnd ? this.totalContentHeight(visibleRowCount) - this.viewHeight : this.scrollY)
   }
 
   rowAtY(globalY: number, globalOffset: Offset, visibleRowCount: number): number {
@@ -552,6 +618,8 @@ export class GridViewport<T extends Record<string, any> = any> {
         paddingH: options.paddingH,
         fontSize: options.fontSize,
         metrics: options.metrics,
+        title: column.title,
+        activeSort,
         showSort: groupIndex >= 0 || (!!column.sortable && (options.sortable || activeSort)),
         showFilter: true,
         groupIndex,
@@ -600,10 +668,10 @@ export class GridViewport<T extends Record<string, any> = any> {
     const availableAbove = Math.max(0, aboveBottom - viewportTop)
     const minimumUsableHeight = Math.min(minimumHeight, preferredPopupH)
     const placeBelow = availableBelow >= minimumUsableHeight || availableBelow >= availableAbove
-    const popupH = Math.min(
-      preferredPopupH,
-      placeBelow ? availableBelow : availableAbove,
-    )
+    const sideHeight = placeBelow ? availableBelow : availableAbove
+    // If neither side fits the controls and a usable list, let the popup
+    // overlap its anchor. The viewport clamp keeps the footer reachable.
+    const popupH = sideHeight < minimumUsableHeight ? preferredPopupH : Math.min(preferredPopupH, sideHeight)
     const popupY = placeBelow ? belowY : aboveBottom - popupH
 
     const popupRect = clampRectToPopupViewport(
@@ -796,24 +864,34 @@ export class GridViewport<T extends Record<string, any> = any> {
     return theme ? deriveScrollbarStyle(theme).gutterSize : this._scrollbarWidth
   }
 
+  private reserveHorizontalGutter(): boolean {
+    if (!this._reserveScrollbars) return this.totalContentWidth() - this._size.width > GRID_GEOMETRY_EPSILON
+    if (!this._autoHorizontalGutter) return true
+    if (this._horizontalOverflow !== undefined) return this._horizontalOverflow
+    // Match the horizontal track between pinned columns, keeping the vertical gutter stable.
+    const width = this.scrollableViewWidth(this._lastColumns)
+    this._horizontalOverflow = width > 0 && this.scrollableContentWidth(this._lastColumns) > width
+    return this._horizontalOverflow
+  }
+
   private _effectiveScrollbarReservation(
     columns: GridColumnDef<T>[] = this._lastColumns,
     visibleRowCount = this._lastVisibleRowCount,
   ): { vertical: boolean; horizontal: boolean } {
-    if (this._reserveScrollbars) return { vertical: true, horizontal: true }
     const scrollbarWidth = this.scrollbarWidth()
+    const contentWidth = this.totalContentWidth()
     let vertical = false
     let horizontal = false
     for (let index = 0; index < 3; index++) {
       const viewWidth = Math.max(0, this._size.width - (vertical ? scrollbarWidth : 0))
       const viewHeight = Math.max(0, this._size.height - this.headerSectionHeight - this.footerHeight - (horizontal ? scrollbarWidth : 0))
-      const nextHorizontal = this.totalContentWidth() > viewWidth
+      const nextHorizontal = contentWidth - viewWidth > GRID_GEOMETRY_EPSILON
       const nextVertical = this.totalContentHeight(visibleRowCount) > viewHeight
       if (nextVertical === vertical && nextHorizontal === horizontal) break
       vertical = nextVertical
       horizontal = nextHorizontal
     }
-    if (columns.length === 0 && this.totalContentWidth() === 0) horizontal = false
+    if (columns.length === 0 && contentWidth === 0) horizontal = false
     return { vertical, horizontal }
   }
 
@@ -835,12 +913,14 @@ export class GridViewport<T extends Record<string, any> = any> {
     const stretchSet = new Set(stretchColumns)
     const nonStretchWidth = widths.reduce((sum, width, index) =>
       stretchSet.has(index) ? sum : sum + width, 0)
-    const remaining = Math.max(0, totalWidth - nonStretchWidth)
-    const perColumn = remaining / stretchColumns.length
-    for (const index of stretchColumns) {
-      const column = columns[index]
-      if (!column) continue
-      widths[index] = Math.max(this.columnMinWidth(column), column.width ?? 0, perColumn)
+    // Freeze the widest minimums first, then divide the balance between flexible columns.
+    let remaining = Math.max(0, totalWidth - nonStretchWidth)
+    const minimum = (index: number) => Math.max(this.columnMinWidth(columns[index]!), columns[index]!.width ?? 0)
+    stretchColumns.sort((a, b) => minimum(b) - minimum(a))
+    for (const [position, index] of stretchColumns.entries()) {
+      const share = remaining / (stretchColumns.length - position)
+      widths[index] = Math.max(minimum(index), share)
+      remaining -= widths[index]!
     }
     return widths
   }

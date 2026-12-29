@@ -18,20 +18,19 @@ import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
 import {
-  blendColor,
   deriveDropdownStyle,
   deriveTextInputStyle,
-  resolveBgColor,
   resolveTextColor,
 } from '../theme/component_styles'
 import {
-  layoutFormFieldInlineContent,
+  fieldMetaWidth,
   formFieldPaintContext,
+  pointInField,
   pointInFormFieldRect,
   type FormFieldStatus,
 } from './form_field_shell'
 import {
-  paintTriggerFieldShell,
+  layoutDropdownTrigger, paintTriggerFieldShell, triggerPaintBounds,
 } from './trigger_field_shell'
 import { DropdownGridPopup } from './grid/popup/dropdown_grid_popup'
 import { LookupValueIndex } from './grid/lookup_value_index'
@@ -89,6 +88,7 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
     Focusable,
     GestureArenaMember,
     ValueEditor<string, LookupEditValueChangeReason, T | null> {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   readonly preventsPointerActivationOnAccept = true
 
   private _columns: LookupEditColumn[]
@@ -126,6 +126,7 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
   private readonly _textInput = new TextInputController({ source: this, onInvalidate: () => this.markNeedsPaint() })
   private readonly _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
+    getFont: () => deriveDropdownStyle(this.themeForLayoutMetrics()),
     getDisplayText: () => this._displayText(),
     measureText: text => this._measureText(text),
     getViewportWidth: () => this._editableWidth(),
@@ -134,7 +135,7 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
   private readonly _searchSession = new SearchFieldSession({
     input: this._textInput,
     line: this._singleLineInput,
-    hit: point => this._hitField(point),
+    hit: point => pointInField(this, point),
     enabled: () => !this.disabled && !this.readonly,
     disposed: () => this._disposed,
     searchable: () => this.searchable,
@@ -244,7 +245,7 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
   }
 
   private _hitRegion(position: Offset): string {
-    if (!this._hitField(position)) return 'lookup-helper'
+    if (!pointInField(this, position)) return 'lookup-helper'
     const layout = this._triggerLayout()
     if (pointInFormFieldRect(layout.clearRect, position)) return 'lookup-clear'
     if (pointInFormFieldRect(layout.trailingRect, position)) return 'lookup-arrow'
@@ -464,6 +465,8 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
     const dropdown = deriveDropdownStyle(context.theme)
     const readonlyVisual = this.readonly && !this.disabled
     const shell = paintTriggerFieldShell(context, offset, w, {
+      editable: this.searchable,
+      readonly: readonlyVisual,
       height: this.size.height,
       focused: readonlyVisual ? false : this._popup.visible || this._searchSession.focused,
       hovered: readonlyVisual ? false : this._hovered,
@@ -475,14 +478,6 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
       reserveTrailingWidth: dropdown.fontSize,
     })
     const fieldHeight = shell.fieldHeight
-    if (readonlyVisual) {
-      const readonlyTint = blendColor(
-        resolveBgColor(input.inputBg, 'normal'),
-        input.placeholderText,
-        0.06,
-      )
-      dl.fillRect(offset.x + 1, offset.y + 1, Math.max(0, w - 2), Math.max(0, fieldHeight - 2), readonlyTint, Math.max(0, input.borderRadius - 1))
-    }
     const displayText = this._displayText()
     const displayMeta = this._displayMetaText()
     const hasCommittedLabel = this._selectedLabel().length > 0
@@ -495,12 +490,9 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
     const text = showingPlaceholder ? this.placeholder : displayText
     const metaFontSize = Math.max(11, dropdown.fontSize - 1)
     const metaTextColor = this.disabled ? input.textDisabled : input.placeholderText
-    const metaWidth = displayMeta
-      ? TextMeasurer.measureWidth(displayMeta, metaFontSize, dropdown.fontFamily)
-      : 0
-    const metaGap = displayMeta ? 8 : 0
-    const metaX = shell.valueRect.x + Math.max(0, shell.valueRect.w - metaWidth)
-    const textClipWidth = Math.max(0, shell.valueRect.w - metaWidth - metaGap)
+    const reserved = fieldMetaWidth(shell.valueRect.w, displayText, displayMeta, dropdown.fontSize, dropdown.fontFamily)
+    const metaX = shell.valueRect.x + shell.valueRect.w - reserved + 8
+    const textClipWidth = shell.valueRect.w - reserved
     dl.pushClip(shell.valueRect.x, y, textClipWidth, fieldHeight)
     if (this._searchSession.focused && this.searchable && this._textInput.hasSession) {
       paintSingleLineEditableText({
@@ -532,7 +524,7 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
       fontFamily: dropdown.fontFamily,
     })
     dl.popClip()
-    if (displayMeta) {
+    if (reserved > 0) {
       dl.pushClip(metaX, y, Math.max(0, shell.valueRect.x + shell.valueRect.w - metaX), fieldHeight)
       dl.fillText(displayMeta, metaX, y + fieldHeight / 2, metaTextColor, metaFontSize, dropdown.fontFamily, 'left', 'middle')
       dl.popClip()
@@ -557,7 +549,7 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
 
   onPointerDown(e: PointerEvent): void {
     if (this._searchSession.ignores(e)) return
-    if (!isPrimaryPointerButton(e) || this.disabled || !this._hitField(e.position)) return
+    if (!isPrimaryPointerButton(e) || this.disabled || !pointInField(this, e.position)) return
     const layout = this._triggerLayout()
     if (pointInFormFieldRect(layout.clearRect, e.position)) {
       this._clearValue()
@@ -724,11 +716,12 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
     if (generation === this._queryGeneration && this._popup.visible && !this._disposed) this._popup.setRows(rows)
   }
 
+  override getMinLayoutWidthHint(): number { return 128 }
+
   private _editableWidth(): number {
     const style = deriveDropdownStyle(this.themeForLayoutMetrics())
-    const meta = this._displayMetaText()
-    const metaWidth = meta ? TextMeasurer.measureWidth(meta, Math.max(11, style.fontSize - 1), style.fontFamily) + 8 : 0
-    return Math.max(0, this._triggerLayout().valueRect.w - metaWidth)
+    const width = this._triggerLayout().valueRect.w
+    return width - fieldMetaWidth(width, this._displayText(), this._displayMetaText(), style.fontSize, style.fontFamily)
   }
 
   private _measureText(text: string): number {
@@ -784,13 +777,8 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
   }
 
   private _triggerLayout() {
-    const style = this._inputStyle()
-    return layoutFormFieldInlineContent(style, this.globalOffset, this.size.width, this.size.height, {
-      prefixText: this.prefixText,
-      suffixText: this.suffixText,
-      showClearButton: this._showClearButton(),
-      reserveTrailingWidth: deriveDropdownStyle(this.themeForLayoutMetrics()).fontSize,
-    })
+    return layoutDropdownTrigger(this.themeForLayoutMetrics(), this.globalOffset, this.size,
+      this.prefixText, this.suffixText, this._showClearButton())
   }
 
   private _clearValue(): void {
@@ -816,19 +804,6 @@ export class RenderLookupEdit<T extends Record<string, any> = Record<string, any
         detail: row,
       }),
     ])
-  }
-
-  private _hitField(position: Offset): boolean {
-    const g = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= g.x &&
-      position.x <= g.x + this.size.width &&
-      position.y >= g.y &&
-      position.y <= g.y + fieldHeight
-  }
-
-  private _inputStyle(): ReturnType<typeof deriveTextInputStyle> {
-    return deriveTextInputStyle(this.themeForLayoutMetrics())
   }
 
   private _queryKeys(): string[] {

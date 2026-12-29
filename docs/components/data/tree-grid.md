@@ -117,7 +117,7 @@ const treeGrid = new RenderTreeGrid<TemplateRow>({
 | `minHeight` / `maxHeight` | `number` | `undefined` | 垂直方向尺寸边界。 |
 | `margin` | `EdgeInsetsInput` | `0` | 组件外部留白。 |
 | `horizontalAlignment` / `verticalAlignment` | `BoxAlignment` | `undefined` | 组件在父布局槽位中的对齐方式。 |
-| `reserveScrollbars` | `boolean` | viewport 默认值 | 是否预留滚动条空间。 |
+| `reserveScrollbars` | `boolean` | 纵向预留，横向按需 | 默认保留右侧滚动条宽度，横向溢出时才在底部占位。设为 `true` 时两个方向始终预留，设为 `false` 时两个方向都按需占位。 |
 | `sortable` | `boolean` | `true` | 是否允许点击表头排序。 |
 | `resizableColumns` | `boolean` | `true` | 是否允许拖拽列宽。 |
 | `editable` | `boolean` | `false` | 是否允许单元格编辑。列仍需满足可编辑条件。 |
@@ -149,6 +149,10 @@ const treeGrid = new RenderTreeGrid<TemplateRow>({
 `key` 必须稳定。业务刷新节点时，如果 key 改变，展开、选中、勾选状态都会被视为新节点。
 
 ## 列配置
+
+默认配置下，弹性列均分宽度产生的浮点误差不会触发横向滚动条。已滚到底部且焦点在最后一行时，拖宽列使横向滚动条出现后，视口仍停在底部。主动向上滚动后不会自动跳回末行。
+
+TreeGrid 与 DataGrid 共用 `GridColumnDef<T>` 类型。行操作按钮 `action`、`actions` 及其收纳策略 `actionOverflow` 仅由 `RenderDataGrid` 提供完整的绘制和交互支持。
 
 TreeGrid 复用 [DataGrid 列配置](./data-grid.md#列配置)，支持：
 

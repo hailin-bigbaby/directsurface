@@ -1,4 +1,5 @@
 import type { Offset } from '../core/render_object'
+import { paintControlFocus } from '../rendering/focus_ring'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import { runCleanupSteps } from '../core/disposable'
 import { InteractiveStateController } from '../core/interactive_state_controller'
@@ -133,12 +134,8 @@ export function paintFocusRing(
   width: number,
   height: number,
   borderRadius: number,
+  fill?: Color,
 ): void {
-  if (!FocusManager.keyboardFocusVisible || width <= 2 || height <= 2) return
-  dl.focusHalo(x, y, width, height, color, borderRadius, {
-    ringWidth: 1.5,
-    haloWidth: 3.5,
-    haloAlpha: Math.min(0.24, Math.max(0.14, color.a * 0.2)),
-    inset: 0.5,
-  })
+  if (!FocusManager.keyboardFocusVisible) return
+  paintControlFocus(dl, dl.theme, color, x, y, width, height, borderRadius, fill)
 }

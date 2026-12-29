@@ -1,3 +1,6 @@
+import { isCommandShortcut, isImeCompositionKey } from '../core/keyboard_event'
+import { paintPickerSlot } from './picker_selection'
+import { pickerDuration, pickerFooterIndex, pickerMetrics, placePicker, paintPickerEndpoints, pickerEndpoint } from './picker_layout'
 import {
   GET_POPUP_ANCHOR_RECT,
   resolvePopupAnchorRect,
@@ -9,7 +12,6 @@ import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import {
   PopupManager,
-  clampXToPopupViewport,
   type Popup,
   type PopupContext,
 } from '../core/popup_manager'
@@ -27,9 +29,8 @@ import {
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { drawPopupPanel } from '../rendering/popup_painter'
+import { drawPopupPanel, paintPickerFooterButtons } from '../rendering/popup_painter'
 import {
-  deriveDatePickerStyle,
   derivePopupStyle,
   deriveTextInputStyle,
   resolveBgColor,
@@ -37,6 +38,7 @@ import {
   type PopupStyleTokens,
 } from '../theme/component_styles'
 import {
+  compareCalendarDates,
   formatISOCalendarDate,
   parseISOCalendarDate,
   sameCalendarDate,
@@ -46,12 +48,11 @@ import {
 } from './calendar_date'
 import { DateCalendarPanel } from './date_calendar_panel'
 import {
-  layoutFormFieldInlineContent,
   formFieldPaintContext,
-  pointInFormFieldRect,
+  pointInField,
   type FormFieldStatus,
 } from './form_field_shell'
-import { paintTriggerValue } from './trigger_field_shell'
+import { hitPickerClear, paintTriggerValue, triggerPaintBounds } from './trigger_field_shell'
 import { TimeSelectionPanel } from './time_selection_panel'
 import {
   formatTimeValue,
@@ -293,7 +294,17 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
-    if (!this.visible) return false
+    if (!this.visible || isImeCompositionKey(event)) return false
+    if (isCommandShortcut(event, 'enter')) {
+      event.preventDefault()
+      this.commitSelection()
+      return true
+    }
+    if (event.key === 'F6' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault()
+      this._switchMode(this._activePanel, this._modes[this._activePanel] === 'date' ? 'time' : 'date')
+      return true
+    }
     if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       if (
         this._modes[this._activePanel] === 'time' &&
@@ -340,11 +351,26 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     }
   }
 
+  private _switchMode(panel: 0 | 1, mode: DateTimePanelMode): void {
+    if (this._modes[this._activePanel] === 'time') this._timePanels[this._activePanel].commitPending()
+    this._activePanel = panel
+    this._modes[panel] = mode
+    this._clearHover()
+    this.requestPopupPaint()
+  }
+
   private _handleSurfacePointerDown(
     event: PopupPointerEvent,
     popupContext: PopupContext = PopupManager.instance.context,
   ): void {
     const layout = this._layout(popupContext)
+    const endpoint = pickerEndpoint(event.position, layout)
+    if (endpoint !== null) {
+      this._activePanel = endpoint
+      this._clearHover()
+      this.requestPopupPaint()
+      return
+    }
     const footer = this._footerButtonAt(event.position, layout)
     if (footer === 'now') {
       const now = currentDateTime()
@@ -365,9 +391,7 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     }
     const tab = this._tabAt(event.position, layout)
     if (tab) {
-      this._activePanel = tab.panel
-      this._modes[tab.panel] = tab.mode
-      this.requestPopupPaint()
+      this._switchMode(tab.panel, tab.mode)
       return
     }
     const panel = this._panelAt(event.position, layout)
@@ -400,6 +424,7 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     this._hoveredFooter = footer
     this._hoveredTab = tab
     for (const panel of [0, 1] as const) {
+      if (layout.single && panel !== this._activePanel) continue
       const panelChanged = this._modes[panel] === 'date'
         ? this._datePanels[panel].handlePointerMove(
             event.position,
@@ -441,6 +466,8 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
   }
 
   private _layout(popupContext: PopupContext): {
+    single: boolean
+    header: number
     style: DatePickerStyleTokens
     popupStyle: PopupStyleTokens
     panelX: number
@@ -454,12 +481,9 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     footerHeight: number
     gap: number
   } {
-    const style = deriveDatePickerStyle(popupContext.theme)
+    const { style, paneWidth, header, single } = pickerMetrics(popupContext, 'dateTimes')
     const popupStyle = derivePopupStyle(popupContext.theme)
-    const itemWidth = Math.max(
-      DateCalendarPanel.minimumWidth(style),
-      TimeSelectionPanel.minimumWidth(style, this._timePrecision),
-    )
+    const itemWidth = paneWidth
     const tabsHeight = style.cellSize
     const contentHeight = Math.max(
       DateCalendarPanel.height(style),
@@ -468,15 +492,12 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     const statusHeight = style.cellSize
     const footerHeight = style.footerHeight
     const gap = Math.max(8, style.padding)
-    const panelW = itemWidth * 2 + gap
-    const panelH = tabsHeight + contentHeight + statusHeight + footerHeight
+    const panelW = single ? itemWidth : itemWidth * 2 + gap
+    const panelH = header + tabsHeight + contentHeight + statusHeight + footerHeight
     const anchor = resolvePopupAnchorRect(this._anchor)
-    const panelX = clampXToPopupViewport(anchor.x, panelW, popupContext, 4)
-    let panelY = anchor.y + anchor.h + 4
-    const viewportBottom = (popupContext.viewport.y ?? 0) + popupContext.viewport.height
-    if (panelY + panelH > viewportBottom - 4) panelY = anchor.y - panelH - 4
-    panelY = Math.max((popupContext.viewport.y ?? 0) + 4, panelY)
+    const { panelX, panelY } = placePicker(popupContext, anchor, panelW, panelH)
     return {
+      single, header,
       style,
       popupStyle,
       panelX,
@@ -497,8 +518,8 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     layout: ReturnType<DateTimeRangePickerPopup['_layout']>,
   ) {
     return {
-      x: layout.panelX + panel * (layout.itemWidth + layout.gap),
-      y: layout.panelY + layout.tabsHeight,
+      x: layout.panelX + (layout.single ? 0 : panel) * (layout.itemWidth + layout.gap),
+      y: layout.panelY + layout.header + layout.tabsHeight,
       width: layout.itemWidth,
     }
   }
@@ -508,6 +529,7 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     layout: ReturnType<DateTimeRangePickerPopup['_layout']>,
   ): 0 | 1 | null {
     for (const panel of [0, 1] as const) {
+      if (layout.single && panel !== this._activePanel) continue
       const rect = this._contentRect(panel, layout)
       if (
         point.x >= rect.x && point.x <= rect.x + rect.width &&
@@ -521,9 +543,10 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     point: Offset,
     layout: ReturnType<DateTimeRangePickerPopup['_layout']>,
   ): { panel: 0 | 1; mode: DateTimePanelMode } | null {
-    if (point.y < layout.panelY || point.y > layout.panelY + layout.tabsHeight) return null
+    if (point.y < layout.panelY + layout.header || point.y > layout.panelY + layout.header + layout.tabsHeight) return null
     for (const panel of [0, 1] as const) {
-      const x = layout.panelX + panel * (layout.itemWidth + layout.gap)
+      if (layout.single && panel !== this._activePanel) continue
+      const x = layout.panelX + (layout.single ? 0 : panel) * (layout.itemWidth + layout.gap)
       if (point.x < x || point.x > x + layout.itemWidth) continue
       return {
         panel,
@@ -537,14 +560,8 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     point: Offset,
     layout: ReturnType<DateTimeRangePickerPopup['_layout']>,
   ): DateTimeRangeFooterButton | null {
-    const top = layout.panelY + layout.tabsHeight + layout.contentHeight + layout.statusHeight
-    const left = layout.panelX + layout.style.padding
-    const width = layout.panelW - layout.style.padding * 2
-    if (
-      point.x < left || point.x > left + width ||
-      point.y < top || point.y > top + layout.footerHeight
-    ) return null
-    const index = Math.min(2, Math.floor((point.x - left) / (width / 3)))
+    const index = pickerFooterIndex(point, layout, 3)
+    if (index < 0) return null
     return index === 0 ? 'now' : index === 1 ? 'ok' : 'cancel'
   }
 
@@ -552,17 +569,25 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     const layout = this._layout(PopupManager.instance.context)
     const dl = new DrawList(context)
     const x = offset.x
-    const y = offset.y
-    drawPopupPanel(dl, x, y, layout.panelW, layout.panelH, layout.popupStyle)
+    const y = offset.y + layout.header
+    drawPopupPanel(dl, x, offset.y, layout.panelW, layout.panelH, layout.popupStyle)
+    const value = this._draftValue()
+    const first = this._datePanels[0].selected, last = this._datePanels[1].selected
+    const reverse = first && last && compareCalendarDates(first, last) > 0
+    paintPickerEndpoints(dl, context, offset, layout, this._activePanel, (value.start ?? '').replace('T', ' '), (value.end ?? '').replace('T', ' '))
 
     for (const panel of [0, 1] as const) {
-      const panelX = x + panel * (layout.itemWidth + layout.gap)
+      if (layout.single && panel !== this._activePanel) continue
+      const panelX = x + (layout.single ? 0 : panel) * (layout.itemWidth + layout.gap)
       const tabWidth = layout.itemWidth / 2
       for (const [index, mode] of (['date', 'time'] as const).entries()) {
         const tabX = panelX + index * tabWidth
         const selected = this._modes[panel] === mode
         const hovered = sameTab(this._hoveredTab, { panel, mode })
-        if (selected || hovered) {
+        let ink = layout.style.text
+        if (selected) {
+          ink = paintPickerSlot(dl, context.theme, tabX + 3, y + 2, tabWidth - 6, layout.tabsHeight - 4, true)
+        } else if (hovered) {
           dl.fillRect(
             tabX + 2,
             y + 2,
@@ -573,10 +598,10 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
           )
         }
         dl.fillText(
-          mode === 'date' ? `${panel === 0 ? '开始' : '结束'}日期` : `${panel === 0 ? '开始' : '结束'}时间`,
+          mode === 'date' ? '日期' : '时间',
           tabX + tabWidth / 2,
           y + layout.tabsHeight / 2,
-          selected ? layout.style.accentText : layout.style.text,
+          ink,
           layout.style.weekLabelFontSize,
           layout.style.fontFamily,
           'center',
@@ -595,7 +620,8 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
           contentRect,
           layout.style,
           layout.popupStyle,
-          { active: panel === this._activePanel },
+          { active: panel === this._activePanel, rangeStart: reverse ? last : first,
+            rangeEnd: reverse ? first : last },
         )
       } else {
         this._timePanels[panel].paint(
@@ -610,7 +636,7 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     }
 
     const separatorX = x + layout.itemWidth + layout.gap / 2
-    dl.line(
+    if (!layout.single) dl.line(
       separatorX,
       y + layout.style.padding,
       separatorX,
@@ -618,7 +644,6 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
       layout.style.separator,
       1,
     )
-    const value = this._draftValue()
     const statusY = y + layout.tabsHeight + layout.contentHeight
     dl.line(
       x + layout.style.padding,
@@ -630,7 +655,8 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     )
     dl.fillText(
       value.start && value.end
-        ? `${value.start}  ~  ${value.end}`
+        ? value.start > value.end ? '确认时将按时间先后排序'
+          : durationLabel(value.start, value.end)
         : '请完整选择开始和结束日期时间',
       x + layout.panelW / 2,
       statusY + layout.statusHeight / 2,
@@ -642,46 +668,27 @@ export class DateTimeRangePickerPopup extends PopupSurfaceShell implements Popup
     )
 
     const footerY = statusY + layout.statusHeight
-    dl.line(
-      x + layout.style.padding,
-      footerY,
-      x + layout.panelW - layout.style.padding,
-      footerY,
-      layout.style.separator,
-      1,
+    paintPickerFooterButtons<DateTimeRangeFooterButton>(
+      dl,
+      context.theme,
+      { x, y: footerY, width: layout.panelW, height: layout.footerHeight },
+      {
+        padding: layout.style.padding,
+        separator: layout.style.separator,
+        footerButtonBg: layout.style.footerButtonBg,
+        borderRadius: layout.popupStyle.borderRadius,
+        fontSize: layout.style.fontSize,
+        fontFamily: layout.style.fontFamily,
+        text: layout.style.text,
+        textDisabled: layout.style.textDisabled,
+        hoveredKey: this._hoveredFooter,
+        buttons: [
+          { key: 'now', label: '现在' },
+          { key: 'ok', label: '确定' },
+          { key: 'cancel', label: '取消' },
+        ],
+      },
     )
-    const buttonWidth = (layout.panelW - layout.style.padding * 2) / 3
-    const buttons: Array<{ key: DateTimeRangeFooterButton; label: string }> = [
-      { key: 'now', label: '设为现在' },
-      { key: 'ok', label: '确定' },
-      { key: 'cancel', label: '取消' },
-    ]
-    for (let index = 0; index < buttons.length; index++) {
-      const button = buttons[index]!
-      const buttonX = x + layout.style.padding + index * buttonWidth
-      if (this._hoveredFooter === button.key) {
-        dl.fillRect(
-          buttonX + 2,
-          footerY + layout.style.padding / 2,
-          buttonWidth - 4,
-          layout.footerHeight - layout.style.padding,
-          resolveBgColor(layout.style.footerButtonBg, 'hovered'),
-          layout.popupStyle.borderRadius,
-        )
-      }
-      dl.fillText(
-        button.label,
-        buttonX + buttonWidth / 2,
-        footerY + layout.footerHeight / 2,
-        button.key === 'ok'
-          ? layout.style.accentText
-          : button.key === 'cancel' ? layout.style.textDisabled : layout.style.text,
-        layout.style.fontSize,
-        layout.style.fontFamily,
-        'center',
-        'middle',
-      )
-    }
   }
 }
 
@@ -694,6 +701,7 @@ export class RenderDateTimeRangeEdit extends RenderBox implements
     DateTimeRangeEditValueChangeReason,
     DateTimeRangeEditValueChangeDetail
   > {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   static override debugTypeName = 'RenderDateTimeRangeEdit'
 
   private _value: DateTimeRangeValue
@@ -716,8 +724,8 @@ export class RenderDateTimeRangeEdit extends RenderBox implements
   >()
   private readonly _trigger = new TriggerFieldInteraction({
     enabled: () => !this.disabled && !this.readonly,
-    hit: point => this._hitField(point),
-    hitClear: point => this._pointerActionAt(point) === 'clear',
+    hit: point => pointInField(this, point),
+    hitClear: point => this._showClearButton() && hitPickerClear(this, point, this.themeForLayoutMetrics()),
     focus: () => FocusManager.instance.setFocus(this),
     toggle: () => this._togglePopup(),
     visible: () => this._popup.visible,
@@ -942,7 +950,7 @@ export class RenderDateTimeRangeEdit extends RenderBox implements
     paintTriggerValue(context, offset, {
       width: this.size.width, height: this.size.height,
       icon: 'calendar',
-      text: this._displayText(), placeholder: this.placeholder,
+      text: this._displayText(), compactText: this._compactText(), placeholder: this.placeholder,
       isFocused: this.isFocused, hovered: this._trigger.hover.hovered,
       disabled: this.disabled, readonly: this.readonly, status: this.status,
       prefixText: this.prefixText, suffixText: this.suffixText,
@@ -1053,28 +1061,14 @@ export class RenderDateTimeRangeEdit extends RenderBox implements
 
   private _displayText(): string {
     if (!this._value.start) return ''
-    return this._value.end
-      ? `${this._value.start}${this.separator}${this._value.end}`
-      : `${this._value.start}${this.separator}`
+    return displayRange(this._value.start, this._value.end ?? '', this.separator, false)
   }
 
-  private _pointerActionAt(position: Offset): 'clear' | null {
-    if (!this._hitField(position)) return null
-    const style = this._inputStyle()
-    const layout = layoutFormFieldInlineContent(
-      style,
-      this.globalOffset,
-      this.size.width,
-      this.size.height,
-      {
-        leadingIcon: 'calendar',
-        prefixText: this.prefixText,
-        suffixText: this.suffixText,
-        showClearButton: this._showClearButton(),
-        reserveTrailingWidth: style.fontSize,
-      },
-    )
-    return pointInFormFieldRect(layout.clearRect, position) ? 'clear' : null
+  private _compactText(): string | undefined {
+    const { start, end } = this._value
+    if (!start || !end || start.slice(0, 4) !== end.slice(0, 4)) return undefined
+    if (start.slice(0, 10) === end.slice(0, 10)) return start.replace('T', ' ') + this.separator + end.slice(11)
+    return displayRange(start, end, this.separator, true)
   }
 
   private _showClearButton(): boolean {
@@ -1083,29 +1077,12 @@ export class RenderDateTimeRangeEdit extends RenderBox implements
   }
 
   private _disableOrReadonly(): void {
-    runCleanupSteps([
-      () => {
-        this._trigger.hover.hovered = false
-        this._trigger.cancel()
-      },
-      () => {
-        const wasFocused = this.isFocused
-        this._popup.close()
-        this._focused = false
-        if (wasFocused) this._valueEditorEvents.emitBlur()
-      },
-      () => this._focusRegistration.refresh(),
-      () => this.markNeedsPaint(),
-    ])
-  }
-
-  private _inputStyle() { return deriveTextInputStyle(this.themeForLayoutMetrics()) }
-
-  private _hitField(position: Offset): boolean {
-    const offset = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= offset.x && position.x <= offset.x + this.size.width &&
-      position.y >= offset.y && position.y <= offset.y + fieldHeight
+    this._trigger.disableOrReadonly(this._focusRegistration, () => {
+      const wasFocused = this.isFocused
+      this._popup.close()
+      this._focused = false
+      if (wasFocused) this._valueEditorEvents.emitBlur()
+    })
   }
 
 }
@@ -1152,6 +1129,17 @@ function composeDateTimeValue(
 ): string | null {
   if (!date || !time) return null
   return `${formatISOCalendarDate(date)}T${formatTimeValue(time, precision)}`
+}
+
+function displayRange(start: string, end: string, separator: string, compact: boolean): string {
+  const trim = compact && start.slice(0, 4) === end.slice(0, 4) ? 5 : 0
+  return start.slice(trim).replace('T', ' ') + separator + end.slice(trim).replace('T', ' ')
+}
+
+// These are local civil times, independent of the host's daylight-saving rules.
+function durationLabel(start: string, end: string): string {
+  const seconds = Math.abs(Date.parse(end + 'Z') - Date.parse(start + 'Z')) / 1000
+  return pickerDuration(seconds)
 }
 
 function currentDateTime(): ParsedDateTime {

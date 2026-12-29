@@ -1,3 +1,4 @@
+import { reportFrameworkInternalError } from './internal_error_reporter'
 import type { Offset, RenderObject } from './render_object'
 import type { HitTestResult, PointerEvent } from '../gestures/hit_test'
 
@@ -15,6 +16,7 @@ export function normalizeCursor(value: MouseCursor | undefined): MouseCursor | u
 interface CursorFrame {
   event: PointerEvent
   request?: string
+  releasePath?: HitTestResult
   hit?: boolean
 }
 
@@ -27,6 +29,7 @@ export class CursorController {
   private latest?: CursorFrame
   private lease?: { source: RenderObject; pointer: number; value: string }
   private dirty = false
+  private targetDirty = false
   private pressed = false
   private refreshing = false
 
@@ -59,13 +62,33 @@ export class CursorController {
         if (!success || ending) {
           this.pressed = false
           if (this.lease?.pointer === event.pointerId) this.lease = undefined
-          if (success) this.refresh()
+          if (success) this.refresh(this.dirty ? undefined : frame.releasePath)
           else this.reset()
         } else if (frame.hit || frame.request || this.lease) {
           this.apply(this.lease?.value ?? frame.request ?? this.current())
         }
       }
     }
+  }
+
+  /** Reuse the activation hit only if callbacks leave the route and geometry intact. */
+  rememberRelease(path: HitTestResult): void {
+    if (this.frame && this.frame === this.latest && this.frame.event.type === 'up') {
+      this.frame.releasePath = path
+    }
+  }
+
+  /** A popup can appear under a stationary pointer before it receives a move. */
+  preview(point: Offset, path: HitTestResult): string | undefined {
+    if (this.lease) return this.lease.value
+    if (!this.frame && !this.pressed) {
+      this.position = point
+      this.hit(path)
+    }
+    const entry = path.deepest
+    const value = (entry?.cursorOwner ?? entry?.target)?.cursorAt?.(point)
+    if (value !== undefined) this.applied = value
+    return value
   }
 
   /** Only the routed path is relevant. Never walk through a child to a clickable parent. */
@@ -75,6 +98,7 @@ export class CursorController {
     this.target = entry?.cursorOwner ?? entry?.target
     if (path && this.frame) this.frame.request = undefined
     this.dirty = false
+    this.targetDirty = false
     if (this.frame) this.frame.hit = true
   }
 
@@ -124,11 +148,21 @@ export class CursorController {
     return true
   }
 
-  afterLayout(): void {
-    if (this.dirty && !this.pressed && !this.frame) this.refresh()
+  /** Recheck configured hints after a control repaints its own disabled state. */
+  targetChanged(node: RenderObject): void {
+    if (this.target === node && !this.frame && node.cursor !== undefined) this.targetDirty = true
   }
 
-  refresh(): void {
+  afterLayout(): void {
+    if (this.pressed || this.frame || this.lease) return
+    if (this.dirty) this.refresh()
+    else if (this.targetDirty) {
+      this.targetDirty = false
+      this.apply(this.current())
+    }
+  }
+
+  refresh(releasePath?: HitTestResult): void {
     const point = this.position
     if (this.lease || this.frame || this.refreshing) return
     if (!point) {
@@ -138,10 +172,13 @@ export class CursorController {
     this.refreshing = true
     try {
       const overlay = this.overlayAt?.(point)
-      const path = overlay === undefined ? this.hitTest(point) : undefined
+      const path = overlay === undefined ? releasePath ?? this.hitTest(point) : undefined
       if (point !== this.position || this.lease) return
       this.hit(path)
       this.apply(overlay ?? this.current())
+    } catch (error) {
+      // Only supplementary feedback is optional. Route and activation errors still propagate.
+      this.fail('query', error)
     } finally {
       this.refreshing = false
     }
@@ -151,6 +188,7 @@ export class CursorController {
     this.latest = undefined
     this.lease = undefined
     this.pressed = false
+    this.targetDirty = false
     this.dirty = keepPosition && !!this.position
     this.target = undefined
     if (!keepPosition) this.position = undefined
@@ -158,12 +196,30 @@ export class CursorController {
   }
 
   private current(): string {
-    return (this.position && this.target?.cursorAt?.(this.position)) || 'default'
+    try {
+      return (this.position && this.target?.cursorAt?.(this.position)) || 'default'
+    } catch (error) {
+      this.fail('target', error)
+      return 'default'
+    }
   }
 
   private apply(value: string): void {
     if (value === this.applied) return
-    this.write(value)
-    this.applied = value
+    try {
+      this.write(value)
+      this.applied = value
+    } catch (error) {
+      this.applied = undefined
+      this.fail('write', error, value !== 'default')
+    }
+  }
+
+  private fail(scope: string, error: unknown, restore = true): void {
+    this.lease = undefined
+    this.dirty = false
+    this.target = undefined
+    reportFrameworkInternalError('cursor.' + scope, error)
+    if (restore) this.apply('default')
   }
 }

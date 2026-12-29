@@ -1,3 +1,4 @@
+import { paintSingleLineText } from '../rendering/text_painter'
 import { isImeCompositionKey } from '../core/keyboard_event'
 // TextBox: ImGui 风格文本输入框
 // 支持光标定位、文字选中、鼠标拖选、键盘导航、IME
@@ -38,9 +39,12 @@ import {
 } from '../theme/component_styles'
 import {
   formFieldPaintContext,
-  layoutFormFieldInlineContent,
+  layoutFormFieldInlineContent, inlineUnitWidth, paintInlineUnit,
   paintFormFieldInlineDecorations,
+  paintFieldActionIcon,
+  fieldCaretBounds,
   paintFormFieldShell,
+  pointInField,
   pointInFormFieldRect,
   resolveFormFieldPlaceholderColor,
   resolveFormFieldTextColor,
@@ -106,6 +110,7 @@ export class RenderTextBox extends RenderBox implements
   Focusable,
   GestureArenaMember,
   ValueEditor<string, TextBoxValueChangeReason, undefined> {
+  readonly supportsFieldUnit = true
   static override debugTypeName = 'RenderTextBox'
   readonly preventsPointerActivationOnAccept = true
   private _value: string
@@ -137,12 +142,14 @@ export class RenderTextBox extends RenderBox implements
   private _pressedActionIndex = -1
   private _activeActionIndex = -1
   private _pressedClearButton = false
+  private _hoveredClearButton = false
   private _pointerIntent: TextBoxPointerIntent = 'none'
   private _affordancePointer?: PointerIdentity
   private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled)
   private _textInput = new TextInputController({ source: this, directionalSelection: true, onInvalidate: () => this._invalidateCaret() })
   private _singleLineInput = new SingleLineTextInput({
     controller: this._textInput,
+    getFont: () => this._inputStyle(),
     getDisplayText: () => this._displayText(),
     getSourceText: () => this.value,
     measureText: text => this._measureText(text),
@@ -411,6 +418,8 @@ export class RenderTextBox extends RenderBox implements
     }
   }
 
+  protected get frameless(): boolean { return false }
+
   performPaint(context: PaintContext, offset: Offset): void {
     context = formFieldPaintContext(context, this.themeForLayoutMetrics(context.theme))
     const dl = new DrawList(context)
@@ -419,21 +428,29 @@ export class RenderTextBox extends RenderBox implements
     const s = deriveTextInputStyle(context.theme)
     const fieldHeight = this.size.height
     this._caretColor = s.caretColor
-    paintFormFieldShell(context, offset, w, fieldHeight, {
+    const framed = !this.frameless || this._focused || this._hovered || this.status !== 'default' || context.theme.contrastMode === 'high'
+    const shell = framed ? paintFormFieldShell(context, offset, w, fieldHeight, {
+      readonly: this.readonly,
       focused: this._focused,
       hovered: this._hovered,
       disabled: this.disabled,
       status: this.status,
-    })
+    }, dl) : undefined
+    paintInlineUnit(context, dl, this, offset, w, fieldHeight, this.disabled, shell?.borderWidth ?? 0)
     const layout = this._inlineLayout(offset)
-    this._paintClearButtonState(context, layout.clearRect)
     paintFormFieldInlineDecorations(context, layout, {
+      trailingIcon: this._showFieldLock() ? 'lock' : undefined,
+      clearState: this._pressedClearButton ? 'pressed' : this._hoveredClearButton ? 'hovered' : 'normal',
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
       disabled: this.disabled,
     })
     this.paintLeadingContent(context, layout.leadingRect)
+    if (layout.clearRect && layout.trailingRect) {
+      const divider = (layout.clearRect.x + layout.clearRect.w + layout.trailingRect.x) / 2
+      dl.line(divider, y + fieldHeight * .26, divider, y + fieldHeight * .74, context.theme.borderSubtle, 1)
+    }
     this._paintActions(context, layout.trailingRect)
 
     dl.pushClip(layout.valueRect.x, y + 2, layout.valueRect.w, Math.max(0, fieldHeight - 4))
@@ -441,6 +458,23 @@ export class RenderTextBox extends RenderBox implements
     const displayValue = this._displayText()
     const textX = layout.valueRect.x - this._textInput.scrollX
     const guideText = this._visibleGuideText()
+    // Fit static compound values without changing the editor's text, IME or caret offsets.
+    if (!this._focused && !this._textInput.composing && !this.secureInputSession &&
+        (layout.trailingRect || this._inputAdapter || (this.parent && 'isFieldHost' in this.parent))) {
+      const { x, y, w, h } = layout.valueRect
+      const typed = displayValue || (guideText ? '' : this.placeholder)
+      const result = paintSingleLineText(dl, {
+        text: typed, x, y: y + h / 2, maxWidth: w,
+        color: displayValue ? resolveFormFieldTextColor(s, this.disabled) : resolveFormFieldPlaceholderColor(s, this.disabled),
+        fontSize: s.fontSize, fontFamily: s.fontFamily,
+      })
+      if (guideText && result.text === displayValue) {
+        paintSingleLineText(dl, { text: guideText, x: x + result.width, y: y + h / 2, maxWidth: w - result.width,
+          color: resolveFormFieldPlaceholderColor(s, this.disabled), fontSize: s.fontSize, fontFamily: s.fontFamily })
+      }
+      dl.popClip()
+      return
+    }
     paintSingleLineEditableText({
       dl,
       controller: this._textInput,
@@ -486,6 +520,9 @@ export class RenderTextBox extends RenderBox implements
     const { valueRect } = this._inlineLayout(offset)
     if (fieldHeight <= 8 || valueRect.w <= 0 || valueRect.h <= 0) return
     const caretX = this._caretX(valueRect)
+    const origin = this.globalOffset
+    this._lastCaretDirtyRect = fieldCaretBounds(origin.x + (caretX - offset.x), origin.y + 2,
+      fieldHeight, this._lastCaretDirtyRect)
     dl.pushClip(valueRect.x, offset.y + 2, valueRect.w, fieldHeight - 4)
     dl.line(caretX, offset.y + 4, caretX, offset.y + fieldHeight - 4, this._caretColor ?? style.caretColor, 1.5)
     dl.popClip()
@@ -508,6 +545,7 @@ export class RenderTextBox extends RenderBox implements
 
   private _caretX(valueRect: FormFieldRect): number {
     const { caretOffset } = resolveSingleLineEditableTextLayout({
+      font: this._inputStyle(),
       controller: this._textInput,
       displayText: this._displayText(),
       measureText: text => this._measureText(text),
@@ -517,12 +555,7 @@ export class RenderTextBox extends RenderBox implements
 
   private _caretDirtyRect(): Rect {
     const caretX = this._caretX(this._inlineLayout().valueRect)
-    return {
-      x: Math.floor(caretX - 3),
-      y: Math.floor(this.globalOffset.y + 2),
-      width: 8,
-      height: Math.ceil(this.size.height),
-    }
+    return fieldCaretBounds(caretX, this.globalOffset.y + 2, this.size.height, this._lastCaretDirtyRect)
   }
 
   private _invalidateCaret(): void {
@@ -541,12 +574,12 @@ export class RenderTextBox extends RenderBox implements
   protected _inlineLayout(offset: Offset = this.globalOffset) {
     const style = this._inputStyle()
     const fieldHeight = this.size.height
-    return layoutFormFieldInlineContent(style, offset, this.size.width, fieldHeight, {
+    return layoutFormFieldInlineContent(style, offset, this.size.width - inlineUnitWidth(this, this.size.width), fieldHeight, {
       reserveLeadingWidth: this.leadingContentWidth(style, fieldHeight),
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
-      reserveTrailingWidth: this._actionsWidth(style, fieldHeight),
+      reserveTrailingWidth: this._showFieldLock() ? style.fontSize : this._actionsWidth(style, fieldHeight),
     })
   }
 
@@ -555,6 +588,10 @@ export class RenderTextBox extends RenderBox implements
   }
 
   protected paintLeadingContent(_context: PaintContext, _rect: FormFieldRect | null): void {}
+
+  private _showFieldLock(): boolean {
+    return this.readonly && !this.disabled && !this._hasActions() && !!this.parent && 'isFieldHost' in this.parent
+  }
 
   private _showClearButton(): boolean {
     return this.clearable && !this.disabled && !this.readonly && this.value.length > 0
@@ -602,33 +639,26 @@ export class RenderTextBox extends RenderBox implements
     return width
   }
 
-  private _actionRects(offset: Offset = this.globalOffset): FormFieldRect[] {
-    const style = this._inputStyle()
-    const fieldHeight = this.size.height
-    const trailingRect = this._inlineLayout(offset).trailingRect
-    if (!trailingRect) return []
-    return this._actionRectsFromTrailingRect(trailingRect, style, fieldHeight)
-  }
-
-  private _actionRectsFromTrailingRect(
-    trailingRect: FormFieldRect,
-    style: TextInputStyleTokens,
-    fieldHeight: number,
+  private _actionRects(
+    trailingRect = this._inlineLayout().trailingRect,
+    style = this._inputStyle(),
   ): FormFieldRect[] {
+    if (!trailingRect) return []
     const rects: FormFieldRect[] = []
     let x = trailingRect.x
     for (let index = 0; index < this._actionCount(); index += 1) {
       const action = this._actionAt(index)
       if (!action) continue
-      const width = this._actionWidth(action, style, fieldHeight)
+      const width = Math.min(this._actionWidth(action, style, this.size.height), Math.max(0, trailingRect.x + trailingRect.w - x))
       rects.push({ x, y: trailingRect.y, w: width, h: trailingRect.h })
       x += width
     }
     return rects
   }
 
-  private _actionIndexAt(position: Offset): number {
-    const rects = this._actionRects()
+  private _actionIndexAt(position: Offset, trailingRect = this._inlineLayout().trailingRect): number {
+    if (!trailingRect) return -1
+    const rects = this._actionRects(trailingRect)
     for (const [index, rect] of rects.entries()) {
       if (pointInFormFieldRect(rect, position)) return index
     }
@@ -640,31 +670,10 @@ export class RenderTextBox extends RenderBox implements
     const dl = new DrawList(context)
     const inputStyle = deriveTextInputStyle(context.theme)
     const buttonStyle = deriveButtonStyle(context.theme, 'text')
-    const rects = this._actionRectsFromTrailingRect(
-      trailingRect,
-      inputStyle,
-      this.size.height,
-    )
+    const rects = this._actionRects(trailingRect, inputStyle)
     for (const [index, rect] of rects.entries()) {
       const action = this._actionAt(index)
-      if (!action) continue
-      if (this._isLegacyActionIndex(index)) {
-        const color = this.disabled
-          ? inputStyle.textDisabled
-          : this._pressedActionIndex === index || this._hoveredActionIndex === index
-            ? inputStyle.text
-            : inputStyle.placeholderText
-        if (action.icon) {
-          paintIconGlyph(context, {
-            name: action.icon,
-            x: rect.x + Math.max(0, (rect.w - rect.h) / 2),
-            y: rect.y,
-            size: rect.h,
-            color,
-          })
-        }
-        continue
-      }
+      if (!action || rect.w <= 0) continue
       const disabled = this.disabled || action.disabled
       const state = disabled
         ? 'disabled'
@@ -674,9 +683,13 @@ export class RenderTextBox extends RenderBox implements
             ? 'hovered'
             : 'normal'
       const background = resolveBgColor(buttonStyle, state)
-      if (background.a > 0) dl.fillRect(rect.x, rect.y, rect.w, rect.h, background, inputStyle.borderRadius)
       const color = resolveTextColor(buttonStyle, disabled ? 'disabled' : 'normal')
-      const iconSize = action.icon ? Math.min(rect.h, inputStyle.fontSize + 2) : 0
+      if (action.icon && !action.label) {
+        paintFieldActionIcon(context, rect, action.icon, disabled ? inputStyle.textDisabled : inputStyle.placeholderText, state)
+        continue
+      }
+      if (background.a > 0) dl.fillRect(rect.x, rect.y, rect.w, rect.h, background, inputStyle.borderRadius)
+      const iconSize = action.icon ? Math.min(rect.w, rect.h, inputStyle.fontSize + 2) : 0
       const labelWidth = action.label
         ? TextMeasurer.measureWidth(action.label, inputStyle.fontSize, inputStyle.fontFamily)
         : 0
@@ -694,51 +707,20 @@ export class RenderTextBox extends RenderBox implements
         contentX += iconSize + gap
       }
       if (action.label) {
-        dl.fillText(
-          action.label,
-          contentX,
-          rect.y + rect.h / 2,
-          color,
-          inputStyle.fontSize,
-          inputStyle.fontFamily,
-          'left',
-          'middle',
-        )
+        const maxWidth = rect.x + rect.w - contentX
+        const centerY = rect.y + rect.h / 2
+        if (labelWidth <= maxWidth) {
+          dl.fillText(action.label, contentX, centerY, color, inputStyle.fontSize, inputStyle.fontFamily, 'left', 'middle')
+        } else {
+          paintSingleLineText(dl, { text: action.label, x: contentX, y: centerY, maxWidth, color,
+            fontSize: inputStyle.fontSize, fontFamily: inputStyle.fontFamily })
+        }
       }
     }
   }
 
-  private _paintClearButtonState(context: PaintContext, clearRect: FormFieldRect | null): void {
-    if (!clearRect || !this._pressedClearButton) return
-    const style = deriveTextInputStyle(context.theme)
-    const buttonStyle = deriveButtonStyle(context.theme, 'text')
-    const background = resolveBgColor(buttonStyle, 'pressed')
-    if (background.a <= 0) return
-    new DrawList(context).fillRect(
-      clearRect.x,
-      clearRect.y,
-      clearRect.w,
-      clearRect.h,
-      background,
-      style.borderRadius,
-    )
-  }
-
-  private _isLegacyActionIndex(index: number): boolean {
-    return !!this._trailingIcon && index === this._actions.length
-  }
-
   private _inputStyle(): TextInputStyleTokens {
     return deriveTextInputStyle(this.themeForLayoutMetrics())
-  }
-
-  private _hitField(position: Offset): boolean {
-    const g = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= g.x &&
-      position.x <= g.x + this.size.width &&
-      position.y >= g.y &&
-      position.y <= g.y + fieldHeight
   }
 
   private _applyEditorValue(
@@ -1044,7 +1026,7 @@ export class RenderTextBox extends RenderBox implements
       return
     }
     if (!isPrimaryPointerButton(e)) return
-    if (this.disabled || !this._hitField(e.position)) return
+    if (this.disabled || !pointInField(this, e.position)) return
     const layout = this._inlineLayout()
     if (pointInFormFieldRect(layout.clearRect, e.position)) {
       e.preventActivation?.()
@@ -1053,7 +1035,7 @@ export class RenderTextBox extends RenderBox implements
       this._beginAffordanceGesture(e, 'clear')
       return
     }
-    const actionIndex = this._actionIndexAt(e.position)
+    const actionIndex = this._actionIndexAt(e.position, layout.trailingRect)
     if (actionIndex >= 0) {
       const action = this._actionAt(actionIndex)
       if (!action) return
@@ -1087,7 +1069,7 @@ export class RenderTextBox extends RenderBox implements
   }
 
   onDoubleClick(position: Offset): void {
-    if (this.disabled || !this._hitField(position)) return
+    if (this.disabled || !pointInField(this, position)) return
     const layout = this._inlineLayout()
     if (pointInFormFieldRect(layout.clearRect, position)) return
     if (this._actionIndexAt(position) >= 0) return
@@ -1108,23 +1090,36 @@ export class RenderTextBox extends RenderBox implements
     this.markNeedsPaint()
   }
 
+  override cursorAt(position: Offset) {
+    if (this.disabled) return this.inactiveCursor()
+    const layout = this._inlineLayout()
+    if (pointInFormFieldRect(layout.clearRect, position)) return 'pointer'
+    const index = this._actionIndexAt(position, layout.trailingRect)
+    if (index >= 0) return this._actionAt(index)?.disabled ? 'not-allowed' : 'pointer'
+    return pointInFormFieldRect(layout.valueRect, position) ? 'text' : super.cursorAt(position)
+  }
+
   onPointerMove(e: PointerEvent): void {
     if (this._affordancePointer && !this._ownsAffordancePointer(e)) return
     if (this._pendingGesture.hasOwner && !this._pendingGesture.owns(e)) return
     const wasHovered = this._hovered
-    this._hovered = !this.disabled && this._hitField(e.position)
-    const hoveredActionIndex = !this.disabled ? this._actionIndexAt(e.position) : -1
+    this._hovered = !this.disabled && pointInField(this, e.position)
+    const layout = this._hovered ? this._inlineLayout() : null
+    const clearHover = !!layout && pointInFormFieldRect(layout.clearRect, e.position)
+    const clearChanged = clearHover !== this._hoveredClearButton
+    this._hoveredClearButton = clearHover
+    const hoveredActionIndex = layout ? this._actionIndexAt(e.position, layout.trailingRect) : -1
     const actionHoverChanged = hoveredActionIndex !== this._hoveredActionIndex
     if (actionHoverChanged) this._updateActionHover(hoveredActionIndex, e.position)
     else if (hoveredActionIndex >= 0 && this._actionAt(hoveredActionIndex)?.tooltip) {
       TooltipService.currentOrNull?.updatePos(e.position)
     }
-    if (this._hovered !== wasHovered || actionHoverChanged) {
+    if (this._hovered !== wasHovered || actionHoverChanged || clearChanged) {
       this.markNeedsPaint()
     }
 
     if (this._pointerIntent === 'action') {
-      const pressedIndex = this._actionIndexAt(e.position) === this._activeActionIndex
+      const pressedIndex = hoveredActionIndex === this._activeActionIndex
         ? this._activeActionIndex
         : -1
       if (pressedIndex !== this._pressedActionIndex) {
@@ -1134,7 +1129,7 @@ export class RenderTextBox extends RenderBox implements
       return
     }
     if (this._pointerIntent === 'clear') {
-      const pressed = pointInFormFieldRect(this._inlineLayout().clearRect, e.position)
+      const pressed = clearHover
       if (pressed !== this._pressedClearButton) {
         this._pressedClearButton = pressed
         this.markNeedsPaint()
@@ -1344,6 +1339,7 @@ export class RenderTextBox extends RenderBox implements
   }
 
   private _clearActionInteraction(): void {
+    this._hoveredClearButton = false
     const hovered = this._actionAt(this._hoveredActionIndex)
     if (hovered?.tooltip) TooltipService.currentOrNull?.hide()
     this._hoveredActionIndex = -1
@@ -1372,6 +1368,7 @@ export class RenderTextBox extends RenderBox implements
 
   private _clearValue(): void {
     if (!this._showClearButton()) return
+    this._hoveredClearButton = false
     FocusManager.instance.setFocus(this)
     const applied = this._applyEditorValue('', 0, 0, 'keyboard')
     this._textInput.setScrollX(0)

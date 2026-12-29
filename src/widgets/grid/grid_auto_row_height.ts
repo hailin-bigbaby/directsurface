@@ -166,7 +166,8 @@ export class GridAutoRowHeight<T extends Record<string, any>> {
       this.remember(snapshot, revision, maxHeight, nextState)
       return
     }
-    if (this._theme !== snapshot.theme || this._textMeasurementRevision !== snapshot.textMeasurementRevision) this._textHeights.clear()
+    const fontChanged = this._textMeasurementRevision !== (snapshot.textMeasurementRevision ?? 0)
+    if (this._theme !== snapshot.theme || fontChanged) this._textHeights.clear()
     this._textMeasurementRevision = snapshot.textMeasurementRevision ?? 0
     const keys = full ? this.itemKeys(items) : this._keys
     if (full) {
@@ -183,7 +184,8 @@ export class GridAutoRowHeight<T extends Record<string, any>> {
     const cap = Math.max(viewport.rowHeight, maxHeight)
     const editingIndex = this._rowIndices.get(nextState.editing) ?? -1
     const oldEditingIndex = editingIndex >= 0 ? full ? this._keys.indexOf(keys[editingIndex]!) : editingIndex : -1
-    const frozenHeight = oldEditingIndex >= 0 ? viewport.rowHeightAt(oldEditingIndex) : undefined
+    // Keep typing stable, but never freeze a height measured with a retired font.
+    const frozenHeight = oldEditingIndex >= 0 && !fontChanged ? viewport.rowHeightAt(oldEditingIndex) : undefined
     const updates = new Map<number, number>()
     for (const index of dirty) {
       const item = items[index]

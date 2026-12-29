@@ -151,6 +151,7 @@ function createPaintContext(): {
 
 function createDrawListSpy() {
   return {
+    theme: ImGuiDarkTheme, outerShadow: vi.fn(), fillAndStrokeRect: vi.fn(),
     fillRect: vi.fn(),
     strokeRect: vi.fn(),
     fillText: vi.fn(),
@@ -2562,7 +2563,7 @@ describe('RenderDockWorkbench', () => {
       region: 'center',
       zone: 'right',
     })
-    expect(documentAreaRight.previewRect.width).toBeGreaterThan(300)
+    expect(documentAreaRight.previewRect.width).toBe(900 - 5 - Math.round(895 * 0.68))
     expect(documentAreaRight.previewRect.height).toBeGreaterThan(400)
 
     manager.beginDrag(manager.getDocument('c')!.window, {
@@ -2571,6 +2572,12 @@ describe('RenderDockWorkbench', () => {
     })
 
     expect(manager.dropTarget).toMatchObject({ scope: 'document-area', region: 'center', zone: 'right' })
+    manager.endDrag({ x: documentAreaRight.guideRect.x + documentAreaRight.guideRect.width / 2,
+      y: documentAreaRight.guideRect.y + documentAreaRight.guideRect.height / 2 })
+    workbench.layout({ minWidth: 0, maxWidth: 900, minHeight: 0, maxHeight: 540 })
+    const moved = [...(workbench as any)._groupViews.values()].find(view => view.tabs.activeKey === 'c')
+    expect({ ...moved.globalOffset, ...moved.size }).toEqual(documentAreaRight.previewRect)
+    expect(manager.regions.center).toMatchObject({ type: 'split', first: { type: 'split' }, second: { type: 'tabs' } })
   })
 
   it('does not allow ordinary tools to target the document-area guide cluster', () => {
@@ -2590,7 +2597,7 @@ describe('RenderDockWorkbench', () => {
     expect(manager.dropTarget).toBeNull()
   })
 
-  it('uses distinct guide sizes and cluster backdrops for pane, document-area, and workbench scopes', () => {
+  it('paints one cluster for coincident groups, highlights the actual target and keeps outer guides separate', () => {
     const manager = new DockWorkbenchManager()
     manager.openDocument({ itemId: 'chart', title: 'Chart', content: new TestWorkbenchBox() })
     manager.openTool({ itemId: 'solution', title: 'Solution', region: 'left', content: new TestWorkbenchBox() })
@@ -2612,6 +2619,10 @@ describe('RenderDockWorkbench', () => {
       x: documentAreaCenter.guideRect.x + documentAreaCenter.guideRect.width / 2,
       y: documentAreaCenter.guideRect.y + documentAreaCenter.guideRect.height / 2,
     })
+    const sync = vi.spyOn(workbench as any, '_syncRenderTree')
+    manager.updateDrag({ x: documentAreaCenter.guideRect.x + documentAreaCenter.guideRect.width / 2,
+      y: documentAreaCenter.guideRect.y + documentAreaCenter.guideRect.height / 2 })
+    expect(sync).not.toHaveBeenCalled()
     const drawList = createDrawListSpy()
     const dockWorkbenchView = workbench as any
     dockWorkbenchView._paintDockGuides(drawList, {
@@ -2619,8 +2630,18 @@ describe('RenderDockWorkbench', () => {
       y: documentAreaCenter.guideRect.y + documentAreaCenter.guideRect.height / 2,
     }, manager.dropTarget)
 
-    const backdropCalls = drawList.fillRect.mock.calls.filter(call => call[2] > 70 && call[3] > 70)
-    expect(backdropCalls.length).toBeGreaterThanOrEqual(2)
+    const backdrops = drawList.fillAndStrokeRect.mock.calls.filter(call => call[2] > 70 && call[3] > 70)
+    expect(backdrops).toHaveLength(1)
+    expect(dockWorkbenchView._documentAreaGuideHits(centerView)).toEqual([])
+    expect(drawList.fillAndStrokeRect.mock.calls.filter(c => c[4] === ImGuiDarkTheme.accentPrimary)).toHaveLength(1)
+    manager.cancelDrag()
+    manager.beginDrag(manager.getTool('solution')!.window, { x: 110, y: 160 })
+    drawList.fillAndStrokeRect.mockClear()
+    dockWorkbenchView._paintDockGuides(drawList, { x: 110, y: 160 }, manager.dropTarget)
+    expect(drawList.fillAndStrokeRect.mock.calls.every(c => c[2] < 200 && c[3] < 200)).toBe(true)
+    const edgeButtons = drawList.fillAndStrokeRect.mock.calls.filter(c => c[2] === workbenchLeft.guideRect.width)
+    expect(edgeButtons).toHaveLength(3)
+    manager.cancelDrag()
   })
 
   it('paints active panes with a stable border width', () => {

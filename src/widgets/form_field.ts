@@ -1,3 +1,4 @@
+import { deriveControlFinish } from '../theme/control_finish'
 import { TextMeasurer } from '../core/text_measurer'
 import { constrainSize, type BoxConstraints, type LayoutContext, type Offset, type Rect, RenderObject } from '../core/render_object'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
@@ -6,7 +7,7 @@ import type { PaintContext } from '../rendering/paint_context'
 import { wrapMeasuredTextLines } from '../rendering/text_block_layout'
 import { fitSingleLineText } from '../rendering/text_painter'
 import { deriveLabeledFieldStyle } from '../theme/component_styles'
-import { formFieldPaintContext, type FormFieldStatus } from './form_field_shell'
+import { paintFieldStatus, FIELD_UNIT, type FieldUnit, formFieldPaintContext, type FormFieldStatus } from './form_field_shell'
 import { RenderValidationBadge } from './validation_badge'
 
 export type FormFieldValidationDisplay = 'compact' | 'inline' | 'status-only' | 'none'
@@ -63,6 +64,8 @@ export class RenderFormField extends RenderBox {
   private _editorRowTop = 0
   private _rowHeight = 0
   private _childOuterRight = 0
+  private _metaBelow = false
+  private _hideMeta = false
 
   constructor(options: RenderFormFieldOptions) {
     super(options)
@@ -251,28 +254,81 @@ export class RenderFormField extends RenderBox {
     if (this.child) visitor(this.child)
   }
 
+  override getMinLayoutWidthHint(): number | undefined {
+    return this.child?.getMinLayoutWidthHint() ?? super.getMinLayoutWidthHint()
+  }
+
+  /** @internal The reserved lane belongs to this field, never to the editor value. */
+  [FIELD_UNIT]?: FieldUnit
+  readonly isFieldHost = true
+  private _indicatorLane = 0
+  private _feedbackInset = 0
+  private _externalUnitWidth = 0
+
+  private _editorMinimum(context: LayoutContext): number {
+    const hint = this.child?.getMinLayoutWidthHint()
+    if (hint !== undefined) return hint
+    return this.child && 'focusIn' in this.child ? context.theme.fontSize * 6 : 0
+  }
+
+  private _unitWidth(context: LayoutContext, style: ReturnType<typeof deriveLabeledFieldStyle>, integrated: boolean): number {
+    if (!this._unit) return 0
+    const finish = integrated && deriveControlFinish(context.theme)
+    const measured = TextMeasurer.measureWidth(this._unit, style.unitFontSize, context.theme.fontFamily,
+      finish ? context.theme.typography.labelFontWeight : undefined)
+    if (finish) return Math.max(context.theme.fontSize * 3, Math.ceil(measured) + context.theme.framePadding * 2)
+    return measured + style.unitGap * (integrated ? 2 : 1)
+  }
+
+  /** Width needed even after moving the label and metadata above/below the editor. */
+  minimumStackedWidth(context: LayoutContext): number {
+    const base = this._editorMinimum(context)
+    const minimum = this.child && 'focusIn' in this.child ? Math.max(base, context.theme.fontSize * 8) : base
+    if (!minimum || !this.child) return minimum
+    if (!this._unit && !this._showsCompactIndicator()) return minimum + this.child.margin.left + this.child.margin.right
+    const style = deriveLabeledFieldStyle(context.theme)
+    const integrated = 'supportsFieldUnit' in this.child && this.child.supportsFieldUnit
+    const unit = this._unitWidth(context, style, !!integrated)
+    const badge = this._showsCompactIndicator() ? style.indicatorSize + style.indicatorGap : 0
+    return minimum + unit + badge + this.child.margin.left + this.child.margin.right
+  }
+
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     if (context.pass !== 'measure') this._syncValidationBadge()
     const style = deriveLabeledFieldStyle(context.theme)
     const labelWidth = this._parentLabelWidthOverride ?? this._labelWidth ?? style.labelWidth
     const gap = this.label ? this._labelGap ?? style.labelGap : 0
-    const naturalLabelWidth = TextMeasurer.measureWidth(this.label, style.labelFontSize, context.theme.fontFamily)
+    const naturalLabelWidth = TextMeasurer.measureWidth(this.label, style.labelFontSize, context.theme.fontFamily, style.labelFontWeight)
     const requiredWidth = this._required
       ? TextMeasurer.measureWidth(' *', style.labelFontSize, context.theme.fontFamily)
       : 0
-    const labelOverflow = this._parentLabelOverflowOverride ?? this._labelOverflow
-    const labelPlacement = this.label ? this._parentLabelPlacementOverride ?? this._labelPlacement : 'inline'
-    const inlineLabelWidth = labelOverflow === 'expand'
+    let labelOverflow = this._parentLabelOverflowOverride ?? this._labelOverflow
+    let labelPlacement = this.label ? this._parentLabelPlacementOverride ?? this._labelPlacement : 'inline'
+    let inlineLabelWidth = labelOverflow === 'expand'
       ? Math.max(labelWidth, naturalLabelWidth + requiredWidth)
       : labelWidth
-    const unitWidth = this._unit
-      ? TextMeasurer.measureWidth(this._unit, style.unitFontSize, context.theme.fontFamily)
-      : 0
-    const unitTotalWidth = this._unit ? style.unitGap + unitWidth : 0
+    const indicatorLane = this._showsCompactIndicator() ? style.indicatorSize + style.indicatorGap : 0
+    const integrated = !!this._unit && this.child && 'supportsFieldUnit' in this.child && this.child.supportsFieldUnit
+    const unitTotalWidth = this._unitWidth(context, style, !!integrated)
     const metaWidth = this._metaText
       ? TextMeasurer.measureWidth(this._metaText, style.metaFontSize, context.theme.fontFamily)
       : 0
-    const metaTotalWidth = this._metaText ? style.metaGap + metaWidth : 0
+    const preferredMeta = this._metaText ? style.metaGap + metaWidth : 0
+    const minimum = this._editorMinimum(context) || (preferredMeta ? style.labelFontSize * 5 : 0)
+    const inline = labelPlacement === 'inline' ? inlineLabelWidth + gap : 0
+    const free = constraints.maxWidth - unitTotalWidth - indicatorLane
+    const canStack = constraints.maxHeight >= style.labelLineHeight + gap + context.theme.controlHeight
+    if (minimum > 0 && this.label && free - inline < minimum) {
+      if (canStack) labelPlacement = 'top'
+      else {
+        inlineLabelWidth = Math.min(inlineLabelWidth, Math.max(requiredWidth, free - minimum - gap))
+        labelOverflow = 'ellipsis'
+      }
+    }
+    const below = preferredMeta > 0 && free - (labelPlacement === 'top' || !this.label ? 0 : inlineLabelWidth + gap) - preferredMeta < minimum
+    const metaTotalWidth = below ? 0 : preferredMeta
+    const extra = below && constraints.maxHeight >= context.theme.controlHeight + style.metaLineHeight + style.messageGap
+      + (labelPlacement === 'top' ? style.labelLineHeight + gap : 0) ? style.metaLineHeight + style.messageGap : 0
 
     const editorRowTop = labelPlacement === 'top' ? style.labelLineHeight + gap : 0
     const resolvedLabelWidth = labelPlacement === 'top'
@@ -281,17 +337,25 @@ export class RenderFormField extends RenderBox {
         : constraints.maxWidth
       : this.label ? inlineLabelWidth : requiredWidth
     const editorX = labelPlacement === 'inline' ? resolvedLabelWidth + gap : 0
-    const maxWidth = Math.max(0, constraints.maxWidth - editorX - unitTotalWidth - metaTotalWidth)
+    const externalUnitWidth = integrated ? 0 : unitTotalWidth
+    const maxWidth = Math.max(0, constraints.maxWidth - editorX - externalUnitWidth - metaTotalWidth - indicatorLane)
+    if (context.pass !== 'measure') {
+      this[FIELD_UNIT] = integrated ? { text: this._unit, width: unitTotalWidth } : undefined
+      this._indicatorLane = indicatorLane
+      this._externalUnitWidth = externalUnitWidth
+    }
     const feedback = this._hasInlineMessage ? this._message : this._helperText
-    const availableHeight = Math.max(0, constraints.maxHeight - editorRowTop)
+    const feedbackInset = this._hasInlineMessage && (this._status === 'error' || this._status === 'warning')
+      ? style.indicatorSize + style.indicatorGap : 0
+    const availableHeight = Math.max(0, constraints.maxHeight - editorRowTop - extra)
     const margin = this.child?.margin
     const availableWidth = Math.max(0, maxWidth - (margin?.left ?? 0) - (margin?.right ?? 0))
     const childBounds = { minWidth: 0, maxWidth, minHeight: 0, maxHeight: availableHeight }
     let lines: string[] = []
     let feedbackHeight = 0
     const wrapFeedback = (width: number) => {
-      if (width <= 0) return
-      lines = wrapMeasuredTextLines(feedback, width,
+      if (width <= feedbackInset) return
+      lines = wrapMeasuredTextLines(feedback, width - feedbackInset,
         text => TextMeasurer.measureWidth(text, style.messageFontSize, context.theme.fontFamily))
       feedbackHeight = style.messageGap + lines.length * style.messageLineHeight
     }
@@ -315,7 +379,7 @@ export class RenderFormField extends RenderBox {
       labelPlacement === 'inline' && (this.label || this._required) ? style.labelLineHeight : 0,
       childHeight,
       this._unit ? style.unitLineHeight : 0,
-      this._metaText ? style.metaLineHeight : 0,
+      metaTotalWidth ? style.metaLineHeight : 0,
     )
     if (this.child) {
       this.child.positionInSlot({
@@ -329,12 +393,15 @@ export class RenderFormField extends RenderBox {
       width: Math.max(
         resolvedLabelWidth,
         (labelPlacement === 'inline' ? resolvedLabelWidth + (this.child ? gap : 0) : 0) +
-          childWidth + unitTotalWidth + metaTotalWidth,
+          childWidth + externalUnitWidth + metaTotalWidth + indicatorLane,
       ),
-      height: editorRowTop + rowHeight + feedbackHeight,
+      height: editorRowTop + rowHeight + feedbackHeight + extra,
     })
     if (context.pass === 'measure') return
 
+    this._feedbackInset = feedbackInset
+    this._metaBelow = extra > 0
+    this._hideMeta = below && !extra
     this._feedbackLines = lines
     const labelTextWidth = Math.max(0, resolvedLabelWidth - requiredWidth)
     const fittedLabel = labelOverflow === 'ellipsis'
@@ -343,6 +410,7 @@ export class RenderFormField extends RenderBox {
           labelTextWidth,
           style.labelFontSize,
           context.theme.fontFamily,
+          style.labelFontWeight,
         ).text
       : this.label
     this._resolvedLabelWidth = resolvedLabelWidth
@@ -352,6 +420,7 @@ export class RenderFormField extends RenderBox {
       fittedLabel,
       style.labelFontSize,
       context.theme.fontFamily,
+      style.labelFontWeight,
     )
     this._labelOverflowed = naturalLabelWidth > labelTextWidth
     this._labelRowHeight = labelPlacement === 'top' ? style.labelLineHeight : rowHeight
@@ -373,8 +442,9 @@ export class RenderFormField extends RenderBox {
       ? TextMeasurer.measureWidth('*', style.labelFontSize, context.theme.fontFamily)
       : 0
     const labelTextWidth = Math.max(0, labelWidth - requiredWidth)
-    if (labelTextWidth > 0) {
-      dl.pushClip(offset.x, offset.y, labelTextWidth, rowHeight)
+    if (labelTextWidth > 0 && this._paintLabelText) {
+      const clipLabel = this._paintLabelWidth > labelTextWidth || labelRowHeight < style.labelLineHeight
+      if (clipLabel) dl.pushClip(offset.x, offset.y, labelTextWidth, labelRowHeight)
       dl.fillText(
         this._paintLabelText,
         offset.x + (this._resolvedLabelPlacement === 'top' ? 0 : labelTextWidth),
@@ -383,9 +453,9 @@ export class RenderFormField extends RenderBox {
         style.labelFontSize,
         context.theme.fontFamily,
         this._resolvedLabelPlacement === 'top' ? 'left' : 'right',
-        'middle',
+        'middle', style.labelFontWeight,
       )
-      dl.popClip()
+      if (clipLabel) dl.popClip()
     }
     if (this._required) {
       dl.fillText(
@@ -401,10 +471,10 @@ export class RenderFormField extends RenderBox {
         'middle',
       )
     }
-    if (this._unit && this.child) {
+    if (this._unit && this.child && !this[FIELD_UNIT]) {
       dl.fillText(
         this._unit,
-        offset.x + this._childOuterRight + style.unitGap,
+        offset.x + this._childOuterRight + this._indicatorLane + style.unitGap,
         offset.y + this._editorRowTop + rowHeight / 2,
         style.unitColor,
         style.unitFontSize,
@@ -413,15 +483,12 @@ export class RenderFormField extends RenderBox {
         'middle',
       )
     }
-    if (this._metaText && this.child) {
-      const unitWidth = this._unit
-        ? TextMeasurer.measureWidth(this._unit, style.unitFontSize, context.theme.fontFamily)
-        : 0
-      const unitOffset = this._unit ? style.unitGap + unitWidth : 0
+    if (!this._hideMeta && this._metaText && this.child) {
+      const unitOffset = this._indicatorLane + this._externalUnitWidth
       dl.fillText(
-        this._metaText,
-        offset.x + this._childOuterRight + unitOffset + style.metaGap,
-        offset.y + this._editorRowTop + rowHeight / 2,
+        this._metaBelow ? fitSingleLineText(this._metaText, this.size.width, style.metaFontSize, context.theme.fontFamily).text : this._metaText,
+        offset.x + (this._metaBelow ? Math.min(this.child.offset.x, Math.max(0, this.size.width - TextMeasurer.measureWidth(this._metaText, style.metaFontSize, context.theme.fontFamily))) : this._childOuterRight + unitOffset + style.metaGap),
+        offset.y + this._editorRowTop + (this._metaBelow ? rowHeight + style.messageGap + style.metaLineHeight / 2 : rowHeight / 2),
         style.metaColors[this._metaTone],
         style.metaFontSize,
         context.theme.fontFamily,
@@ -431,13 +498,16 @@ export class RenderFormField extends RenderBox {
     }
     if (this._feedbackLines.length) {
       const x = this.child?.offset.x ?? 0
-      const top = this._editorRowTop + rowHeight + style.messageGap
+      const top = this._editorRowTop + rowHeight + style.messageGap + (this._metaBelow ? style.metaLineHeight + style.messageGap : 0)
       const color = this._hasInlineMessage ? style.statusColors[this._status] : style.statusColors.default
       const width = Math.min(this.child?.size.width ?? this.size.width, this.size.width - x)
       if (top < this.size.height && width > 0) {
         dl.pushClip(offset.x + x, offset.y + top, width, this.size.height - top)
+        if (this._feedbackInset) paintFieldStatus(dl, this._status === 'error' ? 'error' : 'warning',
+          offset.x + x, offset.y + top + (style.messageLineHeight - style.indicatorSize) / 2,
+          style.indicatorSize, color)
         for (const [index, line] of this._feedbackLines.entries()) {
-          dl.fillText(line, offset.x + x, offset.y + top + (index + 0.5) * style.messageLineHeight,
+          dl.fillText(line, offset.x + x + this._feedbackInset, offset.y + top + (index + 0.5) * style.messageLineHeight,
             color, style.messageFontSize, context.theme.fontFamily, 'left', 'middle')
         }
         dl.popClip()
@@ -522,9 +592,13 @@ export class RenderFormField extends RenderBox {
 
   private _resolveValidationBadgeOffset(): Offset | null {
     if (!this._validationBadge || !this._validationBadgeHost || !this.child) return null
-    const style = deriveLabeledFieldStyle(this.currentTheme)
     const anchorOffset = this.offsetToAncestor(this._validationBadgeHost)
     if (!anchorOffset) return null
+    if (this._indicatorLane) return {
+      x: anchorOffset.x + this._childOuterRight + this._indicatorLane - this._validationBadge.size.width,
+      y: anchorOffset.y + this.child.offset.y + (this.child.size.height - this._validationBadge.size.height) / 2,
+    }
+    const style = deriveLabeledFieldStyle(this.currentTheme)
     return {
       x: anchorOffset.x + this.child.offset.x + this.child.size.width - Math.round(style.indicatorSize * 0.35),
       y: anchorOffset.y + this.child.offset.y - Math.round(style.indicatorSize * 0.3),

@@ -6,6 +6,7 @@ import { isPrimaryPointerButton } from '../../gestures/hit_test'
 import type { RenderBoxOptions } from '../../layout/render_box'
 import { DrawList } from '../../rendering/draw_list'
 import type { PaintContext } from '../../rendering/paint_context'
+import { accentFinish, surfaceFinish } from '../../rendering/surface_material'
 import { colorToCSS } from '../../theme/theme'
 import { FocusableControl, paintFocusRing } from '../focusable_control'
 import { chartColor, withAlpha } from './chart_palette'
@@ -190,8 +191,14 @@ export class RenderChartRangeSlider extends FocusableControl implements Interact
     const leftX = offset.x + this._domainToX(this._viewport.min)
     const rightX = offset.x + this._domainToX(this._viewport.max)
 
-    dl.fillRect(track.x, track.y, track.width, track.height, withAlpha(theme.surfaceControl, 0.95), 4)
-    dl.strokeRect(track.x, track.y, track.width, track.height, theme.borderSubtle, 1, 4)
+    const trackFinish = surfaceFinish(theme, 'track', this.isDisabled)
+    if (trackFinish) {
+      dl.fillAndStrokeRect(track.x, track.y, track.width, track.height, withAlpha(theme.surfaceControl, 0.95),
+        theme.borderSubtle, 1, 4, trackFinish)
+    } else {
+      dl.fillRect(track.x, track.y, track.width, track.height, withAlpha(theme.surfaceControl, 0.95), 4)
+      dl.strokeRect(track.x, track.y, track.width, track.height, theme.borderSubtle, 1, 4)
+    }
     const state = this._chartState()
     if (!isChartReady(state)) {
       paintChartState(dl, context, track, state)
@@ -208,8 +215,14 @@ export class RenderChartRangeSlider extends FocusableControl implements Interact
 
     const selectedWidth = Math.max(0, rightX - leftX)
     if (selectedWidth > 0) {
-      dl.fillRect(leftX, track.y, selectedWidth, track.height, withAlpha(theme.selectionStrong, 0.72), 3)
-      dl.strokeRect(leftX, track.y, selectedWidth, track.height, withAlpha(theme.accentPrimary, 0.82), 1, 3)
+      const selectionFinish = surfaceFinish(theme, 'selection', this.isDisabled)
+      if (selectionFinish) {
+        dl.fillAndStrokeRect(leftX, track.y, selectedWidth, track.height, withAlpha(theme.selectionStrong, 0.72),
+          withAlpha(theme.accentPrimary, 0.82), 1, 3, selectionFinish)
+      } else {
+        dl.fillRect(leftX, track.y, selectedWidth, track.height, withAlpha(theme.selectionStrong, 0.72), 3)
+        dl.strokeRect(leftX, track.y, selectedWidth, track.height, withAlpha(theme.accentPrimary, 0.82), 1, 3)
+      }
     }
 
     this._paintHandle(dl, context, leftX, track.y, track.height, this._interactionTarget === 'leftHandle')
@@ -466,8 +479,14 @@ export class RenderChartRangeSlider extends FocusableControl implements Interact
     const handleY = trackY - 4
     const handleHeight = trackHeight + 8
     const bg = active ? theme.accentPrimaryHover : theme.accentPrimary
-    dl.fillRect(handleX, handleY, HANDLE_WIDTH, handleHeight, bg, 3)
-    dl.strokeRect(handleX, handleY, HANDLE_WIDTH, handleHeight, withAlpha(theme.surfacePanel, 0.75), 1, 3)
+    const handleFinish = surfaceFinish(theme, 'inset', this.isDisabled)
+    if (handleFinish) {
+      dl.fillAndStrokeRect(handleX, handleY, HANDLE_WIDTH, handleHeight, bg,
+        withAlpha(theme.surfacePanel, 0.75), 1, 3, active ? handleFinish : accentFinish)
+    } else {
+      dl.fillRect(handleX, handleY, HANDLE_WIDTH, handleHeight, bg, 3)
+      dl.strokeRect(handleX, handleY, HANDLE_WIDTH, handleHeight, withAlpha(theme.surfacePanel, 0.75), 1, 3)
+    }
     const gripColor = withAlpha(theme.textOnAccent, 0.72)
     dl.line(centerX, handleY + 8, centerX, handleY + handleHeight - 8, gripColor, 1)
   }

@@ -1,6 +1,6 @@
 import { TextMeasurer } from '../core/text_measurer'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
-import { RenderBox } from '../layout/render_box'
+import { RenderBox, replaceBoxChild } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
 import { deriveEmptyStyle } from '../theme/component_styles'
@@ -32,17 +32,7 @@ export class RenderEmpty extends RenderBox {
   }
 
   setAction(action?: RenderBox): void {
-    if (this.action === action) return
-    if (this.action) {
-      this.action.parent = undefined
-      if (this.action.owner) this.action.detach()
-    }
-    this.action = action
-    if (action) {
-      action.parent = this
-      if (this.owner && action.owner !== this.owner) action.attach(this.owner)
-    }
-    this.markNeedsLayout()
+    replaceBoxChild(this, this.action, action, value => { this.action = value })
   }
 
   visitChildren(visitor: (child: RenderObject) => void): void {

@@ -1,3 +1,4 @@
+import { pickerFooterIndex, pickerMetrics, placePicker } from './picker_layout'
 import { isImeCompositionKey } from '../core/keyboard_event'
 import {
   GET_POPUP_ANCHOR_RECT,
@@ -9,8 +10,6 @@ import {
 import { runCleanupSteps, type DisposeFn } from '../core/disposable'
 import { FocusManager, FocusRegistration, type Focusable } from '../core/focus_manager'
 import {
-  PopupManager,
-  clampXToPopupViewport,
   type Popup,
   type PopupContext,
 } from '../core/popup_manager'
@@ -28,23 +27,20 @@ import {
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { drawPopupPanel } from '../rendering/popup_painter'
+import { drawPopupPanel, paintPickerFooterButtons } from '../rendering/popup_painter'
 import { paintSingleLineText } from '../rendering/text_painter'
 import {
-  deriveDatePickerStyle,
   derivePopupStyle,
   deriveTextInputStyle,
-  resolveBgColor,
   type DatePickerStyleTokens,
   type PopupStyleTokens,
 } from '../theme/component_styles'
 import {
-  layoutFormFieldInlineContent,
   formFieldPaintContext,
-  pointInFormFieldRect,
+  pointInField,
   type FormFieldStatus,
 } from './form_field_shell'
-import { paintTriggerValue } from './trigger_field_shell'
+import { hitPickerClear, paintTriggerValue, triggerPaintBounds } from './trigger_field_shell'
 import { TimeSelectionPanel } from './time_selection_panel'
 import {
   formatTimeValue,
@@ -349,8 +345,9 @@ export class TimePickerPopup extends PopupSurfaceShell implements Popup {
     popupContext: PopupContext = this.popupContext,
   ): boolean {
     const layout = this._layout(popupContext)
+    const before = this._panel.value
     const handled = this._panel.handleWheel(event, this._panelRect(layout), layout.style)
-    if (handled) { this._validationMessage = ''; this._candidateActivated = true }
+    if (handled && this._panel.value !== before) { this._validationMessage = ''; this._candidateActivated = true }
     return handled
   }
 
@@ -371,22 +368,18 @@ export class TimePickerPopup extends PopupSurfaceShell implements Popup {
     contentHeight: number
     footerHeight: number
   } {
-    const style = deriveDatePickerStyle(popupContext.theme)
+    const { style, available } = pickerMetrics(popupContext, 'time', this._precision === 'second' ? 3 : 2)
     const popupStyle = derivePopupStyle(popupContext.theme)
-    const panelW = Math.max(
+    const panelW = Math.min(available, Math.max(
       TimeSelectionPanel.minimumWidth(style, this._precision),
       TIME_PICKER_POPUP_MIN_WIDTH,
-    )
+    ))
     const previewHeight = style.headerHeight
     const contentHeight = previewHeight + TimeSelectionPanel.height(style)
     const footerHeight = style.footerHeight
     const panelH = contentHeight + footerHeight
     const anchor = resolvePopupAnchorRect(this._anchor)
-    const panelX = clampXToPopupViewport(anchor.x, panelW, popupContext, 4)
-    let panelY = anchor.y + anchor.h + 4
-    const viewportBottom = (popupContext.viewport.y ?? 0) + popupContext.viewport.height
-    if (panelY + panelH > viewportBottom - 4) panelY = anchor.y - panelH - 4
-    panelY = Math.max((popupContext.viewport.y ?? 0) + 4, panelY)
+    const { panelX, panelY } = placePicker(popupContext, anchor, panelW, panelH)
     return {
       style,
       popupStyle,
@@ -412,16 +405,8 @@ export class TimePickerPopup extends PopupSurfaceShell implements Popup {
     point: Offset,
     layout: ReturnType<TimePickerPopup['_layout']>,
   ): TimePickerFooterButton | null {
-    const top = layout.panelY + layout.contentHeight
-    const left = layout.panelX + layout.style.padding
-    const width = layout.panelW - layout.style.padding * 2
-    if (
-      point.x < left || point.x > left + width ||
-      point.y < top || point.y > top + layout.footerHeight
-    ) return null
-    const buttons = this._footerButtons()
-    const index = Math.min(buttons.length - 1, Math.floor((point.x - left) / (width / buttons.length)))
-    return buttons[index]!.key
+    const index = pickerFooterIndex(point, layout, this._clearable ? 4 : 3)
+    return index < 0 ? null : this._footerButtons()[index]!.key
   }
 
   private _paintSurface(context: PaintContext, offset: Offset): void {
@@ -472,42 +457,23 @@ export class TimePickerPopup extends PopupSurfaceShell implements Popup {
     )
 
     const footerY = y + layout.contentHeight
-    dl.line(
-      x + layout.style.padding,
-      footerY,
-      x + layout.panelW - layout.style.padding,
-      footerY,
-      layout.style.separator,
-      1,
+    paintPickerFooterButtons<TimePickerFooterButton>(
+      dl,
+      context.theme,
+      { x, y: footerY, width: layout.panelW, height: layout.footerHeight },
+      {
+        padding: layout.style.padding,
+        separator: layout.style.separator,
+        footerButtonBg: layout.style.footerButtonBg,
+        borderRadius: layout.popupStyle.borderRadius,
+        fontSize: layout.style.fontSize,
+        fontFamily: layout.style.fontFamily,
+        text: layout.style.text,
+        textDisabled: layout.style.textDisabled,
+        hoveredKey: this._hoveredFooter,
+        buttons: this._footerButtons(),
+      },
     )
-    const buttons = this._footerButtons()
-    const buttonWidth = (layout.panelW - layout.style.padding * 2) / buttons.length
-    for (let index = 0; index < buttons.length; index++) {
-      const button = buttons[index]!
-      const buttonX = x + layout.style.padding + index * buttonWidth
-      if (this._hoveredFooter === button.key) {
-        dl.fillRect(
-          buttonX + 2,
-          footerY + layout.style.padding / 2,
-          buttonWidth - 4,
-          layout.footerHeight - layout.style.padding,
-          resolveBgColor(layout.style.footerButtonBg, 'hovered'),
-          layout.popupStyle.borderRadius,
-        )
-      }
-      dl.fillText(
-        button.label,
-        buttonX + buttonWidth / 2,
-        footerY + layout.footerHeight / 2,
-        button.key === 'ok'
-          ? layout.style.accentText
-          : button.key === 'cancel' ? layout.style.textDisabled : layout.style.text,
-        layout.style.fontSize,
-        layout.style.fontFamily,
-        'center',
-        'middle',
-      )
-    }
   }
 
   private _footerButtons(): Array<{ key: TimePickerFooterButton; label: string }> {
@@ -525,6 +491,7 @@ export class RenderTimePicker extends RenderBox implements
   Focusable,
   GestureArenaMember,
   ValueEditor<string, TimePickerValueChangeReason, TimePickerValueChangeDetail> {
+  override get paintBounds() { return triggerPaintBounds(super.paintBounds, this.currentTheme) }
   static override debugTypeName = 'RenderTimePicker'
 
   private _value: string
@@ -547,8 +514,8 @@ export class RenderTimePicker extends RenderBox implements
   >()
   private readonly _trigger = new TriggerFieldInteraction({
     enabled: () => !this.disabled && !this.readonly,
-    hit: point => this._hitField(point),
-    hitClear: point => this._pointerActionAt(point) === 'clear',
+    hit: point => pointInField(this, point),
+    hitClear: point => this._showClearButton() && hitPickerClear(this, point, this.themeForLayoutMetrics()),
     focus: () => FocusManager.instance.setFocus(this),
     toggle: () => this._togglePopup(),
     visible: () => this._popup.visible,
@@ -889,55 +856,20 @@ export class RenderTimePicker extends RenderBox implements
     this._setValue('', 'clear')
   }
 
-  private _pointerActionAt(position: Offset): 'clear' | null {
-    if (!this._hitField(position)) return null
-    const style = this._inputStyle()
-    const layout = layoutFormFieldInlineContent(
-      style,
-      this.globalOffset,
-      this.size.width,
-      this.size.height,
-      {
-        leadingIcon: 'clock',
-        prefixText: this.prefixText,
-        suffixText: this.suffixText,
-        showClearButton: this._showClearButton(),
-        reserveTrailingWidth: style.fontSize,
-      },
-    )
-    return pointInFormFieldRect(layout.clearRect, position) ? 'clear' : null
-  }
-
   private _showClearButton(): boolean {
     return this.clearable && !this.disabled && !this.readonly && this.value.length > 0
   }
 
   private _disableOrReadonly(): void {
-    runCleanupSteps([
-      () => {
-        this._trigger.hover.hovered = false
-        this._trigger.cancel()
-      },
-      () => {
-        const wasFocused = this.isFocused
-        this._popup.close()
-        this._focused = false
-        if (wasFocused) this._valueEditorEvents.emitBlur()
-      },
-      () => this._focusRegistration.refresh(),
-      () => this.markNeedsPaint(),
-    ])
+    this._trigger.disableOrReadonly(this._focusRegistration, () => {
+      const wasFocused = this.isFocused
+      this._popup.close()
+      this._focused = false
+      if (wasFocused) this._valueEditorEvents.emitBlur()
+    })
   }
 
   private _widthHint(): number { return this.precision === 'second' ? 172 : 146 }
-  private _inputStyle() { return deriveTextInputStyle(this.themeForLayoutMetrics()) }
-
-  private _hitField(position: Offset): boolean {
-    const offset = this.globalOffset
-    const fieldHeight = this.size.height
-    return position.x >= offset.x && position.x <= offset.x + this.size.width &&
-      position.y >= offset.y && position.y <= offset.y + fieldHeight
-  }
 
 }
 

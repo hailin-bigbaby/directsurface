@@ -426,7 +426,16 @@ export function paintIconGlyph(context: PaintContext, options: PaintIconGlyphOpt
 // Generated catalog glyphs use absolute move, line, horizontal, vertical, cubic and close commands.
 const catalogCommands = new WeakMap<IconPathDefinition, { op: string; args: number[] }[]>()
 
+interface CatalogPathContext {
+  fillCatalogPath?(glyph: object, x: number, y: number, scale: number, color: string): boolean
+  storeCatalogPath?(glyph: object): void
+}
+
 function paintCatalogPath(context: PaintContext, glyph: IconPathDefinition, x: number, y: number, size: number, color: Color): void {
+  const ctx = context.ctx as CanvasRenderingContext2D & CatalogPathContext
+  const scale = size / glyph.viewBoxSize
+  const css = colorToCSS(color)
+  if (ctx.fillCatalogPath?.(glyph, x, y, scale, css)) return
   let commands = catalogCommands.get(glyph)
   if (!commands) {
     commands = Array.from(glyph.pathData.matchAll(/([MCLHVZ])([^MCLHVZ]*)/g), ([, op, values]) => ({
@@ -434,12 +443,11 @@ function paintCatalogPath(context: PaintContext, glyph: IconPathDefinition, x: n
     }))
     catalogCommands.set(glyph, commands)
   }
-  const ctx = context.ctx
   if (typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function') return
   ctx.save()
   ctx.translate(x, y)
-  ctx.scale(size / glyph.viewBoxSize, size / glyph.viewBoxSize)
-  ctx.fillStyle = colorToCSS(color)
+  ctx.scale(scale, scale)
+  ctx.fillStyle = css
   ctx.beginPath()
   let px = 0, py = 0
   for (const { op, args } of commands) {
@@ -453,6 +461,7 @@ function paintCatalogPath(context: PaintContext, glyph: IconPathDefinition, x: n
     }
   }
   ctx.fill()
+  ctx.storeCatalogPath?.(glyph)
   ctx.restore()
 }
 

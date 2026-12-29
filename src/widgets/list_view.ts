@@ -1,3 +1,6 @@
+import { paintFocusOutline } from '../rendering/focus_ring'
+import { RenderScrollBox } from '../layout/render_scroll_box'
+import { paintSelectionBand } from '../rendering/selection_painter'
 import { pushSurfaceInnerClip } from './surface_appearance'
 import { FocusManager, FocusRegistration } from '../core/focus_manager'
 import type { Focusable } from '../core/focus_manager'
@@ -7,8 +10,9 @@ import type { PointerEvent, WheelPointerEvent, InteractiveRenderObject } from '.
 import { isPrimaryPointerButton } from '../gestures/hit_test'
 import { pointerKey } from '../gestures/pointer_identity'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
-import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
+import { type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
+import { deriveSelectionSurface } from '../theme/selection_style'
 import type { PaintContext } from '../rendering/paint_context'
 import { hitTestScrollbarGeometry, paintVBar, resolveScrollbarGeometryForState, type ScrollbarGeometry } from '../rendering/scrollbar'
 import {
@@ -33,7 +37,7 @@ export interface ListViewItem<T = unknown> {
   data?: T
 }
 
-export class RenderListView<T = unknown> extends RenderBox implements InteractiveRenderObject, Focusable, CopyableSelection {
+export class RenderListView<T = unknown> extends RenderScrollBox implements InteractiveRenderObject, Focusable, CopyableSelection {
   static override debugTypeName = 'RenderListView'
   onSelect?: (item: ListViewItem<T>, index: number) => void
   onActivate?: (item: ListViewItem<T>, index: number) => void
@@ -288,12 +292,17 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
     if (hadHover) this.markNeedsPaint()
   }
 
-  onWheel(event: WheelPointerEvent): boolean {
+  override onWheel(event: WheelPointerEvent): boolean {
     if (this.disabled || !this.hitTest(event.position)) return false
     if (event.deltaY === 0) return false
+    return this.scrollByWheel(event)
+  }
+
+  applyScroll(event: WheelPointerEvent): boolean {
+    if (this.disabled) return false
     const scrollable = this._totalH > this._viewH
     const before = this._scroll.offset
-    this._scroll.scrollBy(event.deltaY > 0 ? 60 : -60, { viewportSize: this._viewH, contentSize: this._totalH })
+    this._scroll.scrollBy(event.deltaY, { viewportSize: this._viewH, contentSize: this._totalH })
     if (this._scroll.offset === before) return scrollable
     this.markNeedsPaint()
     return true
@@ -373,11 +382,16 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
         const rowRadius = s.borderRadius > 0 ? Math.min(s.borderRadius, 4) : 0
         const rowDrawW = Math.max(0, contentW - rowInsetX * 2)
         const rowDrawH = Math.max(0, this._rowHeight - rowInsetY * 2)
-        if ((rowState.disabled || rowState.selected || rowState.hovered) && rowDrawW > 0 && rowDrawH > 0) {
+        const material = rowState.disabled ? undefined
+          : deriveSelectionSurface(context.theme, rowState.selected, this._focused, rowState.hovered, 1, 'list')
+        if (material && rowDrawW > 0 && rowDrawH > 0) {
+          paintSelectionBand(dl, x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, material, rowRadius,
+            rowState.focused ? context.theme.focusBorder : material.edge)
+        } else if ((rowState.disabled || rowState.selected || rowState.hovered) && rowDrawW > 0 && rowDrawH > 0) {
           dl.fillRect(x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, resolveBgColor(s.rowBg, rowState), rowRadius)
         }
-        if (!rowState.disabled && rowState.focused && rowDrawW > 2 && rowDrawH > 2) {
-          dl.strokeRect(x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, resolveBgColor(s.rowBorder, 'focused'), 1.5, rowRadius)
+        if (!material && !rowState.disabled && rowState.focused && rowDrawW > 2 && rowDrawH > 2) {
+          paintFocusOutline(dl, context.theme, x + rowInsetX, rowY + rowInsetY, rowDrawW, rowDrawH, resolveBgColor(s.rowBorder, 'focused'), rowRadius)
         }
 
         let cursorX = x + s.paddingH
@@ -388,7 +402,7 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
             x: cursorX,
             y: rowY + (this._rowHeight - iconSize) / 2,
             size: iconSize,
-            color: resolveTextColor(s.iconText, rowState),
+            color: material?.text ?? resolveTextColor(s.iconText, rowState),
           })
           cursorX += iconSize + 8
         }
@@ -402,7 +416,7 @@ export class RenderListView<T = unknown> extends RenderBox implements Interactiv
           item.label,
           cursorX,
           rowY + this._rowHeight / 2,
-          resolveTextColor(s.labelText, rowState),
+          material?.text ?? resolveTextColor(s.labelText, rowState),
           s.fontSize,
           s.fontFamily,
           'left',

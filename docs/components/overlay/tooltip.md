@@ -2,7 +2,7 @@
 
 Tooltip 用于展示不参与焦点和 pointer 命中的轻量信息。它基于 `PopupManager` 的 passive entry，统一绘制在 tooltip compositor layer，并复用主题的 popup 背景、边框、圆角、阴影和淡入动画。
 
-包含真实链接、代码复制、文本选区或内部滚动的内容应使用 [HoverCard](./hover-card.md)，不要改变 Tooltip 的 pointer 穿透合同。CodeEditor 的 Signature Help 仍使用 passive Tooltip；Semantic Hover 使用 HoverCard。
+包含真实链接、代码复制、文本选区或内部滚动的内容应使用 [HoverCard](./hover-card.md)，不要改变 Tooltip 的 pointer 穿透合同。
 
 
 ## API 总览
@@ -139,7 +139,7 @@ Anchored `rect` 只来自最后一次真实 tooltip-layer paint。如果 anchor�
 
 - Tooltip 是 passive popup，不建立焦点域、不命中 pointer，也不处理 Escape。
 - `owner` hidden/detach、`closeAnchoredTo(root)`、modal `closeExisting`、`hide()` 和 `dispose()` 都会释放惰性 Rich content。
-- CodeEditor 等键盘驱动组件应持有独立 `TooltipManager`，不要安装到全局 `TooltipService`，否则普通 pointer move/leave 可能误关闭键盘提示。
+- 键盘驱动组件应持有独立 `TooltipManager`，不要安装到全局 `TooltipService`，否则普通 pointer move/leave 可能误关闭键盘提示。
 - `dispose()` 幂等；dispose 后所有展示和更新方法均为 no-op。
 - `onDismiss` 可能重入，调用方应先更新自身 Session，再主动隐藏 Tooltip。
 
@@ -156,4 +156,3 @@ Anchored `rect` 只来自最后一次真实 tooltip-layer paint。如果 anchor�
 
 - [Popup](./popup.md)
 - [Popover](./popover.md)
-- [CodeEditor](../visualization/code-editor.md)

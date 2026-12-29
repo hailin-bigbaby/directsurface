@@ -4,6 +4,7 @@ import {
   resolveNumberStepperDirection as resolveSharedNumberStepperDirection,
   resolveNumberStepperWidth as resolveSharedNumberStepperWidth,
 } from '../number_stepper'
+import type { GridActionTarget } from './grid_cell_content'
 import type { GridRowId } from './grid_types'
 
 export type GridCellInteractionRole =
@@ -44,6 +45,8 @@ export interface GridCellInteractionHit<T extends Record<string, any> = Record<s
   visibleRowIndex: number
   columnIndex: number
   columnKey: string
+  /** Captured on the down path before row selection callbacks can rearrange actions. */
+  pressedAction?: GridActionTarget<T> | null
   cellRect: GridInteractionRect
   regionRect: GridInteractionRect
 }

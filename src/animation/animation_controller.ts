@@ -30,7 +30,8 @@ export class AnimationController {
   private _startValue?: number
   private _targetValue?: number
   private _rafId?: number
-  private readonly _clock?: AnimationClock
+  private _clock?: AnimationClock
+  private readonly _timing?: () => { clock?: AnimationClock; duration: number }
   private _clockDisposer?: () => void
   private _generation = 0
   private _listeners: AnimationListener[] = []
@@ -44,12 +45,14 @@ export class AnimationController {
     curve?: CurveFunction
     onTick?: () => void
     clock?: AnimationClock
+    timing?: () => { clock?: AnimationClock; duration: number }
   } = {}) {
     this._value = clamp01(opts.initialValue ?? 0)
     this._duration = opts.duration ?? 300
     this._curve = opts.curve ?? Curves.easeInOut
     this._onTick = opts.onTick
     this._clock = opts.clock
+    this._timing = opts.timing
   }
 
   get value(): number { return this._value }
@@ -106,12 +109,17 @@ export class AnimationController {
       return
     }
     this._cancelTick()
+    const timing = this._timing?.()
+    if (timing) {
+      this._clock = timing.clock
+      this.duration = timing.duration
+    }
     this._targetValue = target
     this._startValue = this._value
     this._startTime = undefined
     this._setStatus(status)
 
-    if (this._duration <= 0) {
+    if (this._duration <= 0 || (!this._clock && typeof requestAnimationFrame !== 'function')) {
       this._value = target
       this._notifyListeners()
       this._setStatus(statusForValue(target))
@@ -152,7 +160,7 @@ export class AnimationController {
       if (this._startTime === undefined) this._startTime = now
 
       const elapsed = now - this._startTime
-      const rawT = Math.min(elapsed / this._duration, 1)
+      const rawT = this._duration <= 0 ? 1 : Math.min(elapsed / this._duration, 1)
       const curvedT = this._curve(rawT)
 
       const start = this._startValue!
@@ -160,6 +168,7 @@ export class AnimationController {
       this._value = start + (end - start) * curvedT
 
       this._notifyListeners()
+      if (this._rafId !== rafId) return
 
       if (rawT < 1) {
         this._onTick?.()
