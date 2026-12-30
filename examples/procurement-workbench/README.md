@@ -48,3 +48,5 @@ npm run procurement:test:production
 Install Chromium first with `npx playwright install chromium`. Production tests serve the built output below a subpath and check resources and the absence of test globals. Development-only test hooks are excluded from every production build. `dist/` is suitable for static hosting with the WebAssembly MIME type. The Pages workflow combines it with the main demo under `/procurement/`.
 
 SQLite core is public domain. The `@sqlite.org/sqlite-wasm` package wrapper is Apache-2.0; see [third-party notices](THIRD_PARTY_NOTICES.md).
+
+在采购订单列表中可搜索、切换每页条数、跳页，或使用固定在右侧的「打开」操作。刷新时表头保持可见。

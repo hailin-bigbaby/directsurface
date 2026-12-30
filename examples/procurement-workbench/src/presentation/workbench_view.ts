@@ -1,4 +1,4 @@
-import { FocusManager, CommandManager, CommandShortcutController, RenderCommandToolbar, RenderToolbar, RenderFormPanel, RenderFormField, RenderSearchBox, RenderScrollViewer, RenderWrapPanel, AppOverlayService, DockWorkbenchManager, RenderDockWorkbench, RenderStackPanel, RenderButton, RenderText, RenderParagraph, RenderTextBox, RenderComboBox, RenderDataGrid, type GridColumnDef } from 'directsurface'
+import { FocusManager, CommandManager, CommandShortcutController, RenderCommandToolbar, RenderToolbar, RenderFormPanel, RenderFormField, RenderSearchBox, RenderScrollViewer, RenderWrapPanel, AppOverlayService, DockWorkbenchManager, RenderDockWorkbench, RenderStackPanel, RenderButton, RenderText, RenderParagraph, RenderTextBox, RenderComboBox, RenderDataGrid, RenderTreeGrid, RenderPagination, type GridColumnDef } from 'directsurface'
 import { CompactWorkspace, type WorkspacePreference } from './compact_workspace'
 import { ProcurementWorkbench, type OrderDocument } from '../application/workbench'
 import { type Quote } from '../domain/model'
@@ -153,12 +153,58 @@ export function createWorkbenchView(app: ProcurementWorkbench, services: ViewSer
   requestsPanel.addChild(requestActions); requestsPanel.addChild(requestGrid, 1)
   requestsPanel.addChild(new RenderParagraph('勾选左侧复选框生成订单；同一订单需使用相容的收货与付款条件。'))
   manager.openTool({ itemId: 'requests', title: '申购需求', region: 'left', closable: false, content: requestsPanel })
-  const orderGrid = new RenderDataGrid<Row>({ rowKey: 'id', rows: [], columns: [column('number', '采购单号', 146), { ...column('status', '状态', 62), sortable: false }, column('supplier', '供应商', 90)], onRowActivate: row => { if (flush()) invoke(async () => { showDocument(await app.open(row.id)); returnToOrder('orders') }) } })
+  function openOrder(row: Row): void {
+    if (flush()) invoke(async () => { showDocument(await app.open(row.id)); returnToOrder('orders') })
+  }
+  const orderGrid = new RenderTreeGrid<Row>({
+    treeColumnKey: 'number', roots: [], loadingAnimation: true, emptyIcon: 'search',
+    columns: [
+      column('number', '采购单号', 156), column('status', '状态', 68), column('supplier', '供应商', 110),
+      { ...column('action', '操作', 68), sortable: false, pinned: 'right',
+        actions: [{ key: 'open', label: '打开', invoke: openOrder }] },
+    ],
+    sortable: false, onActivate: node => openOrder(node.row),
+  })
+  let orderRows: Row[] = []
+  let query = ''
+  let loadingOrders = false
+  const pager = new RenderPagination({
+    total: 0, currentPage: 1, pageSize: 10, pageSizes: [5, 10, 20, 50],
+    showTotal: true, showSizeChanger: true, showJumper: true, maxVisiblePages: 3,
+    onPaginationChange: () => renderOrders(),
+  })
+  function renderOrders(): void {
+    const rows = orderRows.filter(row => Object.values(row).some(value => value.toLowerCase().includes(query)))
+    pager.total = rows.length
+    const start = (pager.currentPage - 1) * pager.pageSize
+    const visible = rows.slice(start, start + pager.pageSize)
+    const version = JSON.stringify(visible)
+    if (rowVersions.get(orderGrid) !== version) {
+      orderGrid.roots = visible.map(row => ({ key: row.id, row }))
+      rowVersions.set(orderGrid, version)
+    }
+    orderGrid.stateMessage = loadingOrders ? '正在刷新订单…' : app.refreshError || (rows.length ? '' : query ? '没有匹配订单' : '暂无订单')
+    orderGrid.dataState = loadingOrders ? 'loading' : app.refreshError ? 'error' : 'ready'
+  }
+  async function reloadOrders(): Promise<void> {
+    if (loadingOrders) return
+    loadingOrders = true
+    renderOrders()
+    try { await app.refresh() } finally {
+      loadingOrders = false
+      if (!disposed) renderOrders()
+    }
+  }
   const ordersPanel = stack()
-  ordersPanel.addChild(new RenderParagraph('双击订单打开。已提交订单只读。'))
-  ordersPanel.addChild(new RenderButton({ label: '刷新列表与可采购量', onClick: () => invoke(() => app.refresh()) }))
-  ordersPanel.addChild(new RenderSearchBox({ value: '', placeholder: '搜索单号、供应商或状态', onChange: value => { orderGrid.quickFilter = value } }))
+  ordersPanel.addChild(new RenderParagraph('双击订单或点击打开。已提交订单只读。'))
+  ordersPanel.addChild(new RenderButton({ label: '刷新列表与可采购量', onClick: () => invoke(reloadOrders) }))
+  ordersPanel.addChild(new RenderSearchBox({ value: '', placeholder: '搜索单号、供应商或状态', onChange: value => {
+    query = value.trim().toLowerCase()
+    pager.currentPage = 1
+    renderOrders()
+  } }))
   ordersPanel.addChild(orderGrid, 1)
+  ordersPanel.addChild(pager)
   manager.openTool({ itemId: 'orders', title: '采购订单', region: 'left', closable: false, content: ordersPanel })
   const selectQuote = (row: Row) => {
     referenceRequest = null
@@ -310,7 +356,8 @@ export function createWorkbenchView(app: ProcurementWorkbench, services: ViewSer
       if (viewportReady) compactLayout.reconcile()
       panelsMenu.visible = compactLayout.compact
       refreshRequests()
-      bindRows(orderGrid, app.orders.map(o => ({ id: o.id, number: o.number, status: o.status === 'draft' ? '草稿' : '待审批', supplier: app.readyData.seed.suppliers.find(s => s.id === o.draft.supplierId)?.name.replace('（演示）', '') ?? '未选供应商' })))
+      orderRows = app.orders.map(o => ({ id: o.id, number: o.number, status: o.status === 'draft' ? '草稿' : '待审批', supplier: app.readyData.seed.suppliers.find(s => s.id === o.draft.supplierId)?.name.replace('（演示）', '') ?? '未选供应商' }))
+      renderOrders()
       for (const [id, view] of documents) {
         const doc = app.documents.get(id); if (!doc) { void manager.closeItem(id); continue }
         const version = JSON.stringify(doc.draft)

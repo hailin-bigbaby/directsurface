@@ -8,6 +8,8 @@ import {
   RenderCard,
   RenderComboBox,
   RenderFormField,
+  RenderIconPicker,
+  RenderNavigationMenu,
   RenderDataGrid,
   RenderLineChart,
   RenderNumberInput,
@@ -97,6 +99,7 @@ function controlsPage(state: ShowcaseState, setTheme: (dark: boolean) => void): 
       new RenderText('Your name', { role: 'secondary' }),
       new RenderTextBox({
         value: state.name,
+        prefixIcon: 'person',
         placeholder: 'Type a name',
         onChange: value => { state.name = value; greeting.text = `Hello, ${value || 'visitor'}!` },
       }),
@@ -143,6 +146,23 @@ function controlsPage(state: ShowcaseState, setTheme: (dark: boolean) => void): 
     ], 16),
   }))
 
+  const destination = new RenderText('Select a workspace below')
+  const favorite = new RenderCard({
+    title: 'Pin workspace', icon: 'folder', description: 'Click this card or press Space to toggle.',
+    onClick: () => { favorite.selected = !favorite.selected },
+  })
+  const menu = new RenderNavigationMenu({
+    title: 'Workspace', accordion: true,
+    nodes: [{
+      key: 'projects', title: 'Projects', icon: 'folder',
+      children: [{ key: 'release', title: 'Release', children: [
+        { key: 'plan', title: 'Plan' }, { key: 'review', title: 'Review' },
+      ] }],
+    }, { key: 'archive', title: 'Archive', icon: 'document' }],
+    onSelectionChange: item => { destination.text = item.title },
+  })
+  menu.height = 252
+  const iconName = new RenderText('Icon: folder')
   return page([
     new RenderText('Controls playground', { role: 'title', size: 'large' }),
     new RenderParagraph('Each control below is drawn by DirectSurface. Try typing, selecting, dragging and clicking.'),
@@ -170,6 +190,15 @@ function controlsPage(state: ShowcaseState, setTheme: (dark: boolean) => void): 
           }),
         }),
       ], 10),
+    }),
+    new RenderCard({
+      title: 'Workspace settings',
+      child: column([
+        menu, destination, favorite,
+        new RenderIconPicker({ value: 'folder', clearable: true,
+          onChange: icon => { iconName.text = icon ? 'Icon: ' + icon : 'No icon selected' } }),
+        iconName,
+      ]),
     }),
   ])
 }
