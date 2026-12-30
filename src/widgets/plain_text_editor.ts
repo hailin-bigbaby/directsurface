@@ -18,7 +18,7 @@ import {
   resolveScrollbarViewport,
   type ScrollbarGeometry,
 } from '../rendering/scrollbar'
-import { compositeColor, deriveScrollbarStyle, deriveSemanticTextStyle, resolveContrastText } from '../theme/component_styles'
+import { compositeColor, contrastRatio, deriveScrollbarStyle, deriveSemanticTextStyle, ensureContrastColor, resolveContrastText } from '../theme/component_styles'
 import { nextGraphemeBoundary, previousGraphemeBoundary } from '../core/grapheme'
 import {
   resolveThemeEditor,
@@ -77,6 +77,23 @@ export interface PlainTextEditorLineTokenProviderInput {
 
 export type PlainTextEditorLineTokenProvider = (input: PlainTextEditorLineTokenProviderInput) => TextToken[] | null | undefined
 
+type EditorInk = (color: Color) => Color
+
+// One entry per distinct theme ink in this paint, never per line or document token.
+function editorInk(background: Color): EditorInk {
+  const colors = new Map<Color, Color>()
+  return color => {
+    let ink = colors.get(color)
+    if (!ink) {
+      // Keep translucent ink live over gradients when it is already legible.
+      ink = color.a < 1 && contrastRatio(color, background) >= 4.5
+        ? color : ensureContrastColor(color, background, 4.5)
+      colors.set(color, ink)
+    }
+    return ink
+  }
+}
+
 export interface RenderPlainTextEditorOptions {
   controller?: PlainTextEditorController
   value?: string
@@ -91,7 +108,7 @@ export interface RenderPlainTextEditorOptions {
   fontSize?: number
   fontFamily?: string
   lineHeight?: number
-  /** Controls whether the editor owns its outer frame. @default 'framed' */
+  /** A flush editor inherits its host surface and frame. @default 'framed' */
   appearance?: SurfaceAppearance
   decorations?: PlainTextEditorDecoration[]
   lineTokenProvider?: PlainTextEditorLineTokenProvider
@@ -507,35 +524,40 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
     const x = offset.x
     const y = offset.y
     const frame = { x, y, width: this.size.width, height: this.size.height }
+    const framed = this._appearance === 'framed'
+    const background = framed ? theme.surfacePanel : context.surface.background
     const frameStyle = {
-      background: theme.surfacePanel,
+      background,
       border: this._focused ? theme.focusBorder : theme.borderPanel,
       borderRadius: theme.frameRounding,
     }
 
-    paintSurfaceBackground(dl, frame, this._appearance, frameStyle)
+    if (framed) paintSurfaceBackground(dl, frame, this._appearance, frameStyle)
     pushSurfaceContentClip(dl, frame, this._appearance, frameStyle.borderRadius)
-    dl.fillRect(x, y, gutterWidth, this._viewH, theme.surfaceDataHeader, 0)
-    dl.line(x + gutterWidth - 0.5, y, x + gutterWidth - 0.5, y + this._viewH, theme.borderSubtle, 1)
-
-    this._lastPaintedLineCount = 0
-    dl.pushClip(x, y, gutterWidth, this._viewH)
-    for (let visibleLine = range.startIndex; visibleLine <= range.endIndex && visibleLine >= 0; visibleLine++) {
-      const logicalLine = this.controller.toLogicalLine(visibleLine)
-      const rowY = y + visibleLine * lineHeight - range.scrollOffset
-      this._paintGutterLine({
-        context,
-        dl,
-        x,
-        y: rowY,
-        gutterWidth,
-        lineHeight,
-        fontSize,
-        fontFamily,
-        logicalLine,
-      })
+    // With line numbers hidden the gutter is only text padding, not a separate panel.
+    const ink = background !== theme.surfacePanel ? editorInk(background) : undefined
+    if (this.showLineNumbers && this._viewW > 0 && this._viewH > 0) {
+      if (framed) dl.fillRect(x, y, gutterWidth, this._viewH, theme.surfaceDataHeader, 0)
+      if (gutterWidth < this._viewW) {
+        const high = theme.contrastMode === 'high'
+        const edge = high ? theme.textPrimary : theme.borderSubtle
+        dl.boundary(x, y, gutterWidth, this._viewH, 'vertical',
+          framed ? edge : ensureContrastColor(edge, background, high ? 3 : 1.35), 1, gutterWidth - .5)
+      }
+      const normal = ink?.(theme.textSecondary) ?? theme.textSecondary
+      const active = ink?.(theme.textPrimary) ?? theme.textPrimary
+      const numberSize = Math.max(12, fontSize - 2)
+      dl.pushClip(x, y, Math.min(gutterWidth, this._viewW), this._viewH)
+      for (let visibleLine = range.startIndex; visibleLine <= range.endIndex && visibleLine >= 0; visibleLine++) {
+        const logicalLine = this.controller.toLogicalLine(visibleLine)
+        const rowY = y + visibleLine * lineHeight - range.scrollOffset
+        const color = this._focused && logicalLine === this.controller.cursor.line ? active : normal
+        dl.fillText(String(logicalLine + 1), x + gutterWidth - 12, rowY + lineHeight / 2,
+          color, numberSize, fontFamily, 'right', 'middle')
+      }
+      dl.popClip()
     }
-    dl.popClip()
+    this._lastPaintedLineCount = 0
     dl.pushClip(x + gutterWidth, y, Math.max(0, this._viewW - gutterWidth), this._viewH)
     for (let visibleLine = range.startIndex; visibleLine <= range.endIndex && visibleLine >= 0; visibleLine++) {
       const logicalLine = this.controller.toLogicalLine(visibleLine)
@@ -550,6 +572,8 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
         fontSize,
         fontFamily,
         syntax,
+        background,
+        ink,
         visibleLine,
         logicalLine,
       })
@@ -840,24 +864,6 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
     this._focusRegistration.refresh()
   }
 
-  private _paintGutterLine(options: {
-    context: PaintContext
-    dl: DrawList
-    x: number
-    y: number
-    gutterWidth: number
-    lineHeight: number
-    fontSize: number
-    fontFamily: string
-    logicalLine: number
-  }): void {
-    const { context, dl, x, y, gutterWidth, lineHeight, fontSize, fontFamily, logicalLine } = options
-    const centerY = y + lineHeight / 2
-    if (this.showLineNumbers) {
-      dl.fillText(String(logicalLine + 1), x + gutterWidth - 12, centerY, logicalLine === this.controller.cursor.line && this._focused ? context.theme.textPrimary : context.theme.textSecondary, Math.max(12, fontSize - 2), fontFamily, 'right', 'middle')
-    }
-  }
-
   private _paintLine(options: {
     context: PaintContext
     dl: DrawList
@@ -868,6 +874,8 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
     fontSize: number
     fontFamily: string
     syntax: ThemeSyntaxTokens
+    background: Color
+    ink?: EditorInk
     visibleLine: number
     logicalLine: number
   }): void {
@@ -879,7 +887,7 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
     const selectionRange = this._selectionColumnRangeForLine(logicalLine, lineText)
     const currentLine = logicalLine === this.controller.cursor.line && this._focused
     const matches = this._searchHighlights(logicalLine, lineText, context)
-    if (currentLine) {
+    if (currentLine && this._viewW > gutterWidth) {
       dl.fillRect(x + gutterWidth, y, this._viewW - gutterWidth, lineHeight, theme.stateHoverOverlay, 0)
     }
     if (this.showIndentGuides) this._paintIndentGuides(dl, context, logicalLine, textX, y, lineHeight)
@@ -888,7 +896,7 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
       this._paintDecorationsForLine(dl, context, logicalLine, lineText, originX, y, lineHeight, true)
       this._paintSelectionForLine(dl, context, selectionRange, originX, y, lineHeight, lineText)
       this._paintSearchMatchesForLine(dl, context, matches, lineText, originX, y, lineHeight)
-      this._paintTokens(dl, context, logicalLine, lineText, originX, centerY, fontSize, fontFamily, syntax, selectionRange, matches, currentLine)
+      this._paintTokens(dl, context, logicalLine, lineText, originX, centerY, fontSize, fontFamily, syntax, selectionRange, matches, currentLine, options.background, options.ink)
       this._paintDecorationsForLine(dl, context, logicalLine, lineText, originX, y, lineHeight)
     }
     const insertions = this._inlinePreviewGeometry(logicalLine, context)
@@ -912,7 +920,7 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
       dl.popClip()
     }
     dl.popClip()
-    if (this.folding) this._paintFoldMarker(dl, context, logicalLine, x + gutterWidth, y, lineHeight)
+    if (this.folding) this._paintFoldMarker(dl, context, logicalLine, x + gutterWidth, y, lineHeight, options.ink)
   }
 
   private _paintIndentGuides(
@@ -949,10 +957,13 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
     selection: ColumnRange | null,
     matches: readonly SearchHighlight[],
     currentLine: boolean,
+    background: Color,
+    baseInk?: EditorInk,
   ): void {
     const theme = context.theme
     const editor = resolveThemeEditor(theme)
-    const lineBg = currentLine ? compositeColor(theme.stateHoverOverlay, theme.surfacePanel) : theme.surfacePanel
+    const lineBg = currentLine ? compositeColor(theme.stateHoverOverlay, background) : background
+    const lineInk = baseInk && currentLine ? editorInk(lineBg) : baseInk
     const selectedBg = selection ? compositeColor(editor.selectionBg, lineBg) : lineBg
 
     // Tokens and matches are in document order. Split only at actual boundaries
@@ -976,7 +987,7 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
         }
         const ink = selected || (match && match.start <= start)
           ? resolveContrastText(theme, bg, foreground)
-          : foreground
+          : lineInk?.(foreground) ?? foreground
         this._paintTextSegment(dl, context, text, start, stop, textX, textY, ink, fontSize, fontFamily)
         start = stop
       }
@@ -1199,9 +1210,17 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
     if (!caret) return
     const dl = new DrawList(context)
     const gutterWidth = this._gutterWidth(context)
-    dl.pushClip(offset.x + gutterWidth, offset.y, Math.max(0, this._viewW - gutterWidth), this._viewH)
-    dl.line(caret.x, caret.y, caret.x, caret.y + caret.height, context.theme.focusBorder, 1.5)
-    dl.popClip()
+    const textLeft = gutterWidth + this._foldLaneWidth()
+    if (this._viewW <= textLeft || this._viewH <= 0) return
+    const color = this._appearance === 'flush'
+      ? ensureContrastColor(context.theme.focusBorder, context.surface.background, 3)
+      : context.theme.focusBorder
+    dl.pushClip(offset.x + textLeft, offset.y, this._viewW - textLeft, this._viewH)
+    try {
+      dl.line(caret.x, caret.y, caret.x, caret.y + caret.height, color, 1.5)
+    } finally {
+      dl.popClip()
+    }
   }
 
   private _paintFoldMarker(
@@ -1211,6 +1230,7 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
     textX: number,
     y: number,
     lineHeight: number,
+    ink?: EditorInk,
   ): void {
     const hasFold = this.controller.folding.isCollapsedStart(line) || this._lineCanFold(line)
     if (!hasFold) return
@@ -1220,7 +1240,7 @@ export class RenderPlainTextEditor extends RenderScrollBox implements Interactiv
       x: rect.x,
       y: rect.y,
       size: rect.size,
-      color: context.theme.textSecondary,
+      color: ink?.(context.theme.textSecondary) ?? context.theme.textSecondary,
     })
   }
 

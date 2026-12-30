@@ -6,7 +6,7 @@ import { pointInRect } from '../core/geometry'
 import type { Offset, Rect, RenderObject } from '../core/render_object'
 import { TextMeasurer } from '../core/text_measurer'
 import { DrawList } from '../rendering/draw_list'
-import { PaintContext } from '../rendering/paint_context'
+import type { PaintContext } from '../rendering/paint_context'
 import {
   blendColor,
   deriveTextInputStyle,
@@ -39,19 +39,20 @@ export interface FormFieldInlineLayout {
   valueRect: FormFieldRect
   leadingTextRect: FormFieldRect | null
   leadingRect: FormFieldRect | null
+  prefixIconRect?: FormFieldRect | null
+  suffixIconRect?: FormFieldRect | null
   prefixRect: FormFieldRect | null
   suffixRect: FormFieldRect | null
   clearRect: FormFieldRect | null
   trailingRect: FormFieldRect | null
 }
 
-// A standalone paint can come directly from the owner instead of the themed parent.
-// Keep the caller's colors and the same field metrics used for layout and hit testing.
+// Retain the current paint surface and colors while using the field's layout metrics.
 export function formFieldPaintContext(context: PaintContext, layout: ResolvedTheme): PaintContext {
   const paint = context.theme
   if (paint === layout || themeMetricSignature(paint) === themeMetricSignature(layout)) return context
   const { fontSize, fontFamily, controlHeight, framePadding, itemSpacing, frameBorderSize, typography, radius } = layout
-  return new PaintContext(context.ctx, {
+  return context.withLayoutTheme({
     ...paint, fontSize, fontFamily, controlHeight, framePadding, itemSpacing, frameBorderSize, typography, radius,
   })
 }
@@ -188,6 +189,8 @@ export function layoutFormFieldInlineContent(
     leadingText?: string
     leadingIcon?: IconName
     reserveLeadingWidth?: number
+    prefixIcon?: { size?: number; gap?: number }
+    suffixIcon?: { size?: number; gap?: number }
     prefixText?: string
     suffixText?: string
     showClearButton?: boolean
@@ -211,6 +214,21 @@ export function layoutFormFieldInlineContent(
       h: clearSize,
     }
     right = trailingRect.x - gap
+  }
+
+  // Reserve the existing clear and trailing actions before optional decorations.
+  const iconSize = (size?: number) => Math.min(Math.max(0, fieldHeight - 4),
+    size !== undefined && Number.isFinite(size) && size > 0 ? size : style.fontSize)
+  const iconGap = (n?: number) => n !== undefined && Number.isFinite(n) ? Math.max(0, n) : gap
+  let suffixIconRect: FormFieldRect | null = null
+  if (opts?.suffixIcon) {
+    const side = iconSize(opts.suffixIcon.size)
+    const spacing = iconGap(opts.suffixIcon.gap)
+    const required = style.fontSize + (opts.showClearButton ? clearSize + gap : 0) + (opts.reserveLeadingWidth ?? 0)
+    if (side > 0 && right - offset.x - style.padding >= side + spacing + required) {
+      suffixIconRect = { x: right - side, y: centerY - side / 2, w: side, h: side }
+      right -= side + spacing
+    }
   }
 
   let clearRect: FormFieldRect | null = null
@@ -264,6 +282,17 @@ export function layoutFormFieldInlineContent(
     left = leadingRect.x + leadingRect.w + gap
   }
 
+  let prefixIconRect: FormFieldRect | null = null
+  if (opts?.prefixIcon) {
+    const side = iconSize(opts.prefixIcon.size)
+    const spacing = iconGap(opts.prefixIcon.gap)
+    const reserve = opts.prefixText ? TextMeasurer.measureWidth(opts.prefixText, style.fontSize, style.fontFamily) + gap : 0
+    if (side > 0 && right - left >= side + spacing + reserve + style.fontSize) {
+      prefixIconRect = { x: left, y: centerY - side / 2, w: side, h: side }
+      left += side + spacing
+    }
+  }
+
   let prefixRect: FormFieldRect | null = null
   if (opts?.prefixText) {
     const prefixWidth = TextMeasurer.measureWidth(opts.prefixText, style.fontSize, style.fontFamily)
@@ -285,6 +314,8 @@ export function layoutFormFieldInlineContent(
     },
     leadingTextRect,
     leadingRect,
+    prefixIconRect,
+    suffixIconRect,
     prefixRect,
     suffixRect,
     clearRect,
@@ -355,9 +386,9 @@ export function paintFieldStatus(dl: DrawList, status: 'error' | 'warning' | 'su
 }
 
 export function paintFieldActionIcon(context: PaintContext, rect: FormFieldRect, name: IconName, color: Color,
-  state: 'normal' | 'hovered' | 'pressed' | 'disabled' = 'normal'): void {
+  state: 'normal' | 'hovered' | 'pressed' | 'disabled' = 'normal', requestedSize?: number): void {
   const style = deriveTextInputStyle(context.theme)
-  const size = Math.min(style.fontSize, rect.w, rect.h)
+  const size = Math.min(requestedSize ?? style.fontSize, rect.w, rect.h)
   if (size <= 0) return
   if (state === 'hovered' || state === 'pressed') {
     const bg = state === 'pressed' ? context.theme.statePressedOverlay : context.theme.stateHoverOverlay

@@ -88,6 +88,19 @@ export interface TextBoxInputAdapter {
   handleKeyDown?(event: KeyboardEvent, context: TextBoxEditContext): TextBoxEditResult | undefined
 }
 
+export interface TextBoxIconOptions {
+  readonly name: IconName
+  readonly size?: number
+  readonly gap?: number
+  readonly color?: import('../theme/theme').Color
+  readonly onClick?: () => void
+}
+export type TextBoxIcon = IconName | TextBoxIconOptions
+
+function fieldIcon(value?: TextBoxIcon): TextBoxIconOptions | undefined {
+  return typeof value === 'string' ? { name: value } : value
+}
+
 export interface TextBoxAction {
   readonly key?: string
   readonly label?: string
@@ -125,6 +138,8 @@ export class RenderTextBox extends RenderBox implements
   private _readonly: boolean
   private _disabled: boolean
   private _status: FormFieldStatus
+  private _prefixIcon?: TextBoxIconOptions
+  private _suffixIcon?: TextBoxIconOptions
   private _prefixText: string
   private _suffixText: string
   private _clearable: boolean
@@ -197,6 +212,8 @@ export class RenderTextBox extends RenderBox implements
     readonly?: boolean
     disabled?: boolean
     status?: FormFieldStatus
+    prefixIcon?: TextBoxIcon
+    suffixIcon?: TextBoxIcon
     prefixText?: string
     suffixText?: string
     clearable?: boolean
@@ -221,6 +238,8 @@ export class RenderTextBox extends RenderBox implements
     this._readonly = opts.readonly ?? false
     this._disabled = opts.disabled ?? false
     this._status = opts.status ?? 'default'
+    this._prefixIcon = fieldIcon(opts.prefixIcon)
+    this._suffixIcon = fieldIcon(opts.suffixIcon)
     this._prefixText = opts.prefixText ?? ''
     this._suffixText = opts.suffixText ?? ''
     this._clearable = opts.clearable ?? false
@@ -302,6 +321,21 @@ export class RenderTextBox extends RenderBox implements
   set status(status: FormFieldStatus) {
     if (this._status === status) return
     this._status = status
+    this.markNeedsPaint()
+  }
+
+  get prefixIcon(): TextBoxIconOptions | undefined { return this._prefixIcon }
+  set prefixIcon(value: TextBoxIcon | undefined) { this._setFieldIcon('prefix', value) }
+  get suffixIcon(): TextBoxIconOptions | undefined { return this._suffixIcon }
+  set suffixIcon(value: TextBoxIcon | undefined) { this._setFieldIcon('suffix', value) }
+
+  private _setFieldIcon(side: 'prefix' | 'suffix', value?: TextBoxIcon): void {
+    this._resetPointerInteraction()
+    this._clearActionInteraction()
+    if (side === 'prefix') this._prefixIcon = fieldIcon(value)
+    else this._suffixIcon = fieldIcon(value)
+    this.owner?.invalidateCursor(this)
+    this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
@@ -447,6 +481,12 @@ export class RenderTextBox extends RenderBox implements
       disabled: this.disabled,
     })
     this.paintLeadingContent(context, layout.leadingRect)
+    if (this._prefixIcon && layout.prefixIconRect) {
+      this._paintFieldIcon(context, layout.prefixIconRect, this._prefixIcon, this._actionCount())
+    }
+    if (this._suffixIcon && layout.suffixIconRect) {
+      this._paintFieldIcon(context, layout.suffixIconRect, this._suffixIcon, this._actionCount() + 1)
+    }
     if (layout.clearRect && layout.trailingRect) {
       const divider = (layout.clearRect.x + layout.clearRect.w + layout.trailingRect.x) / 2
       dl.line(divider, y + fieldHeight * .26, divider, y + fieldHeight * .74, context.theme.borderSubtle, 1)
@@ -576,6 +616,8 @@ export class RenderTextBox extends RenderBox implements
     const fieldHeight = this.size.height
     return layoutFormFieldInlineContent(style, offset, this.size.width - inlineUnitWidth(this, this.size.width), fieldHeight, {
       reserveLeadingWidth: this.leadingContentWidth(style, fieldHeight),
+      prefixIcon: this._prefixIcon,
+      suffixIcon: this._suffixIcon,
       prefixText: this.prefixText,
       suffixText: this.suffixText,
       showClearButton: this._showClearButton(),
@@ -606,6 +648,9 @@ export class RenderTextBox extends RenderBox implements
   }
 
   private _actionAt(index: number): TextBoxAction | undefined {
+    const side = index - this._actionCount()
+    const field = side === 0 ? this._prefixIcon : side === 1 ? this._suffixIcon : undefined
+    if (field?.onClick) return { icon: field.name, onClick: field.onClick }
     if (index >= 0 && index < this._actions.length) return this._actions[index]
     if (index === this._actions.length && this._trailingIcon) {
       return {
@@ -656,7 +701,18 @@ export class RenderTextBox extends RenderBox implements
     return rects
   }
 
-  private _actionIndexAt(position: Offset, trailingRect = this._inlineLayout().trailingRect): number {
+  private _paintFieldIcon(context: PaintContext, rect: FormFieldRect, icon: TextBoxIconOptions, index: number): void {
+    const style = deriveTextInputStyle(context.theme)
+    const color = this.disabled ? style.textDisabled : icon.color ?? style.placeholderText
+    const state = this.disabled ? 'disabled' : this._pressedActionIndex === index ? 'pressed'
+      : this._hoveredActionIndex === index ? 'hovered' : 'normal'
+    paintFieldActionIcon(context, rect, icon.name, color, state, rect.w)
+  }
+
+  private _actionIndexAt(position: Offset, layout = this._inlineLayout()): number {
+    if (this._prefixIcon?.onClick && pointInFormFieldRect(layout.prefixIconRect ?? null, position)) return this._actionCount()
+    if (this._suffixIcon?.onClick && pointInFormFieldRect(layout.suffixIconRect ?? null, position)) return this._actionCount() + 1
+    const trailingRect = layout.trailingRect
     if (!trailingRect) return -1
     const rects = this._actionRects(trailingRect)
     for (const [index, rect] of rects.entries()) {
@@ -914,6 +970,16 @@ export class RenderTextBox extends RenderBox implements
         if (isImeCompositionKey(e) || this._textInput.composing) {
           return
         }
+        // Web may already have handled the same event in the focus scope.
+        if (!e.defaultPrevented && this.handleEditingKey(e)) return
+        if (e.key === 'F8' && !e.ctrlKey && !e.metaKey && !e.altKey && !this.disabled) {
+          const icon = e.shiftKey ? this._prefixIcon : this._suffixIcon
+          if (icon?.onClick) {
+            e.preventDefault()
+            if (!e.repeat) icon.onClick()
+            return
+          }
+        }
         if (this._handleHistoryKeyDown(e)) {
           session.refresh({ syncSelectionFromComposer: false, resetBlink: true })
         } else if (this._handleAdapterKeyDown(e)) {
@@ -962,6 +1028,8 @@ export class RenderTextBox extends RenderBox implements
     this.markNeedsPaint()
     this._invalidateCaret()
   }
+
+  protected handleEditingKey(_event: KeyboardEvent): boolean { return false }
 
   protected shouldBlurOnSubmit(): boolean {
     return this.blurOnSubmit
@@ -1035,7 +1103,7 @@ export class RenderTextBox extends RenderBox implements
       this._beginAffordanceGesture(e, 'clear')
       return
     }
-    const actionIndex = this._actionIndexAt(e.position, layout.trailingRect)
+    const actionIndex = this._actionIndexAt(e.position, layout)
     if (actionIndex >= 0) {
       const action = this._actionAt(actionIndex)
       if (!action) return
@@ -1094,7 +1162,7 @@ export class RenderTextBox extends RenderBox implements
     if (this.disabled) return this.inactiveCursor()
     const layout = this._inlineLayout()
     if (pointInFormFieldRect(layout.clearRect, position)) return 'pointer'
-    const index = this._actionIndexAt(position, layout.trailingRect)
+    const index = this._actionIndexAt(position, layout)
     if (index >= 0) return this._actionAt(index)?.disabled ? 'not-allowed' : 'pointer'
     return pointInFormFieldRect(layout.valueRect, position) ? 'text' : super.cursorAt(position)
   }
@@ -1108,7 +1176,7 @@ export class RenderTextBox extends RenderBox implements
     const clearHover = !!layout && pointInFormFieldRect(layout.clearRect, e.position)
     const clearChanged = clearHover !== this._hoveredClearButton
     this._hoveredClearButton = clearHover
-    const hoveredActionIndex = layout ? this._actionIndexAt(e.position, layout.trailingRect) : -1
+    const hoveredActionIndex = layout ? this._actionIndexAt(e.position, layout) : -1
     const actionHoverChanged = hoveredActionIndex !== this._hoveredActionIndex
     if (actionHoverChanged) this._updateActionHover(hoveredActionIndex, e.position)
     else if (hoveredActionIndex >= 0 && this._actionAt(hoveredActionIndex)?.tooltip) {

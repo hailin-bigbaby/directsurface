@@ -162,6 +162,7 @@ export {
   type LayoutPassKind,
   type Offset,
   type Rect,
+  type ContentClip,
   type RenderLifecycleAware,
   type RenderLoadedContext,
   type Size,
@@ -338,7 +339,7 @@ export {
 } from './layout/render_command_scope'
 
 export { measureTextMetrics, type TextMeasureResult } from './core/text_measurer'
-export { PaintContext } from './rendering/paint_context'
+export { PaintContext, type PaintSurface } from './rendering/paint_context'
 export { DrawList, type DrawListStats, type DrawLineSegment } from './rendering/draw_list'
 
 
@@ -489,6 +490,7 @@ export {
   type ImagePreviewFit,
   type ImagePreviewLoadState,
   type ImagePreviewShape,
+  type AvatarPresence,
   type ImagePreviewSource,
   type RenderImagePreviewOptions,
 } from './widgets/image_preview'
@@ -534,15 +536,16 @@ export {
   type ItemsControlSelectionMode,
   type ItemsControlVirtualizationOptions,
 } from './widgets/items_control'
+export { RenderIconPicker, type IconPickerOptions } from './widgets/icon_picker'
 export { RenderListView, type ListViewItem } from './widgets/list_view'
 export { RenderMenuBar, type MenuBarItem } from './widgets/menu_bar'
-export { RenderNavigationMenu, type NavigationMenuEntry, type NavigationMenuGroup, type NavigationMenuItem, type NavigationMenuItemStatus } from './widgets/navigation_menu'
+export { RenderNavigationMenu, type NavigationMenuNode, type NavigationMenuOptions, type NavigationMenuStyle, type NavigationMenuEntry, type NavigationMenuGroup, type NavigationMenuItem, type NavigationMenuItemStatus } from './widgets/navigation_menu'
 export {
   RenderObjectInspector,
   type ObjectInspectorDebugNode,
   type ObjectInspectorOptions,
 } from './widgets/object_inspector'
-export { RenderPagination } from './widgets/pagination'
+export { RenderPagination, type PaginationOptions, type PaginationRegion, type PaginationChange } from './widgets/pagination'
 export { RenderProgressBar, type RenderProgressBarOptions } from './widgets/progress_bar'
 export { RenderSection, type RenderSectionOptions } from './widgets/section'
 export {
@@ -627,6 +630,8 @@ export {
 export {
   RenderTextBox,
   type TextBoxAction,
+  type TextBoxIcon,
+  type TextBoxIconOptions,
   type TextBoxEditContext,
   type TextBoxEditResult,
   type TextBoxEditSource,
@@ -1288,3 +1293,5 @@ export { FontResources, type FontResource } from './core/font_resources'
 export { resolveThemeFonts } from './theme/theme_foundations'
 export { RenderScrollBox } from './layout/render_scroll_box'
 export type { ScrollPolicy, ScrollTarget } from './gestures/wheel_scroll'
+
+export type { GridStateOptions } from './widgets/grid/grid_state'

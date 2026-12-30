@@ -46,6 +46,49 @@ afterEach(() => {
 })
 
 describe('RenderPagination', () => {
+  it('emits one final snapshot per user gesture and keeps external updates silent', () => {
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    const change = vi.fn()
+    const size = vi.fn()
+    const pager = new RenderPagination({ currentPage: 11, total: 101, pageSize: 10,
+      showSizeChanger: true, showJumper: true, onPageSizeChange: size, onPaginationChange: change })
+    pager.layout({ minWidth: 0, maxWidth: 900, minHeight: 0, maxHeight: 50 }, false, { theme: ImGuiDarkTheme })
+    const { _sizes, _jumper } = pager as any
+    _sizes.onChange('50')
+    expect(size).toHaveBeenCalledWith(50)
+    expect(change).toHaveBeenCalledWith({ page: 1, total: 101, pageSize: 50, totalPages: 3, reason: 'pageSize' })
+    _jumper.onSubmit('99')
+    _jumper.onBlur('99')
+    expect(pager.currentPage).toBe(3)
+    expect(change).toHaveBeenCalledTimes(2)
+    _jumper.onSubmit('1x')
+    expect(_jumper.value).toBe('3')
+    pager.total = 0
+    expect(pager.currentPage).toBe(1)
+    expect(_jumper.disabled).toBe(true)
+    pager.total = 400
+    pager.pageSize = 20
+    expect(pager.totalPages).toBe(20)
+    expect(change).toHaveBeenCalledTimes(2)
+    pager.dispose()
+  })
+
+  it('hides accessory controls in narrow layouts and restores them on resize', () => {
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    const pager = new RenderPagination({ currentPage: 4, total: 101, pageSize: 10,
+      resetPageOnSizeChange: false, layout: ['jumper', 'prev', 'pager', 'next', 'sizes'] })
+    const layout = (width: number) => pager.layout({ minWidth: 0, maxWidth: width, minHeight: 0, maxHeight: 50 },
+      false, { theme: ImGuiDarkTheme })
+    layout(150)
+    expect((pager as any)._jumper.visible).toBe(false)
+    layout(900)
+    expect((pager as any)._jumper.visible).toBe(true)
+    expect((pager as any)._jumper.offset.x).toBeLessThan((pager as any)._sizes.offset.x)
+    pager.pageSize = 50
+    expect(pager.currentPage).toBe(3)
+    pager.dispose()
+  })
+
   it('shows the current page on keyboard focus without requiring hover and hides it on pointer input', () => {
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
     const pagination = new RenderPagination({ currentPage: 3, totalPages: 12, onChange: vi.fn() })

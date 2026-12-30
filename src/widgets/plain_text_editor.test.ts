@@ -347,6 +347,64 @@ describe('PlainTextEditorController history', () => {
 })
 
 describe('RenderPlainTextEditor', () => {
+  for (const Editor of [RenderPlainTextEditor]) {
+    it(`${Editor.name} inherits composed surfaces without painting a blank gutter or shifting text`, () => {
+      const editor = new Editor({ value: 'hello', showLineNumbers: false, folding: false })
+      const theme = ImGuiDarkTheme
+      const p = createPaintContext(theme)
+      try {
+        editor.layout(constraints, false, { theme })
+        const origin = editor.positionToGlobalRect({ line: 0, column: 0 }, p.context)
+        editor.appearance = 'flush'
+        const white = rgba(255, 255, 255)
+        p.context.withSurface({ kind: 'composed', background: white }, () => {
+          editor.paint(p.context, { x: 0, y: 0 })
+        })
+        expect(editor.positionToGlobalRect({ line: 0, column: 0 }, p.context)).toEqual(origin)
+        expect(p.context.ctx.fillRect).not.toHaveBeenCalled()
+        expect(p.fillStyles).toHaveLength(0)
+        expect(p.strokeStyles).toHaveLength(0)
+        const rgb = p.fillTextStyles[0]!.slice(5, -1).split(',').map(Number)
+        expect(contrastRatio(rgba(rgb[0]!, rgb[1]!, rgb[2]!, rgb[3]!), white)).toBeGreaterThanOrEqual(4.5)
+        editor.paint(p.context, { x: 0, y: 0 })
+        expect(p.fillTextStyles.at(-1)).toBe(colorToCSS(theme.textPrimary))
+      } finally { editor.dispose() }
+    })
+  }
+
+  it('uses the parent backing under translucent selection and search highlights', () => {
+    const theme = createTheme(ImGuiDarkTheme, { editor: {
+      selectionBg: rgba(255, 255, 255, .1), selectionText: rgba(255, 255, 255),
+      searchMatchBg: rgba(0, 0, 0, .1),
+    } })
+    const editor = new RenderPlainTextEditor({ value: 'abc', appearance: 'flush', folding: false, showLineNumbers: false })
+    try {
+      editor.layout(constraints, false, { theme })
+      editor.setSearchQuery('b')
+      editor.controller.setSelection({ line: 0, column: 0 }, { line: 0, column: 3 })
+      const p = createPaintContext(theme)
+      p.context.withSurface({ kind: 'solid', background: rgba(255, 255, 255) }, () => {
+        editor.paint(p.context, { x: 0, y: 0 })
+      })
+      expect(p.fillTextStyles).toEqual(Array(3).fill(colorToCSS(rgba(0, 0, 0))))
+    } finally { editor.dispose() }
+  })
+
+  it('clips the caret after the folding lane and skips it if the viewport has no text space', () => {
+    const editor = new RenderPlainTextEditor({ value: 'abc', appearance: 'flush', folding: true })
+    const p = createPaintContext()
+    try {
+      editor.layout(constraints, false, { theme: p.context.theme })
+      editor.focusIn()
+      editor.paintTransient(p.context, { x: 0, y: 0 })
+      expect(p.rect.mock.calls[0]![0]).toBeCloseTo(editor.positionToGlobalRect({ line: 0, column: 0 }, p.context)!.x, 0)
+      p.lineTo.mockClear()
+      editor.layout({ ...constraints, maxWidth: 10 }, false, { theme: p.context.theme })
+      editor.paintTransient(p.context, { x: 0, y: 0 })
+      expect(p.lineTo).not.toHaveBeenCalled()
+    } finally { editor.dispose() }
+  })
+
   it('owns a framed surface by default and can switch to flush without changing layout', () => {
     const editor = new RenderPlainTextEditor({ value: 'alpha' })
     editor.layout(constraints, false, { theme: ImGuiDarkTheme })

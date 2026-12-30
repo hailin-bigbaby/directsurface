@@ -1,3 +1,7 @@
+import { NavigationTree, type NavigationMenuNode } from './navigation_tree'
+import { MenuPopup } from './menu_popup'
+import type { Color } from '../theme/theme'
+export type { NavigationMenuNode } from './navigation_tree'
 import { deriveComponentPolicy } from '../theme/component_policy'
 import { createInteractionTransition } from '../animation/interaction_transition'
 import { surfaceFinish } from '../rendering/surface_material'
@@ -11,9 +15,11 @@ import type { PointerEvent } from '../gestures/hit_test'
 import { RenderBox, RenderPanel, resolveChildLayout } from '../layout/render_box'
 import { RenderStackPanel } from '../layout/render_flex'
 import { deriveBorderStyle, deriveItemContainerStyle, derivePopupStyle, deriveScrollbarStyle, deriveTextStyle, type BadgeStatus } from '../theme/component_styles'
-import { lerpColor, resolveThemeElevation } from '../theme/theme'
+import { lerpColor, resolveThemeElevation, type ResolvedTheme } from '../theme/theme'
+import { memoizeThemeRecipe } from '../theme/recipe_cache'
 import { DrawList } from '../rendering/draw_list'
-import type { PaintContext } from '../rendering/paint_context'
+import type { PaintContext, PaintSurface } from '../rendering/paint_context'
+import { surfaceInnerClip } from './surface_appearance'
 import { drawPopupPanel } from '../rendering/popup_painter'
 import { measureBadgeLayout, RenderBadge } from './badge'
 import { RenderText } from './basic'
@@ -47,8 +53,8 @@ export interface NavigationMenuGroup {
 }
 
 export type NavigationMenuEntry =
-  | { kind: 'group'; group: NavigationMenuGroup }
-  | { kind: 'item'; groupKey: string; item: NavigationMenuItem }
+  | { kind: 'group'; group: NavigationMenuGroup; depth?: number }
+  | { kind: 'item'; groupKey: string; item: NavigationMenuItem; depth?: number }
 
 const navigationTrailingSlotWidth = 13
 const navigationItemIconWidth = 15
@@ -240,18 +246,23 @@ class RenderNavigationItemRow extends RenderBox {
   private readonly _icon?: RenderIcon
   private readonly _text: RenderText
   private readonly _trailing?: RenderBox
+  private readonly _reserveWidth: number
 
   constructor(options: {
     title: string
     icon?: IconName
     selected?: boolean
+    color?: Color
+    reserveIcon?: boolean
     emphasized?: boolean
     roomy?: boolean
     trailing?: RenderBox
   }) {
     super()
+    this._reserveWidth = options.reserveIcon ? (options.roomy ? 20 : 15) + navigationItemIconGap : 0
     this._icon = options.icon ? new RenderIcon({ name: options.icon, size: options.roomy ? 20 : 15 }) : undefined
     this._text = new RenderText(options.title, {
+      color: options.color,
       size: options.roomy ? 16 : undefined,
       role: options.selected ? 'accent' : options.emphasized ? 'accent' : 'default',
       weight: options.selected || options.emphasized ? 'semibold' : 'normal',
@@ -282,7 +293,7 @@ class RenderNavigationItemRow extends RenderBox {
     this.size = { width, height }
 
     const gap = 8
-    let leadingWidth = 0
+    let leadingWidth = this._reserveWidth
     if (this._icon) {
       const edge = this._icon.iconSize ?? 15
       this._icon.layout({ minWidth: 0, maxWidth: edge, minHeight: 0, maxHeight: edge }, true, context)
@@ -315,7 +326,7 @@ class RenderNavigationItemRow extends RenderBox {
   }
 }
 
-function createNavigationItemRow(item: NavigationMenuItem, selected: boolean, roomy = false): RenderBox {
+function createNavigationItemRow(item: NavigationMenuItem, selected: boolean, roomy = false, color?: Color, reserveIcon = false): RenderBox {
   const status = itemToneStatus(item)
   const opened = itemOpened(item)
   const emphasizesText = (status !== 'none' && status !== 'opened') || item.badge !== undefined || item.loading
@@ -350,6 +361,7 @@ function createNavigationItemRow(item: NavigationMenuItem, selected: boolean, ro
     icon: item.icon,
     selected,
     roomy,
+    color, reserveIcon,
     emphasized: !roomy && emphasizesText,
     trailing,
   })
@@ -411,6 +423,11 @@ class RenderNavigationPopupPanel extends RenderPanel {
   }
 }
 
+class NavigationActivationItems<T> extends RenderItemsControl<T> {
+  protected override get rowPaintOverscan(): number { return 12 }
+  protected override get selectOnActivation(): boolean { return true }
+}
+
 class NavigationCollapsedGroupPopup extends PopupSurfaceShell {
   readonly overlayLayer = 'overlay'
 
@@ -440,7 +457,7 @@ class NavigationCollapsedGroupPopup extends PopupSurfaceShell {
     this._bounds = options.bounds
     this._onRailPointerMove = options.onRailPointerMove
     this._onClose = options.onClose
-    this._itemsControl = new RenderItemsControl<NavigationMenuItem>({
+    this._itemsControl = new NavigationActivationItems<NavigationMenuItem>({
       items: options.items,
       getKey: item => item.key,
       selectedItem,
@@ -543,7 +560,7 @@ class NavigationCollapsedGroupPopup extends PopupSurfaceShell {
 }
 
 function entryKey(entry: NavigationMenuEntry): string {
-  return entry.kind === 'group' ? `group:${entry.group.key}` : entry.item.key
+  return entry.kind === 'group' ? `group:${entry.group.key}` : entry.depth === undefined ? entry.item.key : `item:${entry.item.key}`
 }
 
 function statusBadgeStatus(status: NavigationMenuItemStatus | undefined): BadgeStatus {
@@ -582,6 +599,63 @@ function matchesSearch(group: NavigationMenuGroup, item: NavigationMenuItem, que
     group.title.toLocaleLowerCase().includes(normalized)
 }
 
+// This panel paints its own background instead of the inherited muted Border.
+const navigationSurface = memoizeThemeRecipe(theme => {
+  const style = deriveBorderStyle(theme, 'muted')
+  const material = surfaceFinish(theme, 'glass')
+  const background = material && deriveComponentPolicy(theme).chrome === 'glass'
+    ? { ...theme.surfaceNav, a: theme.surfaceNav.a * 0.94 }
+    : lerpColor(style.backgroundColor, theme.surfacePanel, 0.18)
+  const reference: PaintSurface = { background, kind: material?.sheen ? 'composed' : 'solid' }
+  return { reference, material: material && { ...material, sheen: material.sheen && { ...material.sheen, diagonal: true } } }
+})
+
+export interface NavigationMenuStyle {
+  backgroundColor?: Color
+  textColor?: Color
+  selectedColor?: Color
+  selectedBackgroundColor?: Color
+}
+
+export type NavigationMenuOptions = {
+  title: string
+  subtitle?: string
+  selectedKey?: string | null
+  minimalHeader?: boolean
+  searchPlaceholder?: string
+  collapsed?: boolean
+  disabled?: boolean
+  expandedWidth?: number
+  collapsedWidth?: number
+  accordion?: boolean
+  autoExpandSelected?: boolean
+  autoScrollSelected?: boolean
+  style?: NavigationMenuStyle
+  onSelectionChange?: (item: NavigationMenuItem) => void
+  onItemActivate?: (item: NavigationMenuItem) => void
+  onCollapsedChange?: (collapsed: boolean) => void
+  onExpandChange?: (key: string, expanded: boolean) => void
+} & ({ groups: NavigationMenuGroup[]; nodes?: never } | { nodes: readonly NavigationMenuNode[]; groups?: never })
+
+function nodeKey(entry: NavigationMenuEntry): string {
+  return entry.kind === 'group' ? entry.group.key : entry.item.key
+}
+
+class NavigationItems extends NavigationActivationItems<NavigationMenuEntry> {
+  navigate?: (entry: NavigationMenuEntry, right: boolean) => NavigationMenuEntry | undefined
+
+  override onKeyDown(event: KeyboardEvent): boolean {
+    if (this.isFocused && !this.disabled && this.navigate && this.focusedItem &&
+        (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault()
+      const next = this.navigate(this.focusedItem, event.key === 'ArrowRight')
+      if (next) this._focusKey(entryKey(next))
+      return true
+    }
+    return super.onKeyDown(event)
+  }
+}
+
 export class RenderNavigationMenu extends RenderBorder {
   static override debugTypeName = 'RenderNavigationMenu'
   static readonly expandedWidth = 248
@@ -590,6 +664,7 @@ export class RenderNavigationMenu extends RenderBorder {
   readonly searchBox: RenderSearchBox
   readonly itemsControl: RenderItemsControl<NavigationMenuEntry>
   readonly collapseButton: RenderIconButton
+  onSelectionChange?: (item: NavigationMenuItem) => void
   onItemActivate?: (item: NavigationMenuItem) => void
   onCollapsedChange?: (collapsed: boolean) => void
 
@@ -603,27 +678,36 @@ export class RenderNavigationMenu extends RenderBorder {
   private _collapsed: boolean
   private _disabled: boolean
   private readonly _collapseAnim: AnimationController
-  private _collapsedGroupPopup: NavigationCollapsedGroupPopup | null = null
+  private _collapsedGroupPopup: NavigationCollapsedGroupPopup | MenuPopup | null = null
   private _collapsedGroupPopupKey = ''
 
-  constructor(options: {
-    title: string
-    subtitle?: string
-    groups: NavigationMenuGroup[]
-    selectedKey?: string | null
-    minimalHeader?: boolean
-    searchPlaceholder?: string
-    collapsed?: boolean
-    disabled?: boolean
-    onItemActivate?: (item: NavigationMenuItem) => void
-    onCollapsedChange?: (collapsed: boolean) => void
-  }) {
+  private _disposedMenu = false
+  private _tree?: NavigationTree
+  private readonly _style: NavigationMenuStyle
+  private readonly _accordion: boolean
+  private readonly _autoExpand: boolean
+  private readonly _autoScroll: boolean
+  private _pendingReveal = false
+  readonly expandedWidth: number
+  readonly collapsedWidth: number
+  onExpandChange?: (key: string, expanded: boolean) => void
+
+  constructor(options: NavigationMenuOptions) {
     super({
       background: 'muted',
       padding: { left: 8, right: 8, top: 10, bottom: 8 },
       cornerRadius: 0,
     })
-    this._groups = options.groups.map(group => ({
+    this._accordion = options.accordion ?? false
+    this._autoExpand = options.autoExpandSelected ?? true
+    this._autoScroll = options.autoScrollSelected ?? true
+    this._style = options.style ?? {}
+    this.onExpandChange = options.onExpandChange
+    this.collapsedWidth = Number.isFinite(options.collapsedWidth) ? Math.max(48, options.collapsedWidth!) : RenderNavigationMenu.collapsedWidth
+    this.expandedWidth = Math.max(this.collapsedWidth, Number.isFinite(options.expandedWidth) ? options.expandedWidth! : RenderNavigationMenu.expandedWidth)
+    if (options.nodes && options.groups) throw new Error('Choose either nodes or groups')
+    if (options.nodes) this._tree = new NavigationTree(options.nodes, this._accordion)
+    this._groups = (options.groups ?? []).map(group => ({
       ...group,
       children: group.children.slice(),
     }))
@@ -641,11 +725,13 @@ export class RenderNavigationMenu extends RenderBorder {
       },
     })
     this._collapseAnim.addListener(() => {
-      this.onCollapsedChange?.(this._collapsed)
+      if (!this._tree) this.onCollapsedChange?.(this._collapsed)
       this.markNeedsLayout()
     })
     this._syncCollapsedGroupsFromDefinitions()
     this._selectedKey = options.selectedKey ?? ''
+    if (this._autoExpand) this._tree?.reveal(this._selectedKey)
+    this.onSelectionChange = options.onSelectionChange
     this.onItemActivate = options.onItemActivate
     this.onCollapsedChange = options.onCollapsedChange
     this.searchBox = new RenderSearchBox({
@@ -663,28 +749,34 @@ export class RenderNavigationMenu extends RenderBorder {
         this.collapsed = !this._collapsed
       },
     })
-    this.itemsControl = new RenderItemsControl<NavigationMenuEntry>({
+    const navigation = new NavigationItems({
+      itemStyle: this._style.selectedBackgroundColor ? {
+        background: { selectedBg: this._style.selectedBackgroundColor },
+      } : undefined,
       items: this._createEntries(),
       getKey: entryKey,
       selectedItem: null,
-      isItemDisabled: entry => entry.kind === 'item' && itemInteractiveDisabled(entry.item),
+      isItemDisabled: entry => this._tree?.index.get(nodeKey(entry))?.disabled ??
+        (entry.kind === 'item' && itemInteractiveDisabled(entry.item)),
       itemTemplate: (entry, state) => this._createEntryRenderObject(entry, state.selected),
+      refreshTemplateOnHover: false,
       onSelectionChange: ({ item }) => {
         if (this.disabled) return
         if (item.kind !== 'item') return
-        this.selectedKey = item.item.key
+        this._selectFromInput(item.item)
       },
       onActivate: item => {
         if (this.disabled) return
+        if (this._tree?.index.get(nodeKey(item))?.disabled) return
         if (item.kind === 'group') {
+          if (this._tree && !this._collapsed && this.searchValue.trim()) return
           if (this._collapsed) this._showCollapsedGroupPopup(item.group.key)
           else this.toggleGroup(item.group.key)
           return
         }
         if (item.kind !== 'item') return
         if (itemInteractiveDisabled(item.item)) return
-        this.selectedKey = item.item.key
-        this.onItemActivate?.(item.item)
+        this._activateItem(item.item)
       },
       onItemHover: item => {
         if (this.disabled) return
@@ -697,13 +789,48 @@ export class RenderNavigationMenu extends RenderBorder {
       itemPaddingY: 2,
       itemShowAccent: !this._collapsed,
       itemAppearance: 'navigation',
-      isItemSelectable: entry => this._collapsed && !this._searchValue.trim()
+      isItemSelectable: entry => this._tree ? (this._collapsed || entry.kind === 'item')
+        : this._collapsed && !this._searchValue.trim()
         ? entry.kind === 'group'
         : entry.kind === 'item',
     })
+    this.itemsControl = navigation
+    if (this._tree) navigation.navigate = (entry, right) => this._navigate(entry, right)
     this._syncDisabledState()
     this._rebuildShell()
     this._syncSelection()
+  }
+
+  get nodes(): readonly NavigationMenuNode[] { return this._tree?.roots ?? [] }
+  set nodes(nodes: readonly NavigationMenuNode[]) {
+    const next = new NavigationTree(nodes, this._accordion, this._tree)
+    this._dismissCollapsedGroupPopup()
+    this._tree = next
+    this._groups = []
+    if (!next.index.has(this._selectedKey)) this._selectedKey = ''
+    if (this._autoExpand) next.reveal(this._selectedKey)
+    ;(this.itemsControl as NavigationItems).navigate = (entry, right) => this._navigate(entry, right)
+    this._syncEntries()
+  }
+
+  private _navigate(entry: NavigationMenuEntry, right: boolean): NavigationMenuEntry | undefined {
+    const tree = this._tree
+    if (!tree) return
+    const key = nodeKey(entry)
+    const info = tree.index.get(key)
+    if (!info || info.disabled) return
+    if (this.collapsed) {
+      if (right && info.group) this._showCollapsedGroupPopup(key)
+      return
+    }
+    if (info.group && !this.searchValue.trim() && tree.expanded.has(key) !== right) {
+      this.setGroupCollapsed(key, !right)
+      return
+    }
+    return this.visibleEntries.find(candidate => {
+      const node = tree.index.get(nodeKey(candidate))!
+      return !node.disabled && (right ? node.parent === key : node.node.key === info.parent)
+    })
   }
 
   get groups(): NavigationMenuGroup[] {
@@ -711,6 +838,9 @@ export class RenderNavigationMenu extends RenderBorder {
   }
 
   set groups(groups: NavigationMenuGroup[]) {
+    this._dismissCollapsedGroupPopup()
+    this._tree = undefined
+    ;(this.itemsControl as NavigationItems).navigate = undefined
     this._groups = groups.map(group => ({
       ...group,
       children: group.children.slice(),
@@ -719,15 +849,35 @@ export class RenderNavigationMenu extends RenderBorder {
     this._syncEntries()
   }
 
+  private _activateItem(item: NavigationMenuItem): void {
+    const tree = this._tree
+    const groups = this._groups
+    const valid = () => !this._disposedMenu && this.visible && !this.disabled &&
+      tree === this._tree && groups === this._groups && this._findItem(item.key) === item &&
+      !itemInteractiveDisabled(item) && !tree?.index.get(item.key)?.disabled
+    if (!valid()) return
+    this._selectFromInput(item)
+    // User callbacks can navigate elsewhere, replace permissions, or tear down the host.
+    if (valid() && this._selectedKey === item.key) this.onItemActivate?.(item)
+  }
+
+  private _selectFromInput(item: NavigationMenuItem): void {
+    if (item.key === this._selectedKey) return
+    this.selectedKey = item.key
+    this.onSelectionChange?.(item)
+  }
+
   get selectedKey(): string | null {
     return this._selectedKey || null
   }
 
   set selectedKey(key: string | null) {
     const next = key ?? ''
-    if (this._selectedKey === next) return
+    if (this._selectedKey === next && !this._tree) return
+    if (this._tree && next !== this._selectedKey && this._collapsedGroupPopup) this._dismissCollapsedGroupPopup()
     this._selectedKey = next
-    this._syncSelection()
+    if (this._autoExpand && this._tree?.reveal(next)) this._syncEntries()
+    else this._syncSelection()
   }
 
   get selectedItem(): NavigationMenuItem | null {
@@ -784,8 +934,8 @@ export class RenderNavigationMenu extends RenderBorder {
   }
 
   get currentWidth(): number {
-    return RenderNavigationMenu.collapsedWidth +
-      (RenderNavigationMenu.expandedWidth - RenderNavigationMenu.collapsedWidth) * this._collapseAnim.value
+    return this.collapsedWidth +
+      (this.expandedWidth - this.collapsedWidth) * this._collapseAnim.value
   }
 
   override performLayout(constraints: BoxConstraints, context: LayoutContext): void {
@@ -796,6 +946,19 @@ export class RenderNavigationMenu extends RenderBorder {
       minHeight: constraints.minHeight,
       maxHeight: constraints.maxHeight,
     }, context)
+    if (this._pendingReveal && context.pass !== 'measure') {
+      this._pendingReveal = false
+      const entry = this.itemsControl.selectedItem
+      if (entry) this.itemsControl.scrollToKey(entryKey(entry))
+    }
+  }
+
+  protected override resolvePaintSurface(theme: ResolvedTheme): PaintSurface {
+    return this._style.backgroundColor ? { background: this._style.backgroundColor, kind: 'solid' } : navigationSurface(theme).reference
+  }
+
+  override getContentClip(origin = this.globalOffset) {
+    return surfaceInnerClip({ ...origin, ...this.size }, this._collapsed ? 8 : 6)
   }
 
   override performPaint(context: PaintContext, offset: Offset): void {
@@ -815,16 +978,13 @@ export class RenderNavigationMenu extends RenderBorder {
       3,
       0,
     )
-    const material = surfaceFinish(context.theme, 'glass')
+    const reference = this.resolvePaintSurface(context.theme)
+    const material = this._style.backgroundColor ? undefined : navigationSurface(context.theme).material
     if (material) {
       dl.fillAndStrokeRect(offset.x, offset.y, this.size.width, this.size.height,
-        deriveComponentPolicy(context.theme).chrome === 'glass'
-          ? { ...context.theme.surfaceNav, a: context.theme.surfaceNav.a * 0.94 }
-          : lerpColor(style.backgroundColor, context.theme.surfacePanel, 0.18), undefined, 0, radius,
-        { ...material, sheen: material.sheen && { ...material.sheen, diagonal: true } })
+        reference.background, undefined, 0, radius, material)
     } else {
-      dl.fillRect(offset.x, offset.y, this.size.width, this.size.height,
-        lerpColor(style.backgroundColor, context.theme.surfacePanel, 0.18), radius)
+      dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, reference.background, radius)
     }
     dl.strokeRect(
       offset.x,
@@ -843,38 +1003,59 @@ export class RenderNavigationMenu extends RenderBorder {
       style.borderColor,
       1,
     )
-    this.paintContentChildren(context, offset)
+    this.paintClippedChildren(context, offset, this.getContentClip(offset))
     this.paintAdornerChildren(context, offset)
   }
 
   isGroupCollapsed(groupKey: string): boolean {
+    if (this._tree) return !!this._tree.index.get(groupKey)?.group && !this._tree.expanded.has(groupKey)
     return this._collapsedGroupKeys.has(groupKey)
   }
 
   setGroupCollapsed(groupKey: string, collapsed: boolean): void {
+    if (this._tree) {
+      if (this._tree.index.get(groupKey)?.disabled) return
+      const changed = this._tree.setExpanded(groupKey, !collapsed)
+      if (!changed.length) return
+      this._syncEntries(false)
+      for (const key of changed) this.onExpandChange?.(key, key === groupKey && !collapsed)
+      return
+    }
     const group = this._groups.find(candidate => candidate.key === groupKey)
     if (!group || group.collapsible === false) return
     const changed = collapsed
       ? !this._collapsedGroupKeys.has(groupKey)
       : this._collapsedGroupKeys.has(groupKey)
     if (!changed) return
+    const closed: string[] = []
+    if (!collapsed && this._accordion) {
+      for (const other of this._groups) {
+        if (other.key === groupKey || other.collapsible === false || this._collapsedGroupKeys.has(other.key)) continue
+        this._collapsedGroupKeys.add(other.key)
+        closed.push(other.key)
+      }
+    }
     if (collapsed) this._collapsedGroupKeys.add(groupKey)
     else this._collapsedGroupKeys.delete(groupKey)
     this._syncEntries()
+    for (const key of closed) this.onExpandChange?.(key, false)
+    this.onExpandChange?.(groupKey, !collapsed)
   }
 
   toggleGroup(groupKey: string): void {
     this.setGroupCollapsed(groupKey, !this.isGroupCollapsed(groupKey))
   }
 
-  override visitChildren(visitor: (child: RenderObject) => void): void {
-    super.visitChildren(visitor)
+  override detach(): void {
+    this._dismissCollapsedGroupPopup()
+    super.detach()
   }
 
   override dispose(): void {
+    this._disposedMenu = true
     this._dismissCollapsedGroupPopup()
     this._collapseAnim.dispose()
-    if (this._minimalHeader) this.searchBox.dispose()
+    if (this._minimalHeader || this._collapsed) this.searchBox.dispose()
     super.dispose()
   }
 
@@ -885,12 +1066,22 @@ export class RenderNavigationMenu extends RenderBorder {
     this._syncEntries()
   }
 
-  private _syncEntries(): void {
+  private _syncEntries(reveal = true): void {
     this.itemsControl.items = this._createEntries()
-    this._syncSelection()
+    this._syncSelection(reveal)
   }
 
-  private _syncSelection(): void {
+  private _syncSelection(reveal = true): void {
+    if (this._tree) {
+      const key = this._collapsed
+        ? this._collapsedGroupPopupKey || this._tree.ancestors(this._selectedKey)[0] || this._selectedKey
+        : this._selectedKey
+      const entry = this.itemsControl.items.find(item => nodeKey(item) === key) ?? null
+      this.itemsControl.setSelection(entry, false)
+      this._pendingReveal = reveal && !!entry && this._autoScroll
+      if (this._pendingReveal) this.markNeedsLayout()
+      return
+    }
     if (this._collapsed && !this._searchValue.trim()) {
       const selectedGroupKey = this._collapsedGroupPopupKey ||
         this._groups.find(group => this._groupHasSelectedItem(group))?.key ||
@@ -900,14 +1091,14 @@ export class RenderNavigationMenu extends RenderBorder {
           entry.kind === 'group' && entry.group.key === selectedGroupKey
         ) ?? null
         : null
-      this.itemsControl.selectedItem = selectedGroupEntry
+      this.itemsControl.setSelection(selectedGroupEntry, this._autoScroll)
       return
     }
 
     const selectedEntry = this.itemsControl.items.find(entry =>
       entry.kind === 'item' && entry.item.key === this._selectedKey
     ) ?? null
-    this.itemsControl.selectedItem = selectedEntry
+    this.itemsControl.setSelection(selectedEntry, this._autoScroll)
   }
 
   private _syncDisabledState(): void {
@@ -926,6 +1117,7 @@ export class RenderNavigationMenu extends RenderBorder {
   }
 
   private _createEntries(): NavigationMenuEntry[] {
+    if (this._tree) return this._tree.entries(this._collapsed, this._searchValue)
     const entries: NavigationMenuEntry[] = []
     const query = this._searchValue.trim()
     for (const group of this._groups) {
@@ -951,11 +1143,25 @@ export class RenderNavigationMenu extends RenderBorder {
       if (this._collapsed) {
         const selected = this._collapsedGroupPopupKey === entry.group.key ||
           this._groupHasSelectedItem(entry.group)
-        return new RenderCollapsedNavigationGroup({
+        const rail = new RenderCollapsedNavigationGroup({
           title: entry.group.title,
           icon: entry.group.icon,
           selected,
         })
+        rail.cursor = this._tree?.index.get(entry.group.key)?.disabled ? 'not-allowed' : 'pointer'
+        return rail
+      }
+      if (this._tree) {
+        const info = this._tree.index.get(entry.group.key)!
+        const expanded = this._tree.expanded.has(entry.group.key) || !!this._searchValue.trim()
+        const row = new RenderNavigationItemRow({
+          title: entry.group.title, icon: entry.group.icon, reserveIcon: info.reserveIcon,
+          color: info.disabled ? undefined : this._style.textColor,
+          trailing: new RenderIcon({ name: expanded ? 'chevron-down' : 'chevron-right', size: 13 }),
+        })
+        row.margin = { left: this._indent(info.depth) }
+        row.cursor = info.disabled ? 'not-allowed' : 'pointer'
+        return row
       }
       const group = this._createGroupRenderObject(entry)
       group.margin = { left: 2, top: 7, bottom: 2 }
@@ -966,13 +1172,25 @@ export class RenderNavigationMenu extends RenderBorder {
     const status = itemToneStatus(item)
     const opened = itemOpened(item)
     if (this._collapsed) {
-      return new RenderCollapsedNavigationItem({
-        icon: item.icon,
+      const rail = new RenderCollapsedNavigationItem({
+        icon: item.icon ?? (this._tree ? 'document' : undefined),
         status: opened ? 'opened' : status,
       })
+      rail.cursor = itemInteractiveDisabled(item) ? 'not-allowed' : 'pointer'
+      return rail
     }
 
-    return createNavigationItemRow(item, selected, this._minimalHeader)
+    const row = createNavigationItemRow(item, selected, this._minimalHeader,
+      selected ? this._style.selectedColor : this._style.textColor, this._tree?.index.get(item.key)?.reserveIcon)
+    if (this._tree) {
+      row.margin = { left: this._indent(entry.depth ?? 0) }
+      row.cursor = this._tree.index.get(item.key)?.disabled ? 'not-allowed' : 'pointer'
+    }
+    return row
+  }
+
+  private _indent(depth: number): number {
+    return Math.min(depth * 16, Math.max(0, this.expandedWidth - 140))
   }
 
   private _rebuildShell(): void {
@@ -1019,6 +1237,10 @@ export class RenderNavigationMenu extends RenderBorder {
   }
 
   private _findItem(key: string): NavigationMenuItem | null {
+    if (this._tree) {
+      const info = this._tree.index.get(key)
+      return info && !info.group ? info.node : null
+    }
     for (const group of this._groups) {
       const item = group.children.find(child => child.key === key)
       if (item) return item
@@ -1054,14 +1276,67 @@ export class RenderNavigationMenu extends RenderBorder {
         next.add(group.key)
       }
     }
+    if (this._accordion) {
+      let open = false
+      for (const group of this._groups) {
+        if (group.collapsible === false || next.has(group.key)) continue
+        if (open) next.add(group.key)
+        open = true
+      }
+    }
     this._collapsedGroupKeys = next
   }
 
   private _groupHasSelectedItem(group: NavigationMenuGroup): boolean {
+    if (this._tree) return this._tree.ancestors(this._selectedKey)[0] === group.key
     return group.children.some(item => item.key === this._selectedKey)
   }
 
+  private _showTreePopup(key: string, tree: NavigationTree): void {
+    const branch = tree.index.get(key)
+    if (!this._collapsed || this.disabled || branch?.disabled || !branch?.group) return
+    if (this._collapsedGroupPopupKey === key && this._collapsedGroupPopup?.visible) return
+    this._dismissCollapsedGroupPopup()
+    const popup = new MenuPopup({
+      items: tree.popupItems(key, this._selectedKey),
+      escapeOneLevel: true,
+      activateOnSpace: true,
+      onOwnerPointerMove: point => {
+        if (!this.hitTest(point)) return false
+        const sibling = this._collapsedGroupKeyAt(point)
+        if (!sibling || sibling === this._collapsedGroupPopupKey) return false
+        this._showCollapsedGroupPopup(sibling)
+        return true
+      },
+      owner: this,
+      bounds: context => popupViewportRect(context),
+      position: (_, { bounds, menuWidth }) => {
+        const r = this._entryGlobalRect('group:' + key)
+        const x = r.x + r.width + 6
+        return { x: x + menuWidth > bounds.x + bounds.width ? r.x - menuWidth - 6 : x, y: r.y }
+      },
+      onSelect: selected => {
+        if (this._tree !== tree || this._collapsedGroupPopup !== popup || this.disabled) return
+        const leaf = tree.index.get(selected)
+        if (!leaf || leaf.group || leaf.disabled) return
+        popup.dismiss()
+        this._activateItem(leaf.node)
+      },
+      onClose: () => {
+        if (this._collapsedGroupPopup !== popup) return
+        this._collapsedGroupPopup = null
+        this._collapsedGroupPopupKey = ''
+        this._syncSelection()
+      },
+    })
+    this._collapsedGroupPopup = popup
+    this._collapsedGroupPopupKey = key
+    this._syncSelection()
+    popup.open()
+  }
+
   private _showCollapsedGroupPopup(groupKey: string): void {
+    if (this._tree) return this._showTreePopup(groupKey, this._tree)
     const group = this._groups.find(candidate => candidate.key === groupKey)
     if (this.disabled || !group || !this._collapsed) return
     if (this._collapsedGroupPopupKey === groupKey && this._collapsedGroupPopup?.visible) return
@@ -1073,8 +1348,7 @@ export class RenderNavigationMenu extends RenderBorder {
       onSelect: item => {
         if (this.disabled) return
         this._collapsedGroupPopup?.dismiss()
-        this.selectedKey = item.key
-        this.onItemActivate?.(item)
+        this._activateItem(item)
       },
       position: () => {
         const rect = this._entryGlobalRect(`group:${groupKey}`)
@@ -1111,7 +1385,7 @@ export class RenderNavigationMenu extends RenderBorder {
   }
 
   private _collapsedGroupKeyAt(point: Offset): string {
-    if (this.disabled || !this._collapsed || this._searchValue.trim()) return ''
+    if (this.disabled || !this._collapsed || (!this._tree && this._searchValue.trim())) return ''
     for (const container of this.itemsControl.debugContainers()) {
       if (container.item.kind !== 'group') continue
       const offset = container.globalOffset

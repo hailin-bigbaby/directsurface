@@ -1,6 +1,6 @@
 import type { FormFieldStatus } from './form_field_shell'
 import type { RenderBoxOptions } from '../layout/render_box'
-import { RenderTextBox } from './text_field'
+import { RenderTextBox, type TextBoxIcon } from './text_field'
 
 export class RenderPasswordField extends RenderTextBox {
   static override debugTypeName = 'RenderPasswordField'
@@ -17,6 +17,8 @@ export class RenderPasswordField extends RenderTextBox {
     readonly?: boolean
     disabled?: boolean
     status?: FormFieldStatus
+    prefixIcon?: TextBoxIcon
+    suffixIcon?: TextBoxIcon
     prefixText?: string
     suffixText?: string
     clearable?: boolean

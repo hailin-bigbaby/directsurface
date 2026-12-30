@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PipelineOwner, type BoxConstraints, type LayoutContext, type RenderObject } from '../core/render_object'
 import { RenderBox } from '../layout/render_box'
-import { PaintContext } from '../rendering/paint_context'
+import { PaintContext, type PaintSurface } from '../rendering/paint_context'
+import { RenderStackPanel } from '../layout/render_flex'
+import { rgba } from '../theme/theme'
+import { RenderBorder } from './border'
+import { RenderScrollViewer } from './scroll_view'
 import { ImGuiDarkTheme } from '../theme/default_theme'
 import { RenderButton } from './button'
 import { RenderCard } from './card'
@@ -57,6 +61,47 @@ function createPaintContext(): { context: PaintContext; fill: ReturnType<typeof 
 }
 
 describe('RenderCard', () => {
+  it('propagates card and border backgrounds through transparent layout and scrolling on both paint paths', () => {
+    const child = new FixedBox(64, 20)
+    const group = new RenderStackPanel({ crossAxisAlignment: 'stretch' })
+    group.addChild(child)
+    const scroll = new RenderScrollViewer({ child: group, direction: 'vertical' })
+    const border = new RenderBorder({ child: scroll, background: rgba(50, 100, 180, .5), borderWidth: 0, cornerRadius: 9 })
+    const card = new RenderCard({ title: 'A', child: border, style: {
+      backgroundColor: rgba(130, 160, 200), highlightWidth: 1, highlightColor: rgba(255, 255, 255),
+    } })
+    card.layout({ minWidth: 260, maxWidth: 260, minHeight: 180, maxHeight: 180 })
+    const { context } = createPaintContext()
+    const observed: PaintSurface[] = []
+    const record = (c: PaintContext) => { observed.push(c.surface) }
+    vi.spyOn(child, 'performPaint').mockImplementation(record)
+    vi.spyOn(child, 'performTransientPaint').mockImplementation(record)
+    const root = context.surface
+    card.paint(context, card.globalOffset)
+    child.paintTransient(context, child.globalOffset)
+    const expected = { kind: 'solid', background: rgba(90, 130, 190) }
+    expect(observed).toEqual([expected, expected])
+    expect(context.surface).toBe(root)
+    border.background = rgba(0, 0, 0, 0)
+    child.paintTransient(context, child.globalOffset)
+    expect(observed.at(-1)?.background).toEqual(card.styleOverrides.backgroundColor)
+    expect(context.surface).toBe(root)
+    card.dispose()
+  })
+
+  it('clips child and action replay inside the card highlight, leaving adorners free', () => {
+    const child = new FixedBox(10, 10), actions = new FixedBox(12, 12), adorner = new FixedBox(5, 5)
+    const card = new RenderCard({ title: 'A', child, actions, variant: 'translucent',
+      style: { borderRadius: 10, highlightWidth: 2, highlightColor: rgba(255, 255, 255) } })
+    card.addAdorner(adorner)
+    card.layout({ minWidth: 160, maxWidth: 160, minHeight: 100, maxHeight: 100 })
+    const clip = { x: 3, y: 3, width: 154, height: 94, radius: 7 }
+    expect(child.getParentContentClip()).toEqual(clip)
+    expect(actions.getParentContentClip()).toEqual(clip)
+    expect(adorner.getParentContentClip()).toBeUndefined()
+    card.dispose()
+  })
+
   it.each(['before', 'after'])('keeps the slot consistent when detach throws %s clearing the owner', when => {
     const old = new FixedBox(10, 10)
     const next = new FixedBox(20, 20)
