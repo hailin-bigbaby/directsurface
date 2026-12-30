@@ -1,5 +1,6 @@
 import { runCleanupSteps } from '../core/disposable'
 import { RenderScrollBox } from '../layout/render_scroll_box'
+import { GridStateIndicator } from './grid/grid_state'
 import { GridActionController } from './grid/grid_action_controller'
 import { layoutActions, partAt, sameAction, valueFor, type ActionPart } from './grid/grid_action_layout'
 import { actionBounds, gridLabelWidth, type GridActionTarget } from './grid/grid_cell_content'
@@ -299,6 +300,20 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   private _validateRow?: (args: GridRowValidationArgs<T>) => GridRowValidationResult<T>
   private _editorValidationMessages: GridEditorValidationMessages
   private _reorderableColumns: boolean
+  private readonly _indicator = new GridStateIndicator(tick => this.registerAnimation(tick), rect => this.markNeedsPaint(rect))
+  private _emptyIcon?: import('./icon').IconName
+  private _loadingAnimation = false
+  get emptyIcon() { return this._emptyIcon }
+  set emptyIcon(value: import('./icon').IconName | undefined) {
+    this._emptyIcon = value
+    this.markNeedsPaint()
+  }
+  get loadingAnimation(): boolean { return this._loadingAnimation }
+  set loadingAnimation(value: boolean) {
+    this._loadingAnimation = value
+    if (!value) this._indicator.stop()
+    this.markNeedsPaint()
+  }
   private _dataState: GridDataState
   private _stateMessage: string
   private _footerHeight: number
@@ -333,6 +348,8 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     this._autoRowHeight = options.autoRowHeight ?? false
     this._maxRowHeight = Number.isFinite(options.maxRowHeight) ? Math.max(1, options.maxRowHeight!) : Infinity
     this._reorderableColumns = options.reorderableColumns ?? true
+    this._emptyIcon = options.emptyIcon
+    this._loadingAnimation = options.loadingAnimation ?? false
     this._dataState = options.dataState ?? 'ready'
     this._stateMessage = options.stateMessage ?? ''
     this._autoFooterHeight = options.footerHeight === undefined
@@ -386,6 +403,15 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     })
 
     this.viewport.onHorizontalScroll = () => this._actions.reset()
+    this.viewport.onViewportScroll = () => {
+      const position = this.scrollHoverPosition
+      // A programmatic highlight (including auto-height measurement) has no pointer owner.
+      if (!position || this.disabled) return
+      this.tooltip = undefined
+      this.interaction.setHoveredItem(this.viewport.refreshHover(position, this.globalOffset, this.visibleColumns, this.dataModel.visibleItemCount()))
+      this.updateActionTarget(position)
+    }
+
     let shell!: GridViewShellController<T>
     const controllers = createGridControllerBundle<T>({
       owner: this,
@@ -769,8 +795,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     return this._editable && !this._readonly && !this._disabled
   }
 
-  private resolveBaseCellEditPolicyAt(rowIndex: number, colIndex: number): GridResolvedCellEditPolicy {
-    const column = this.visibleColumns[colIndex]
+  private resolveBaseCellEditPolicyAt(rowIndex: number, colIndex: number, column = this.visibleColumns[colIndex]): GridResolvedCellEditPolicy {
     const row = this.dataModel.visibleRows()[rowIndex]
     if (!column || !row) return { state: 'disabled', tabStop: false }
 
@@ -812,9 +837,9 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     return { state, tabStop, reason }
   }
 
-  private resolveCellEditPolicyAt(rowIndex: number, colIndex: number): GridResolvedCellEditPolicy {
-    const base = this.resolveBaseCellEditPolicyAt(rowIndex, colIndex)
-    const column = this.visibleColumns[colIndex]
+  private resolveCellEditPolicyAt(rowIndex: number, colIndex: number, column = this.visibleColumns[colIndex]): GridResolvedCellEditPolicy {
+    const base = this.resolveBaseCellEditPolicyAt(rowIndex, colIndex, column)
+    if (!this.rowMerges) return base
     const itemIndex = this.dataModel.visibleItemIndexForVisibleRow(rowIndex)
     if (!column || itemIndex < 0 || !this.rowMerges?.runAt(itemIndex, column.key)) return base
     return { state: base.state === 'editable' ? 'readonly' : base.state,
@@ -878,6 +903,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     const next = value === 'loading' || value === 'empty' || value === 'error' ? value : 'ready'
     if (next === this._dataState) return
     this._actions.reset()
+    this._indicator.stop()
     this._dataState = next
     if (next !== 'ready') this.editing.endEdit()
     this.markNeedsPaint()
@@ -1255,6 +1281,9 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       currentCell: this.interaction.currentCell,
       dataState: this.effectiveDataState,
       stateMessage: this._stateMessage,
+      stateIndicator: this._indicator,
+      emptyIcon: this.emptyIcon,
+      loadingAnimation: this.loadingAnimation,
       summaryCells: this.dataModel.summaryCells(undefined, true),
       footerHeight: this._footerHeight,
       textMeasurementRevision: TextMeasurer.revision,
@@ -1269,7 +1298,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       getGroupDisplayText: this.getGroupDisplayText,
       resolveRowStyle: this.resolveRowStyle,
       resolveCellStyle: this.resolveCellStyle,
-      getCellEditPolicy: (rowIndex, colIndex) => this.resolveCellEditPolicyAt(rowIndex, colIndex),
+      getCellEditPolicy: (rowIndex, colIndex) => this.resolveCellEditPolicyAt(rowIndex, colIndex, columns[colIndex]),
       getCellError: (sourceRowIndex, key) => this.structureEditing.cellErrorForSource(sourceRowIndex, key),
       lookupValues: this.dataModel.lookupValues,
       measureText: (text, fontSize, fontFamily) => TextMeasurer.measureWidth(text, fontSize, fontFamily),
@@ -2499,6 +2528,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   onPointerDown(event: PointerEvent): void {
+    this.scrollHoverPosition = undefined
     if (!isPrimaryPointerButton(event)) return
     if (this.disabled) return
     if (this.effectiveDataState !== 'ready' && this.isBodyPointer(event.position)) return
@@ -2537,6 +2567,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
   onPointerMove(event: PointerEvent): void {
     if (this.disabled) return
+    this.trackScrollHover(event)
     this.updateActionTarget(event.position)
     this.pointer.onPointerMove(event)
     if (this._hoveredAction?.part && PopupManager.instance.hasOpen) {
@@ -2550,14 +2581,15 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   onPointerUp(event: PointerEvent): void {
-    if (!isPrimaryPointerButton(event)) return
-    if (this.disabled) return
+    if (!isPrimaryPointerButton(event) || this.disabled) return
+    this.trackScrollHover(event)
     this.updateActionTarget(event.position, 'up')
     this.pointer.onPointerUp(event)
     this.emitInteractionStateChanges()
   }
 
   onPointerCancel(event: PointerEvent): void {
+    this.scrollHoverPosition = undefined
     this.updateActionTarget(undefined, 'up')
     this.pointer.onPointerCancel(event)
     this.tooltip = undefined
@@ -2565,6 +2597,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   onPointerLeave(event: PointerEvent): void {
+    this.scrollHoverPosition = undefined
     this.updateActionTarget(undefined, 'up')
     this.pointer.onPointerLeave(event)
     this.tooltip = undefined
@@ -2619,8 +2652,17 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     ])
   }
 
+  protected override clearScrollHover(): void {
+    super.clearScrollHover()
+    this.interaction.hoveredItemIndex = -1
+    this.viewport.hoveredHeaderCol = -1
+    this._hoveredAction = undefined
+    this.tooltip = undefined
+  }
+
   private cancelUserInteraction(): void {
     this._actions.reset()
+    this.clearScrollHover()
     runCleanupSteps([
       () => this.updateActionTarget(undefined, 'up'),
       () => this.cancelPendingRowReveal(),
@@ -2659,6 +2701,8 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   dispose(): void {
     this._actions.reset()
     this._gridDisposed = true
+    this._indicator.stop()
+    this.viewport.onViewportScroll = undefined
     runCleanupSteps([
       () => this.interaction.cancelPendingPaste(),
       () => this.cancelPendingRowReveal(),

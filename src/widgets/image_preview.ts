@@ -1,3 +1,5 @@
+import { nextGraphemeBoundary } from '../core/grapheme'
+import { TextMeasurer } from '../core/text_measurer'
 import { withCanvasState } from '../rendering/canvas_state'
 import { intrinsicImageSize } from '../core/image_source'
 import { fitImageRect } from '../rendering/image_geometry'
@@ -5,13 +7,14 @@ import { constrainSize, type BoxConstraints, type LayoutContext, type Offset, ty
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { deriveTextStyle } from '../theme/component_styles'
+import { deriveTextStyle, ensureContrastColor } from '../theme/component_styles'
 import { colorToCSS, type Color } from '../theme/theme'
 import { paintIconGlyph, type IconName } from './icon'
 import { isEncodedImage, type DrawableImage, type ImageRequest, type ImageSource } from '../core/image_loader'
 import { resolveImageLoader } from '../core/image_loader_binding'
 
 export type ImagePreviewFit = 'cover' | 'contain' | 'fill' | 'none'
+export type AvatarPresence = 'online' | 'busy' | 'offline'
 export type ImagePreviewShape = 'rectangle' | 'rounded' | 'circle'
 export type ImagePreviewSource = ImageSource | null | undefined
 export type ImagePreviewLoadState = 'empty' | 'loading' | 'loaded' | 'error'
@@ -40,6 +43,7 @@ export interface RenderImagePreviewOptions extends RenderBoxOptions {
   backgroundColor?: Color
   borderColor?: Color
   borderWidth?: number
+  presence?: AvatarPresence
   placeholderText?: string
   placeholderColor?: Color
   placeholderIcon?: IconName
@@ -57,7 +61,9 @@ export class RenderImagePreview extends RenderBox {
   borderColor?: Color
   borderWidth: number
   placeholderColor?: Color
-  placeholderText?: string
+  private _placeholderText?: string
+  private _initials = ''
+  private _presence?: AvatarPresence
   placeholderIcon?: IconName
   crossOrigin?: string
 
@@ -85,10 +91,27 @@ export class RenderImagePreview extends RenderBox {
     this.borderColor = options.borderColor
     this.borderWidth = options.borderWidth ?? 0
     this.placeholderColor = options.placeholderColor
+    this._presence = options.presence
     this.placeholderText = options.placeholderText
     this.placeholderIcon = options.placeholderIcon
     this.crossOrigin = options.crossOrigin
     this._syncSource()
+  }
+
+  get presence() { return this._presence }
+  set presence(value: AvatarPresence | undefined) {
+    if (value === this._presence) return
+    this._presence = value
+    this.markNeedsPaint()
+  }
+
+  get placeholderText() { return this._placeholderText }
+  set placeholderText(value: string | undefined) {
+    if (this._placeholderText === value) return
+    this._placeholderText = value
+    const text = value?.toUpperCase() ?? ''
+    this._initials = text.slice(0, nextGraphemeBoundary(text, nextGraphemeBoundary(text, 0)))
+    this.markNeedsPaint()
   }
 
   get fit(): ImagePreviewFit {
@@ -136,7 +159,9 @@ export class RenderImagePreview extends RenderBox {
 
   performPaint(context: PaintContext, offset: Offset): void {
     const dl = new DrawList(context)
-    const bg = this.backgroundColor ?? context.theme.surfaceDataHeader
+    if (this.size.width <= 0 || this.size.height <= 0) return
+    const avatar = this.shape === 'circle' && !!this._initials
+    const bg = this.backgroundColor ?? (avatar ? context.theme.accentPrimary : context.theme.surfaceDataHeader)
     const border = this.borderColor ?? context.theme.borderSubtle
     const radius = this._resolvedRadius()
     if (this.shape === 'circle') {
@@ -157,7 +182,7 @@ export class RenderImagePreview extends RenderBox {
         )
       })
     } else {
-      this._paintPlaceholder(context, offset)
+      this._paintClipped(context, offset, radius, () => this._paintPlaceholder(context, offset, bg))
     }
 
     if (this.borderWidth > 0) {
@@ -166,6 +191,17 @@ export class RenderImagePreview extends RenderBox {
       } else {
         dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, border, this.borderWidth, radius)
       }
+    }
+    if (this.presence && this.shape === 'circle' && radius >= 8) {
+      const { theme } = context
+      const indicator = this.presence === 'online' ? theme.accentSuccess
+        : this.presence === 'busy' ? theme.accentDanger : theme.textSecondary
+      const ring = Math.min(radius / 3, theme.fontSize * .5)
+      const shift = radius - ring
+      const x = offset.x + this.size.width / 2 + shift
+      const y = offset.y + this.size.height / 2 + shift
+      dl.fillCircle(x, y, ring, context.surface.background)
+      dl.fillCircle(x, y, ring * .68, ensureContrastColor(indicator, context.surface.background, 3))
     }
   }
 
@@ -275,18 +311,23 @@ export class RenderImagePreview extends RenderBox {
     })
   }
 
-  private _paintPlaceholder(context: PaintContext, offset: Offset): void {
+  private _paintPlaceholder(context: PaintContext, offset: Offset, background: Color): void {
     const dl = new DrawList(context)
     const textStyle = deriveTextStyle(context.theme)
     const centerX = offset.x + this.size.width / 2
     const centerY = offset.y + this.size.height / 2
-    if (this.placeholderText) {
+    if (this._initials) {
+      const edge = Math.min(this.size.width, this.size.height)
+      const size = Math.min(edge * .55, Math.max(12, edge * .36))
+      const width = TextMeasurer.measureWidth(this._initials, size, textStyle.fontFamily, 600)
+      const room = this.shape === 'circle' ? edge * .8 : this.size.width * .9
+      const ink = this.placeholderColor ?? (this.shape === 'circle' ? context.theme.textOnAccent : context.theme.textSecondary)
       dl.fillText(
-        this.placeholderText.slice(0, 2).toUpperCase(),
+        this._initials,
         centerX,
         centerY,
-        this.placeholderColor ?? context.theme.textSecondary,
-        Math.max(12, Math.min(this.size.width, this.size.height) * 0.36),
+        ensureContrastColor(ink, background, 4.5, context.surface.background),
+        width > room ? size * room / width : size,
         textStyle.fontFamily,
         'center',
         'middle',
@@ -295,13 +336,13 @@ export class RenderImagePreview extends RenderBox {
       return
     }
     if (this.placeholderIcon) {
-      const iconSize = Math.max(12, Math.min(this.size.width, this.size.height) * 0.52)
+      const iconSize = Math.min(this.size.width, this.size.height) * 0.52
       paintIconGlyph(context, {
         name: this.placeholderIcon,
         x: centerX - iconSize / 2,
         y: centerY - iconSize / 2,
         size: iconSize,
-        color: context.theme.textSecondary,
+        color: this.placeholderColor ?? context.theme.textSecondary,
       })
       return
     }

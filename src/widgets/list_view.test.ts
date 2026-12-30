@@ -49,6 +49,21 @@ afterEach(() => {
 })
 
 describe('RenderListView', () => {
+  it('keeps the embedded viewport clipped without painting the host background or frame', () => {
+    const list = new RenderListView({ items: [{ key: '1', label: 'One' }], appearance: 'embedded' })
+    const { context, fill, stroke, fillText } = createPaintContext()
+    list.layout({ minWidth: 180, maxWidth: 180, minHeight: 90, maxHeight: 90 }, false, { theme: context.theme })
+    list.paint(context, { x: 0, y: 0 })
+    expect(context.ctx.clip).toHaveBeenCalled()
+    expect(fillText).toHaveBeenCalled()
+    expect(fill).not.toHaveBeenCalled()
+    expect(context.ctx.fillRect).not.toHaveBeenCalled()
+    expect(stroke).not.toHaveBeenCalled()
+    expect(context.ctx.strokeRect).not.toHaveBeenCalled()
+    expect(context.ctx.save).toHaveBeenCalledTimes(vi.mocked(context.ctx.restore).mock.calls.length)
+    list.dispose()
+  })
+
   it('exposes selected item text for generic copy handling', () => {
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
     const items = [

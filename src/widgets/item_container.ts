@@ -4,9 +4,9 @@ import { surfaceFinish } from '../rendering/surface_material'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import { RenderBox, resolveChildLayout, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
-import type { PaintContext } from '../rendering/paint_context'
+import type { PaintContext, PaintSurface } from '../rendering/paint_context'
 import { snapRectToPixels } from '../rendering/pixel_geometry'
-import { colorToCSS } from '../theme/theme'
+import { colorToCSS, type ResolvedTheme } from '../theme/theme'
 import {
   deriveItemContainerStyle,
   mergeItemContainerStyle,
@@ -209,13 +209,27 @@ export class RenderItemContainer<T> extends RenderBox {
       ? selectionPaintBounds(super.paintBounds) : super.paintBounds
   }
 
+  private selectionFinish(theme: ResolvedTheme) {
+    return this._appearance === 'navigation' && this._selected
+      ? surfaceFinish(theme, 'selection', this._disabled) : undefined
+  }
+
+  protected override resolvePaintSurface(theme: ResolvedTheme): PaintSurface | undefined {
+    const base = deriveItemContainerStyle(theme, this._appearance)
+    const colors = this._style?.background ? { ...base.background, ...this._style.background } : base.background
+    const background = this._selected || this._hovered || this._disabled || this._focused
+      ? resolveBgColor(colors, this._interactionState()) : colors.normalBg
+    if (!background.a) return
+    const bottom = (this._style?.borderPlacement ?? base.borderPlacement) === 'bottom'
+    return { background, kind: !bottom && this.selectionFinish(theme)?.sheen ? 'composed' : 'solid' }
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
     const style = this._resolveStyle(context)
     const state = this._interactionState()
     const dl = new DrawList(context)
     const bgColor = resolveBgColor(style.background, state)
-    const selected = this._appearance === 'navigation' && this._selected
-      ? surfaceFinish(context.theme, 'selection', this._disabled) : undefined
+    const selected = this.selectionFinish(context.theme)
     const borderColor = style.borderWidth > 0 ? resolveBgColor(style.border, state) : undefined
     if (selected && deriveComponentPolicy(context.theme).selection === 'satin' && this.size.width > 4 && this.size.height > 4) {
       dl.outerShadow(offset.x, offset.y, this.size.width, this.size.height, selectionShadow.blur,

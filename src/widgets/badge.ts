@@ -1,5 +1,3 @@
-import { deriveComponentPolicy } from '../theme/component_policy'
-import { lensFill, surfaceFinish } from '../rendering/surface_material'
 import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
@@ -70,8 +68,9 @@ export function paintBadge(context: PaintContext, options: PaintBadgeOptions): v
   paintBadgeContent(context, options)
 }
 
-// Grid cells borrow the row draw list and leave reflections to the row.
+// Grid cells borrow the row draw list. Both paths use the same lightweight finish.
 export function paintBadgeContent(context: PaintContext, options: PaintBadgeOptions, cell?: DrawList): void {
+  if (options.rect.width <= 0 || options.rect.height <= 0) return
   const style = deriveBadgeStyle(context.theme)
   const paddingX = options.compact ? Math.max(4, style.paddingX - 2) : style.paddingX
   const status = style.statuses[options.status ?? 'normal']
@@ -79,9 +78,8 @@ export function paintBadgeContent(context: PaintContext, options: PaintBadgeOpti
   const bg = appearance === 'filled' ? status.filledBg : status.subtleBg
   const border = appearance === 'filled' ? status.filledBorder : status.subtleBorder
   const preferred = appearance === 'filled' ? status.filledText : status.subtleText
-  const text = options.backdrop || deriveComponentPolicy(context.theme).panel === 'elevated'
-    ? ensureContrastColor(preferred, bg, 4.65, options.backdrop ?? context.theme.surfacePanel) : preferred
-  const radius = Math.min(style.radius, options.rect.height / 2)
+  const dotOnly = options.dot && (options.value === undefined || options.value === null || options.value === '')
+  const radius = dotOnly ? Math.min(options.rect.width, options.rect.height) / 2 : Math.min(style.radius, options.rect.height / 2)
   const dl = cell ?? new DrawList(context)
 
   dl.fillAndStrokeRect(
@@ -93,28 +91,21 @@ export function paintBadgeContent(context: PaintContext, options: PaintBadgeOpti
     border,
     style.borderWidth,
     radius,
-    cell ? { hairline: true } : surfaceFinish(context.theme, 'elevated') ?? { hairline: true },
+    { hairline: true },
   )
 
-  if (options.dot && (options.value === undefined || options.value === null || options.value === '')) return
+  if (dotOnly || options.rect.height < style.fontSize) return
+  const text = ensureContrastColor(preferred, bg, 4.65, options.backdrop ?? context.surface.background)
 
   const display = displayBadgeValue(options.value, options.max)
   if (!display) return
   const fontFamily = isNumericBadgeDisplay(options.value, display) ? style.numericFontFamily : style.fontFamily
   const dot = options.compact ? Math.max(6, style.dotSize - 2) : style.dotSize
-  const leading = options.leadingDot && options.rect.width >= paddingX * 2 + dot + 12 ? dot + 4 : 0
+  const leading = options.leadingDot && options.rect.width > paddingX * 2 + dot + 4 ? dot + 4 : 0
   if (leading) {
     const x = options.rect.x + paddingX + dot / 2
     const y = options.rect.y + options.rect.height / 2
-    if (!cell && deriveComponentPolicy(context.theme).indicator === 'lens' && typeof context.ctx.arc === 'function') {
-      const ctx = context.ctx
-      ctx.save()
-      ctx.beginPath()
-      ctx.arc(x, y, dot / 2, 0, Math.PI * 2)
-      ctx.fillStyle = lensFill(ctx, y - dot / 2, dot, text, 'indicator')
-      ctx.fill()
-      ctx.restore()
-    } else dl.fillCircle(x, y, dot / 2, text)
+    dl.fillCircle(x, y, Math.min(dot / 2, options.rect.height / 2), text)
   }
   paintSingleLineText(dl, {
     text: display,
@@ -131,40 +122,78 @@ export function paintBadgeContent(context: PaintContext, options: PaintBadgeOpti
 
 export class RenderBadge extends RenderBox {
   static override debugTypeName = 'RenderBadge'
-  value?: string | number
-  status: BadgeStatus
-  appearance: BadgeAppearance
-  dot: boolean
-  max: number
-  compact: boolean
+  private _value?: string | number
+  private _status: BadgeStatus
+  private _appearance: BadgeAppearance
+  private _dot: boolean
+  private _leadingDot: boolean
+  private _max: number
+  private _compact: boolean
 
-  constructor(options: {
-    value?: string | number
-    status?: BadgeStatus
-    appearance?: BadgeAppearance
-    dot?: boolean
-    max?: number
-    compact?: boolean
-  }) {
+  constructor(options: MeasureBadgeOptions & { value?: string | number }) {
     super()
-    this.value = options.value
-    this.status = options.status ?? 'normal'
-    this.appearance = options.appearance ?? 'subtle'
-    this.dot = options.dot ?? false
-    this.max = options.max ?? 99
-    this.compact = options.compact ?? false
+    this._value = options.value
+    this._status = options.status ?? 'normal'
+    this._appearance = options.appearance ?? 'subtle'
+    this._leadingDot = options.leadingDot ?? false
+    this._dot = options.dot ?? false
+    this._max = options.max ?? 99
+    this._compact = options.compact ?? false
+  }
+
+  get value() { return this._value }
+  set value(value: string | number | undefined) {
+    if (this._value === value) return
+    this._value = value
+    this.markNeedsLayout()
+  }
+
+  get status() { return this._status }
+  set status(value: BadgeStatus) {
+    if (this._status === value) return
+    this._status = value
+    this.markNeedsPaint()
+  }
+
+  get appearance() { return this._appearance }
+  set appearance(value: BadgeAppearance) {
+    if (this._appearance === value) return
+    this._appearance = value
+    this.markNeedsPaint()
+  }
+
+  get dot() { return this._dot }
+  set dot(value: boolean) {
+    if (this._dot === value) return
+    this._dot = value
+    this.markNeedsLayout()
+  }
+
+  get leadingDot() { return this._leadingDot }
+  set leadingDot(value: boolean) {
+    if (this._leadingDot === value) return
+    this._leadingDot = value
+    this.markNeedsLayout()
+  }
+
+  get max() { return this._max }
+  set max(value: number) {
+    if (this._max === value) return
+    this._max = value
+    this.markNeedsLayout()
+  }
+
+  get compact() { return this._compact }
+  set compact(value: boolean) {
+    if (this._compact === value) return
+    this._compact = value
+    this.markNeedsLayout()
   }
 
   visitChildren(_visitor: (child: RenderObject) => void): void {}
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
-    const metrics = measureBadgeLayout(context.theme, this.value, {
-      status: this.status,
-      appearance: this.appearance,
-      dot: this.dot,
-      max: this.max,
-      compact: this.compact,
-    })
+    const metrics = measureBadgeLayout(context.theme, this.value, this)
     this.size = constrainSize(constraints, {
       width: metrics.width,
       height: metrics.height,
@@ -177,6 +206,7 @@ export class RenderBadge extends RenderBox {
       status: this.status,
       appearance: this.appearance,
       dot: this.dot,
+      leadingDot: this.leadingDot,
       max: this.max,
       compact: this.compact,
       rect: { x: offset.x, y: offset.y, width: this.size.width, height: this.size.height },

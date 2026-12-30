@@ -133,9 +133,7 @@ export class GridStateController<T extends Record<string, any> = any> {
     this._dataModel.columns = nextColumns
     this._viewport.resetColumnWidths()
     this._viewport.initColumnWidths(nextColumns, this._getCurrentTheme())
-    for (let index = 0; index < widths.length; index++) {
-      this._viewport.colWidths[index] = widths[index]!
-    }
+    if (widths.length === nextColumns.length && width !== undefined) this._viewport.replaceColumnWidths(widths)
 
     const edit = this._editing.state
     if (edit) {

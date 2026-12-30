@@ -29,7 +29,7 @@ export class TreeGridStructureEditController<T extends Record<string, any> = any
   }
 
   canEditColumn(column: GridColumnDef<T> | null | undefined): boolean {
-    return !!column && column.editable !== false && (column.type !== 'custom' || !!column.editor)
+    return !!column && !column.action && !column.actions?.length && column.editable !== false && (column.type !== 'custom' || !!column.editor)
   }
 
   cellEditPolicy(_rowIndex: number, colIndex: number): GridResolvedCellEditPolicy {

@@ -35,6 +35,43 @@ describe('GridViewport', () => {
     }
   })
 
+  it('shares visible geometry across sections and invalidates it on scroll, resize and reorder', () => {
+    const v = new GridViewport({ rowHeight: 24 })
+    const cols: GridColumnDef[] = Array.from({ length: 256 }, (_, i) => ({
+      type: 'text', key: 'c' + i, title: String(i), width: 88.5, fixed: i === 0,
+      pinned: i === 255 ? 'right' : undefined,
+    }))
+    const bounds = { minWidth: 0, maxWidth: 410, minHeight: 0, maxHeight: 200 }
+    v.performLayout(bounds, ImGuiDarkTheme, cols)
+    const origin = { x: 8.5, y: 0 }
+    const check = () => {
+      const clips = v.visibleColumnClips(cols, origin.x)
+      expect(clips.map(c => c.colIndex)).toEqual(cols.flatMap((_, i) =>
+        v.visibleCellRect(cols, origin.x, i).w > 0 ? [i] : []))
+      for (const c of clips) {
+        expect(v.colAtX(c.clipX + c.clipW / 2, origin, cols)).toBe(c.colIndex)
+      }
+      return clips
+    }
+    const first = check()
+    expect(v.visibleColumnClips(cols, origin.x)).toBe(first)
+    v.setScrollX(cols, 10000.25)
+    expect(check()).not.toBe(first)
+    const widths = [...v.colWidths]
+    widths[0] = 125
+    v.replaceColumnWidths(widths)
+    expect(check()[0]?.clipW).toBe(125)
+    widths[0] = 50
+    expect(v.colWidths[0]).toBe(125)
+    expect(v.colX(1)).toBe(125)
+    expect(check()[0]?.clipW).toBe(125)
+    v.performLayout({ ...bounds, maxWidth: 135 }, ImGuiDarkTheme, cols)
+    check()
+    v.resetColumnWidths()
+    expect(v.totalContentWidth()).toBe(0)
+    expect(v.visibleColumnClips(cols, origin.x)).toEqual([])
+  })
+
   it('only queries the relevant axis at a wheel boundary', () => {
     const viewport = new GridViewport<RowData>({ rowHeight: 24, headerHeight: 28 })
     viewport.performLayout({ minWidth: 0, maxWidth: 320, minHeight: 0, maxHeight: 200 }, ImGuiDarkTheme, columns)

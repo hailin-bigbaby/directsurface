@@ -234,6 +234,15 @@ afterEach(() => {
 })
 
 describe('RenderTreeView virtualization and scrolling', () => {
+  it('leaves the backing intact in a transparent tree while retaining row selection', () => {
+    const tree = new RenderTreeView({ roots: [{ key: 'a', label: 'A' }], transparentBackground: true })
+    layout(tree, 180, 90, SilverLightTheme)
+    expect(paintTree(tree, SilverLightTheme).fillStyles).toHaveLength(0)
+    tree.selectedKey = 'a'
+    expect(paintTree(tree, SilverLightTheme).fillStyles.length).toBeGreaterThan(0)
+    tree.dispose()
+  })
+
   it('defaults to a flush surface and supports an explicit framed panel without changing layout', () => {
     const tree = new RenderTreeView({ roots: [{ key: 'root', label: 'Root' }] })
     layout(tree, 180, 80, ImGuiLightTheme)
@@ -1159,6 +1168,42 @@ describe('RenderTreeView keyboard semantics', () => {
 })
 
 describe('RenderTreeView check mode', () => {
+  it('checks and expands on the label once without activating empty space or a disabled leaf', () => {
+    const onCheck = vi.fn()
+    const onExpand = vi.fn()
+    const tree = new RenderTreeView({ selectionMode: 'check', checkOnClickNode: true, expandOnClickNode: true,
+      roots: [{ key: 'p', label: 'Departments', children: [
+        { key: 'a', label: 'Alpha' }, { key: 'b', label: 'Beta', checkable: false },
+      ] }], onCheck, onExpand })
+    layout(tree, 280, 150)
+    const click = (x: number, index: number, clickCount = 1) => tree.onPointerDown({
+      pointerId: 1, type: 'down', clickCount, position: { x, y: (index + 0.5) * tree.debugState().rowHeight },
+    })
+    click(255, 0)
+    expect(onCheck).not.toHaveBeenCalled()
+    click(54, 0)
+    click(54, 0, 2)
+    expect(onCheck).toHaveBeenCalledOnce()
+    expect(onExpand).toHaveBeenCalledOnce()
+    expect(tree.checkedKeys).toEqual(['a'])
+    expect(tree.expandedKeys).toEqual(['p'])
+    click(68, 2)
+    expect(onCheck).toHaveBeenCalledOnce()
+    tree.dispose()
+  })
+
+  it('does not expand a stale branch after the check handler replaces roots', () => {
+    const onExpand = vi.fn()
+    const tree = new RenderTreeView({ selectionMode: 'check', checkOnClickNode: true, expandOnClickNode: true,
+      roots: [{ key: 'p', label: 'Departments', children: [{ key: 'a', label: 'Alpha' }] }],
+      onCheck: () => { tree.roots = [] }, onExpand })
+    layout(tree, 260, 120)
+    tree.onPointerDown({ pointerId: 1, type: 'down', position: { x: 54, y: 12 } })
+    expect(tree.roots).toEqual([])
+    expect(onExpand).not.toHaveBeenCalled()
+    tree.dispose()
+  })
+
   it('cascades parent checks and emits leaf-only checkedKeys', () => {
     const onCheck = vi.fn()
     const tree = new RenderTreeView({

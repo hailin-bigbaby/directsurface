@@ -18,6 +18,8 @@ export type GridActionMenuEntry<T> =
   | (GridCommand<T> & { items: readonly GridActionMenuEntry<T>[] })
 
 export interface GridActionBase<T> extends GridCommand<T> {
+  /** Foreground for an enabled inline button. Disabled and menu states use theme tokens. */
+  color?: GridActionValue<T, import('../../theme/theme').Color>
   iconOnly?: boolean
   appearance?: 'button' | 'quiet'
   tooltip?: GridActionValue<T, string>

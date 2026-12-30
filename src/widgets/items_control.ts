@@ -4,11 +4,11 @@ import type { BoxConstraints, LayoutContext, Offset } from '../core/render_objec
 import { RenderObject, constrainSize } from '../core/render_object'
 import type { PointerEvent, WheelPointerEvent, InteractiveRenderObject } from '../gestures/recognizers'
 import { HitTestResult, isPrimaryPointerButton, type HitTestTarget } from '../gestures/hit_test'
-import { pointerKey } from '../gestures/pointer_identity'
+import { pointerKey, type PointerKey } from '../gestures/pointer_identity'
 import { ScrollbarAxisController } from '../gestures/scrollbar_interaction_controller'
 import { type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
-import type { PaintContext } from '../rendering/paint_context'
+import { withPaintClip, type PaintContext } from '../rendering/paint_context'
 import { paintHBar, paintVBar, resolveScrollbarGeometryForState, type ScrollbarGeometry } from '../rendering/scrollbar'
 import { deriveLayoutStyle, deriveScrollbarStyle } from '../theme/component_styles'
 import type { ItemContainerAppearance, ItemContainerStyleOverrides } from '../theme/component_styles'
@@ -67,6 +67,10 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
   private _selectedKey = ''
   private _hoveredKey = ''
   private _templatePreservedHoverKey = ''
+  // Navigation can change the row projection when selection changes. In that
+  // mode the activation callback owns selection, after a matching press/release.
+  protected get selectOnActivation(): boolean { return false }
+  private _pendingActivation?: { pointer: PointerKey; item: T; key: string }
   private _focusedKey = ''
   private _focused = false
   private readonly _focusRegistration = new FocusRegistration(this, () => !this.disabled && this.visible)
@@ -161,6 +165,7 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
 
   get items(): T[] { return this._items }
   set items(items: T[]) {
+    this._pendingActivation = undefined
     this._items = items.slice()
     this._syncItemKeys()
     this._reconcileContainers()
@@ -172,6 +177,11 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
     return index >= 0 ? this._items[index] ?? null : null
   }
   set selectedItem(item: T | null) {
+    this.setSelection(item, true)
+  }
+
+  /** @internal Navigation may defer reveal until new rows have been laid out. */
+  setSelection(item: T | null, reveal: boolean): void {
     const key = this._keyForItem(item)
     const index = this._indexForKey(key)
     const next = this._selectionMode === 'single' &&
@@ -184,7 +194,7 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
     if (next === this._selectedKey) return
     this._selectedKey = next
     if (this._focusedKey && !this._containersByKey.has(this._focusedKey)) this._focusedKey = next
-    if (next) this._ensureKeyVisible(next)
+    if (next && reveal) this._ensureKeyVisible(next)
     this._syncContainerStates()
     this.markNeedsPaint()
   }
@@ -449,15 +459,22 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
     this._syncContainerOffsets()
   }
 
-  override get animationContentClip() {
-    return { ...this.globalOffset, width: this._viewW, height: this._viewH }
+  override getContentClip(origin = this.globalOffset) {
+    return { ...origin, width: this._viewW, height: this._viewH }
+  }
+
+  /** Opt in only for bounded, stateless row templates. Custom templates may overflow. */
+  protected get rowPaintOverscan(): number | undefined { return undefined }
+
+  protected override paintContentChildren(context: PaintContext, offset: Offset): void {
+    const margin = this.rowPaintOverscan
+    if (margin === undefined) return super.paintContentChildren(context, offset)
+    withPaintClip(context, this.getContentClip(offset), () => super.paintContentChildren(context, offset, margin))
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
     const dl = new DrawList(context)
-    dl.pushClip(offset.x, offset.y, this._viewW, this._viewH)
-    this.paintContentChildren(context, offset)
-    dl.popClip()
+    this.paintClippedChildren(context, offset, this.getContentClip(offset))
     this.paintAdornerChildren(context, offset)
     this._paintScrollbars(dl, offset)
   }
@@ -484,6 +501,7 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
 
   onPointerDown(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
+    if (this.selectOnActivation) this._pendingActivation = undefined
     if (this.disabled || !this.hitTest(event.position)) {
       FocusManager.instance.clearFocus()
       return
@@ -535,7 +553,10 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
     FocusManager.instance.setFocus(this)
     this._focused = true
     this._focusedKey = container.itemKey
-    if (selectable) this._selectContainer(container, true)
+    if (this.selectOnActivation) {
+      this._pendingActivation = { pointer: key, item: container.item, key: container.itemKey }
+    }
+    if (selectable && !this.selectOnActivation) this._selectContainer(container, true)
     else {
       this._syncContainerStates()
       this.markNeedsPaint()
@@ -618,6 +639,8 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
   onPointerUp(event: PointerEvent): void {
     if (!isPrimaryPointerButton(event)) return
     const key = pointerKey(event)
+    const pending = this._pendingActivation
+    if (pending?.pointer === key) this._pendingActivation = undefined
     if ((this._vScrollbar.dragging && !this._vScrollbarController.ownsPointer(key)) ||
       (this._hScrollbar.dragging && !this._hScrollbarController.ownsPointer(key))) return
     const verticalResult = this._vScrollbarController.endPointer(
@@ -642,6 +665,12 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
     const container = this._containerAtPoint(event.position)
     if (!container || container.disabled) return
     if (this._eventTargetsNestedInteractiveChild(event, container)) return
+    if (this.selectOnActivation) {
+      if (pending?.pointer === key && pending.item === container.item && pending.key === container.itemKey) {
+        this.onActivate?.(container.item, container.index)
+      }
+      return
+    }
     const canActivate = this._selectionMode === 'none' ||
       !this._containerSelectable(container) ||
       container.itemKey === this._selectedKey
@@ -649,6 +678,7 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
   }
 
   onPointerCancel(event: PointerEvent): void {
+    if (this._pendingActivation?.pointer === pointerKey(event)) this._pendingActivation = undefined
     event.releasePointerCapture?.()
     this._setHoveredKey('')
     const key = pointerKey(event)
@@ -727,6 +757,10 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
       event.preventDefault()
       const focused = this._itemForKey(this._focusedKey)
       if (!focused || this._itemDisabled(focused.item, focused.index)) return true
+      if (this.selectOnActivation) {
+        if (!event.repeat) this.onActivate?.(focused.item, focused.index)
+        return true
+      }
       if (this._selectionMode === 'single' && this._containerSelectable(this._focusedKey)) {
         const changed = this._selectedKey !== this._focusedKey
         this._selectedKey = this._focusedKey
@@ -878,6 +912,7 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
   }
 
   private _clearInteractionState(): void {
+    this._pendingActivation = undefined
     if (typeof window !== 'undefined' && FocusManager.instance.current === this) {
       FocusManager.instance.clearFocusOf(this)
     } else if (this._focused) {
@@ -1290,7 +1325,9 @@ export class RenderItemsControl<T> extends RenderScrollBox implements Interactiv
     this.markNeedsPaint()
   }
 
-  private _focusKey(key: string): void {
+  protected get focusedItem(): T | undefined { return this._itemForKey(this._focusedKey)?.item }
+
+  protected _focusKey(key: string): void {
     if (!key || key === this._focusedKey) return
     this._focusedKey = key
     this._ensureKeyVisible(key)

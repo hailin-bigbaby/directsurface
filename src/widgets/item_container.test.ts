@@ -60,6 +60,33 @@ function createPaintContext(): {
 }
 
 describe('RenderItemContainer', () => {
+  it('inherits clear rows and exposes the selected backing during paint and independent replay', () => {
+    const { context } = createPaintContext()
+    const parent = { kind: 'composed' as const, background: rgba(12, 28, 40) }
+    const selectedBg = rgba(63, 101, 180)
+    const row = new RenderItemContainer({
+      itemKey: 'a', item: 'A', index: 0,
+      style: { background: { normalBg: rgba(0, 0, 0, 0), selectedBg } },
+      template: () => new FixedBox(40, 12),
+    })
+    context.withSurface(parent, () => {
+      for (const selected of [false, true]) {
+        row.setVisualState({ selected })
+        row.layout({ minWidth: 0, maxWidth: 220, minHeight: 0, maxHeight: 80 }, false, { theme: context.theme })
+        const probe = vi.fn(() => context.surface)
+        const child = row.child!
+        vi.spyOn(child, 'performPaint').mockImplementation(probe)
+        vi.spyOn(child, 'performTransientPaint').mockImplementation(probe)
+        row.paint(context, { x: 0, y: 0 })
+        child.paintTransient(context, { x: 0, y: 0 })
+        const expected = selected ? { kind: 'solid', background: selectedBg } : parent
+        expect(probe.mock.results.map(result => result.value)).toEqual([expected, expected])
+        expect(context.surface).toBe(parent)
+      }
+    })
+    row.dispose()
+  })
+
   it('fills available width and lays out child with themed padding and min height', () => {
     const container = new RenderItemContainer({
       itemKey: 'a',

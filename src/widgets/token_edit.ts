@@ -27,7 +27,7 @@ import {
   type TextInputStyleTokens,
 } from '../theme/component_styles'
 import type { ResolvedTheme } from '../theme/theme'
-import { measureChipLayout, paintChip, type ChipTone } from './chip'
+import { chipRemoveTarget, measureChipLayout, paintChip, type ChipTone } from './chip'
 import { DropdownPopup, type DropdownOption } from './dropdown'
 import { fieldInlineGap, type FormFieldRect, type FormFieldStatus } from './form_field_shell'
 import { RenderTextBox } from './text_field'
@@ -69,6 +69,8 @@ interface TokenChipLayout {
   width: number
   removeX: number | null
   removeWidth: number
+  removeY?: number
+  removeHeight?: number
 }
 
 const DEFAULT_TOKEN_SEPARATORS = [',', ';', '，', '；'] as const
@@ -680,9 +682,7 @@ export class RenderTokenEdit extends RenderBox implements
       const reserve = remaining > 0 ? overflowWidth(remaining) + TOKEN_GAP : 0
       const room = available - reserve
       if (index === 0 && metrics.width > room && room >= style.fontSize * 4.5) {
-        const shrink = metrics.width - room
-        metrics = { ...metrics, width: room, removeRect: metrics.removeRect
-          ? { ...metrics.removeRect, x: metrics.removeRect.x - shrink } : null }
+        metrics = { ...metrics, width: room, removeRect: metrics.removeRect ? chipRemoveTarget(theme, room, chipHeight) : null }
       }
       if (cursor + metrics.width + reserve > available) {
         hiddenCount = this._values.length - index
@@ -695,6 +695,8 @@ export class RenderTokenEdit extends RenderBox implements
         width: metrics.width,
         removeX: metrics.removeRect ? cursor + metrics.removeRect.x : null,
         removeWidth: metrics.removeRect?.width ?? 0,
+        removeY: metrics.removeRect?.y,
+        removeHeight: metrics.removeRect?.height,
       })
       cursor += metrics.width + TOKEN_GAP
     }
@@ -743,7 +745,8 @@ export class RenderTokenEdit extends RenderBox implements
         position.y <= y + layout.height
       if (!inChip) continue
       const inRemove = chip.value !== null &&
-        chip.removeX !== null &&
+        chip.removeX !== null && chip.removeY !== undefined && chip.removeHeight !== undefined &&
+        position.y >= y + chip.removeY && position.y <= y + chip.removeY + chip.removeHeight &&
         position.x >= rect.x + chip.removeX &&
         position.x <= rect.x + chip.removeX + chip.removeWidth
       return {

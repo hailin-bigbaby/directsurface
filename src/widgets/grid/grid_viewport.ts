@@ -1,3 +1,4 @@
+import { indexAtOffset } from '../../virtualization/offset_index'
 import { pointInRect } from '../../core/geometry'
 import {
   resolveScrollbarGeometryForState,
@@ -33,6 +34,12 @@ export const GRID_COLUMN_RESIZE_HANDLE_SIZE = 4
 
 // Fractional column widths can sum to just over the viewport width.
 const GRID_GEOMETRY_EPSILON = 1e-7
+export interface GridColumnClip {
+  colIndex: number
+  columnX: number
+  clipX: number
+  clipW: number
+}
 
 export class GridViewport<T extends Record<string, any> = any> {
   rowHeight: number
@@ -59,6 +66,11 @@ export class GridViewport<T extends Record<string, any> = any> {
   private _variableRows?: VariableVirtualizer<unknown>
   private readonly _scroll = new ScrollController()
   private _colWidths: number[] = []
+  private _starts = new Float64Array(1)
+  private _clips?: {
+    x: number; width: number; scroll: number; left: number; right: number; count: number
+    visible: readonly GridColumnClip[]
+  }
   private _size = { width: 600, height: 400 }
   private _usesThemeRowHeight: boolean
   private _usesThemeHeaderHeight: boolean
@@ -75,6 +87,7 @@ export class GridViewport<T extends Record<string, any> = any> {
 
   onHorizontalScroll?: () => void
   onScrollChange?: (scrollY: number) => void
+  onViewportScroll?: () => void
 
   constructor(options: {
     rowHeight?: number
@@ -103,7 +116,7 @@ export class GridViewport<T extends Record<string, any> = any> {
   }
 
   get size(): { width: number; height: number } { return { ...this._size } }
-  get colWidths(): number[] { return this._colWidths }
+  get colWidths(): readonly number[] { return this._colWidths }
   get scrollX(): number { return this._scroll.scrollX }
   get scrollY(): number { return this._scroll.offset }
   get reserveScrollbars(): boolean { return this._reserveScrollbars }
@@ -182,8 +195,20 @@ export class GridViewport<T extends Record<string, any> = any> {
   }
 
   resetColumnWidths(): void {
+    this.installColumnWidths([])
+  }
+
+  // Layout owns its new arrays; callers restoring column order may retain theirs.
+  replaceColumnWidths(widths: readonly number[]): void {
+    this.installColumnWidths(widths.slice())
+  }
+
+  private installColumnWidths(widths: number[]): void {
     this._horizontalOverflow = undefined
-    this._colWidths = []
+    this._colWidths = widths
+    this._clips = undefined
+    if (this._starts.length !== widths.length + 1) this._starts = new Float64Array(widths.length + 1)
+    for (let i = 0; i < widths.length; i++) this._starts[i + 1] = this._starts[i]! + widths[i]!
   }
 
   initColumnWidths(
@@ -223,7 +248,7 @@ export class GridViewport<T extends Record<string, any> = any> {
           nextWidths[index] = Math.max(this.columnMinWidth(column), column.width ?? flexWidth)
         }
       }
-      this._colWidths = this.applyStretchColumnWidths(columns, nextWidths, stretchColumns, totalWidth)
+      this.installColumnWidths(this.applyStretchColumnWidths(columns, nextWidths, stretchColumns, totalWidth))
       return
     }
     for (let index = 0; index < columns.length; index++) {
@@ -238,7 +263,7 @@ export class GridViewport<T extends Record<string, any> = any> {
         nextWidths[index] = Math.max(this.columnMinWidth(column), column.width)
       }
     }
-    this._colWidths = this.applyStretchColumnWidths(columns, nextWidths, stretchColumns, totalWidth)
+    this.installColumnWidths(this.applyStretchColumnWidths(columns, nextWidths, stretchColumns, totalWidth))
   }
 
   /** All body geometry, including group rows, uses display-item indices. */
@@ -314,7 +339,7 @@ export class GridViewport<T extends Record<string, any> = any> {
   }
 
   totalContentWidth(): number {
-    return this._colWidths.reduce((sum, width) => sum + width, 0)
+    return this._starts[this._colWidths.length]!
   }
 
   fixedColumnCount(columns: GridColumnDef<T>[]): number {
@@ -334,12 +359,7 @@ export class GridViewport<T extends Record<string, any> = any> {
   }
 
   fixedContentWidth(columns: GridColumnDef<T>[]): number {
-    let width = 0
-    const fixedCount = this.fixedColumnCount(columns)
-    for (let index = 0; index < fixedCount; index++) {
-      width += this._colWidths[index] ?? 0
-    }
-    return width
+    return this.colX(this.fixedColumnCount(columns))
   }
 
   fixedRegionWidth(columns: GridColumnDef<T>[]): number {
@@ -347,12 +367,7 @@ export class GridViewport<T extends Record<string, any> = any> {
   }
 
   rightFixedContentWidth(columns: GridColumnDef<T>[]): number {
-    let width = 0
-    const rightCount = this.rightFixedColumnCount(columns)
-    for (let index = columns.length - rightCount; index < columns.length; index++) {
-      width += this._colWidths[index] ?? 0
-    }
-    return width
+    return this.colX(columns.length) - this.colX(columns.length - this.rightFixedColumnCount(columns))
   }
 
   rightFixedRegionWidth(columns: GridColumnDef<T>[]): number {
@@ -406,9 +421,7 @@ export class GridViewport<T extends Record<string, any> = any> {
   }
 
   colX(colIndex: number): number {
-    let x = 0
-    for (let index = 0; index < colIndex; index++) x += this._colWidths[index]!
-    return x
+    return this._starts[colIndex] ?? (colIndex < 0 ? 0 : this.totalContentWidth())
   }
 
   columnRegion(
@@ -429,14 +442,32 @@ export class GridViewport<T extends Record<string, any> = any> {
     }
   }
 
-  // Reuse pinned offsets and clips across rows, never across scroll or resize passes.
+  // Only geometry is cached. Column data and style callbacks stay live.
   visibleColumnClips(columns: GridColumnDef<T>[], originX: number) {
-    const visible = []
-    for (let colIndex = 0; colIndex < columns.length; colIndex++) {
-      const columnX = this.cellX(columns, originX, colIndex)
-      const clip = this.visibleCellRect(columns, originX, colIndex, columnX)
-      if (clip.w > 0) visible.push({ colIndex, columnX, clipX: clip.x, clipW: clip.w })
+    const width = this.viewWidth
+    const scroll = this.scrollX
+    const left = this.fixedColumnCount(columns)
+    const right = columns.length - this.rightFixedColumnCount(columns)
+    const cached = this._clips
+    if (cached && cached.x === originX && cached.width === width && cached.scroll === scroll &&
+        cached.left === left && cached.right === right && cached.count === columns.length) return cached.visible
+
+    const visible: GridColumnClip[] = []
+    const append = (start: number, end: number, limit: number) => {
+      for (let colIndex = start; colIndex < end; colIndex++) {
+        const columnX = this.cellX(columns, originX, colIndex)
+        if (columnX >= limit) break
+        const clip = this.visibleCellRect(columns, originX, colIndex, columnX)
+        if (clip.w > 0) visible.push({ colIndex, columnX, clipX: clip.x, clipW: clip.w })
+      }
     }
+    const rightEdge = originX + width
+    append(0, left, rightEdge)
+    const centerRight = rightEdge - this.rightFixedRegionWidth(columns)
+    const first = indexAtOffset(this._starts, this.colX(left) + scroll)
+    append(Math.max(left, first), right, centerRight)
+    append(right, columns.length, rightEdge)
+    this._clips = { x: originX, width, scroll, left, right, count: columns.length, visible }
     return visible
   }
 
@@ -460,8 +491,7 @@ export class GridViewport<T extends Record<string, any> = any> {
     if (this.isLeftFixedColumn(columns, colIndex)) return originX + this.colX(colIndex)
     if (this.isRightFixedColumn(columns, colIndex)) {
       const rightStart = columns.length - this.rightFixedColumnCount(columns)
-      let localX = 0
-      for (let index = rightStart; index < colIndex; index++) localX += this._colWidths[index] ?? 0
+      const localX = this.colX(colIndex) - this.colX(rightStart)
       return originX + this.viewWidth - this.rightFixedRegionWidth(columns) + localX
     }
     return (
@@ -502,7 +532,10 @@ export class GridViewport<T extends Record<string, any> = any> {
     } else {
       this._scroll.setScrollX(scrollX, { viewportSize, contentSize })
     }
-    if (before !== this.scrollX) this.onHorizontalScroll?.()
+    if (before !== this.scrollX) {
+      this.onHorizontalScroll?.()
+      this.onViewportScroll?.()
+    }
   }
 
   setScrollY(visibleRowCount: number, scrollY: number): void {
@@ -512,7 +545,10 @@ export class GridViewport<T extends Record<string, any> = any> {
       viewportSize: this.viewHeight,
       contentSize: this.totalContentHeight(visibleRowCount),
     })
-    if (next !== before) this.onScrollChange?.(next)
+    if (next !== before) {
+      this.onViewportScroll?.()
+      this.onScrollChange?.(next)
+    }
   }
 
   clampScrollOffsets(columns: GridColumnDef<T>[], visibleRowCount: number, keepFocusedEnd = false): void {
@@ -522,6 +558,12 @@ export class GridViewport<T extends Record<string, any> = any> {
     this.setScrollX(columns, this.scrollX)
     const followEnd = keepFocusedEnd && this.reserveHorizontalGutter()
     this.setScrollY(visibleRowCount, followEnd ? this.totalContentHeight(visibleRowCount) - this.viewHeight : this.scrollY)
+  }
+
+  refreshHover(position: Offset | undefined, origin: Offset, columns: GridColumnDef<T>[], count: number): number {
+    const inside = position && position.x >= origin.x && position.x < origin.x + this.viewWidth
+    this.hoveredHeaderCol = inside && this.inHeader(position, origin) ? this.colAtX(position.x, origin, columns) : -1
+    return inside ? this.rowAtY(position.y, origin, count) : -1
   }
 
   rowAtY(globalY: number, globalOffset: Offset, visibleRowCount: number): number {
@@ -535,36 +577,13 @@ export class GridViewport<T extends Record<string, any> = any> {
   colAtX(globalX: number, globalOffset: Offset, columns: GridColumnDef<T>[]): number {
     if (globalX < globalOffset.x || globalX >= globalOffset.x + this.viewWidth) return -1
 
-    const fixedCount = this.fixedColumnCount(columns)
-    const fixedWidth = this.fixedRegionWidth(columns)
-    if (globalX < globalOffset.x + fixedWidth) {
-      let currentX = globalOffset.x
-      for (let index = 0; index < fixedCount; index++) {
-        currentX += this._colWidths[index]!
-        if (globalX < currentX) return index
-      }
-      return fixedCount > 0 ? fixedCount - 1 : -1
-    }
-
-    const rightWidth = this.rightFixedRegionWidth(columns)
-    const rightStartX = globalOffset.x + this.viewWidth - rightWidth
-    if (rightWidth > 0 && globalX >= rightStartX) {
-      let currentX = rightStartX
-      const rightStart = columns.length - this.rightFixedColumnCount(columns)
-      for (let index = rightStart; index < columns.length; index++) {
-        currentX += this._colWidths[index]!
-        if (globalX < currentX) return index
-      }
-      return columns.length - 1
-    }
-
-    let currentX = globalOffset.x + fixedWidth - this.scrollX
-    const rightStart = columns.length - this.rightFixedColumnCount(columns)
-    for (let index = fixedCount; index < rightStart; index++) {
-      currentX += this._colWidths[index]!
-      if (globalX < currentX) return index
-    }
-    return -1
+    const local = globalX - globalOffset.x
+    if (local < this.fixedRegionWidth(columns)) return indexAtOffset(this._starts, local)
+    const right = columns.length - this.rightFixedColumnCount(columns)
+    const rightX = this.viewWidth - this.rightFixedRegionWidth(columns)
+    if (local >= rightX) return Math.min(columns.length - 1, indexAtOffset(this._starts, this.colX(right) + (local - rightX)))
+    const index = indexAtOffset(this._starts, local + this.scrollX)
+    return index < right ? index : -1
   }
 
   inHeader(position: Offset, globalOffset: Offset): boolean {
@@ -603,11 +622,10 @@ export class GridViewport<T extends Record<string, any> = any> {
     },
   ): number {
     if (!this.inHeader(position, globalOffset)) return -1
-    for (let index = 0; index < columns.length; index++) {
+    for (const { colIndex: index, columnX, clipX, clipW } of this.visibleColumnClips(columns, globalOffset.x)) {
       const column = columns[index]
       if (!column?.filterable) continue
       const columnWidth = this._colWidths[index] ?? 0
-      const columnX = this.cellX(columns, globalOffset.x, index)
       const groupIndex = options.groupBy.findIndex(group => group.key === column.key)
       const activeSort = options.sortState.key === column.key && !!options.sortState.order
       const layout = resolveGridHeaderActionLayout({
@@ -625,11 +643,10 @@ export class GridViewport<T extends Record<string, any> = any> {
         groupIndex,
       })
       if (!layout.filterRect) continue
-      const visibleCell = this.visibleCellRect(columns, globalOffset.x, index)
       const hitRect = intersectGridHeaderActionRect(layout.filterRect, {
-        x: visibleCell.x,
+        x: clipX,
         y: globalOffset.y,
-        w: visibleCell.w,
+        w: clipW,
         h: this.headerHeight,
       })
       if (hitRect && gridHeaderActionRectContains(hitRect, position)) return index
@@ -741,9 +758,10 @@ export class GridViewport<T extends Record<string, any> = any> {
   ): number {
     if (!resizableColumns) return -1
     if (!this.inHeader(position, globalOffset)) return -1
-    for (let index = 0; index < columns.length; index++) {
+    for (const { colIndex: index, columnX, clipX, clipW } of this.visibleColumnClips(columns, globalOffset.x)) {
       if ((columns[index]?.widthMode ?? 'interactive') === 'fixed') continue
-      const separatorX = this.cellX(columns, globalOffset.x, index) + (this._colWidths[index] ?? 0)
+      const separatorX = columnX + (this._colWidths[index] ?? 0)
+      if (separatorX > clipX + clipW + 1e-7) continue
       if (
         separatorX >= globalOffset.x &&
         separatorX <= globalOffset.x + this.viewWidth &&

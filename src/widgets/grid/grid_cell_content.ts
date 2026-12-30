@@ -88,12 +88,12 @@ export function paintGridContent<T extends Record<string, any>>(
   }
   if (!content) return
   if (content.kind === 'badge') {
-    const options = { status: content.status, leadingDot: content.dot, compact: height < 32 }
+    const options = { status: content.status, appearance: content.appearance, leadingDot: content.dot, compact: height < 32 }
     const size = measureBadgeLayout(theme, displayText, options)
     paintBadgeContent(context, { ...options, backdrop, value: displayText, rect: centered(size.width, size.height) }, dl)
   } else if (content.kind === 'chip') {
-    const size = measureChipLayout(theme, displayText)
-    paintChipContent(context, { label: displayText, backdrop, rect: centered(size.width, size.height), selected: content.selected, disabled, centerLabel: true }, dl)
+    const size = measureChipLayout(theme, displayText, { compact: true })
+    paintChipContent(context, { label: displayText, tone: content.tone, backdrop, rect: centered(size.width, size.height), selected: content.selected, disabled, centerLabel: true }, dl)
   } else if (content.kind === 'icon' || content.kind === 'symbol') {
     const size = leadingSize(fontSize, height, available)
     if (size <= 0) return

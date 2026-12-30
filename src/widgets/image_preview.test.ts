@@ -112,6 +112,22 @@ describe('RenderImagePreview', () => {
     expect(painted.drawImage).not.toHaveBeenCalled()
   })
 
+  it('clips the avatar fallback and preserves complete grapheme clusters', () => {
+    const avatar = new RenderImagePreview({ shape: 'circle', size: 28, placeholderText: 'a😀z', presence: 'online' })
+    const { ctx, context } = createPaintContext()
+    avatar.layout({ minWidth: 0, maxWidth: 32, minHeight: 0, maxHeight: 32 }, false, { theme: ImGuiLightTheme })
+    avatar.paint(context, { x: 0, y: 0 })
+    expect(vi.mocked(ctx.fillText).mock.calls[0]![0]).toBe('A😀')
+    expect(ctx.clip).toHaveBeenCalledOnce()
+    expect(ctx.arc).toHaveBeenCalledTimes(4)
+    avatar.placeholderText = '𠮷野家'
+    avatar.presence = undefined
+    avatar.paint(context, { x: 0, y: 0 })
+    expect(vi.mocked(ctx.fillText).mock.calls.at(-1)![0]).toBe('𠮷野')
+    expect(vi.mocked(ctx.restore).mock.calls.length).toBe(vi.mocked(ctx.save).mock.calls.length)
+    avatar.dispose()
+  })
+
   it('lays out explicit avatar size and clips image as a circle', () => {
     const image = { width: 120, height: 60 } as unknown as CanvasImageSource
     const preview = new RenderImagePreview({

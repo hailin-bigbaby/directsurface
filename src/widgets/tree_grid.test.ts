@@ -3,6 +3,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FocusManager } from '../core/focus_manager'
 import { InputComposer } from '../core/input_composer'
+import { PaintContext } from '../rendering/paint_context'
+import { DrawList } from '../rendering/draw_list'
+import { ImGuiDarkTheme } from '../theme/default_theme'
+import { TextMeasurer } from '../core/text_measurer'
 import { PopupManager } from '../core/popup_manager'
 import { RenderTreeGrid, type TreeGridNode } from './tree_grid'
 import type { GridColumnDef } from './grid_view'
@@ -78,4 +82,192 @@ describe('TreeGrid column replacement', () => {
     expect(roots[0]!.row.category).toBe('Group')
     grid.dispose()
   })
+})
+
+describe('TreeGrid actions and state', () => {
+function createFlatRoots(count: number): TreeGridNode<DemoRow>[] {
+  return Array.from({ length: count }, (_, index) => ({
+    key: `flat-${index}`,
+    row: {
+      name: `项目 ${index}`,
+      code: `CODE-${index}`,
+      category: '项目',
+      count: index,
+      active: true,
+    },
+  }))
+}
+
+function layout<T extends Record<string, any>>(grid: RenderTreeGrid<T>, width = 360, height = 180): void {
+  grid.layout({ minWidth: 0, maxWidth: width, minHeight: 0, maxHeight: height }, false, { theme: ImGuiDarkTheme })
+}
+
+function paintTreeGrid<T extends Record<string, any>>(grid: RenderTreeGrid<T>, theme = ImGuiDarkTheme): string[] {
+  const textCalls: string[] = []
+  let fillStyle: unknown = ''
+  let strokeStyle: unknown = ''
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    roundRect: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(),
+    fillRect: vi.fn(),
+    strokeRect: vi.fn(),
+    fillText: vi.fn((value) => {
+      textCalls.push(String(value))
+    }),
+    measureText: vi.fn(text => ({ width: Array.from(String(text)).length * 8 }) as TextMetrics),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    closePath: vi.fn(),
+    arc: vi.fn(),
+    translate: vi.fn(),
+    scale: vi.fn(),
+    set fillStyle(value: unknown) { fillStyle = value },
+    get fillStyle() { return fillStyle as string },
+    set strokeStyle(value: unknown) { strokeStyle = value },
+    get strokeStyle() { return strokeStyle as string },
+    lineWidth: 1,
+  } as unknown as CanvasRenderingContext2D
+  grid.paint(new PaintContext(ctx, theme), { x: 0, y: 0 })
+  return textCalls
+}
+
+function inputElement(): HTMLTextAreaElement {
+  const ta = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement | null
+  if (!ta) throw new Error('InputComposer textarea was not created')
+  return ta
+}
+
+function headerClick(grid: RenderTreeGrid<DemoRow>, colIndex: number): void {
+  const viewport = (grid as any)._viewport
+  const x = viewport.cellX(grid.columns, grid.globalOffset.x, colIndex) + 20
+  ;(grid as any)._toggleSortAt(x)
+}
+
+function visibleNodeAt(grid: RenderTreeGrid<DemoRow>, index: number): TreeGridNode<DemoRow> {
+  const node = grid.getVisibleNodes()[index]
+  if (!node) throw new Error(`Missing visible tree node ${index}`)
+  return node
+}
+
+afterEach(() => {
+  PopupManager.instance.dispose()
+  InputComposer.instance.dispose()
+  FocusManager.disposeInstance()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+  it('keeps keyboard actions on the clicked row when another row is selected', () => {
+    const roots = createFlatRoots(3)
+    const invoke = vi.fn()
+    const grid = new RenderTreeGrid<DemoRow>({ roots, treeColumnKey: 'name',
+      columns: [columns[0]!, { type: 'text', key: 'op', title: 'Actions', pinned: 'right', width: 100,
+        actions: [{ key: 'view', label: 'View', invoke }] }] })
+    layout(grid)
+    grid.selectedKey = roots[0]!.key
+    const viewport = (grid as any)._viewport
+    const position = { x: viewport.viewWidth - 50, y: viewport.headerHeight + 1.5 * viewport.rowHeight }
+    grid.onPointerDown({ pointerId: 1, type: 'down', position })
+    grid.onPointerUp({ pointerId: 1, type: 'up', position })
+    expect(grid.selectedKey).toBe(roots[0]!.key)
+    expect(grid.getFocusedNode()).toBe(roots[1])
+    grid.onKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(invoke.mock.calls).toEqual([[roots[1]!.row], [roots[1]!.row]])
+    grid.dispose()
+  })
+
+  it('rechecks pinned actions on release and never selects or edits an action cell', () => {
+    const invoke = vi.fn()
+    const select = vi.fn()
+    const roots = createRoots()
+    let disabled = false
+    let visible = true
+    const grid = new RenderTreeGrid<DemoRow>({ columns: [columns[0]!, {
+      type: 'text', key: 'op', title: 'Actions', pinned: 'right', width: 110,
+      actions: [{ key: 'inspect', label: 'Inspect', invoke, visible: () => visible, disabled: () => disabled }],
+    }], roots, treeColumnKey: 'name', editable: true, onSelect: select })
+    layout(grid)
+    expect(paintTreeGrid(grid)).toContain('Inspect')
+    const viewport = (grid as any)._viewport
+    const position = { x: viewport.viewWidth - 55, y: viewport.headerHeight + viewport.rowHeight / 2 }
+    const down = () => grid.onPointerDown({ type: 'down', pointerId: 1, position })
+    const up = () => grid.onPointerUp({ type: 'up', pointerId: 1, position })
+    expect(grid.cursorAt(position)).toBe('pointer')
+    down()
+    disabled = true
+    up()
+    expect(invoke).not.toHaveBeenCalled()
+    disabled = false
+    down()
+    up()
+    expect(invoke).toHaveBeenCalledWith(roots[0]!.row)
+    expect(select).not.toHaveBeenCalled()
+    expect(grid.beginEdit(roots[0]!, 1)).toBe(false)
+    down()
+    grid.roots = createRoots()
+    up()
+    expect(invoke).toHaveBeenCalledTimes(1)
+    visible = false
+    expect(paintTreeGrid(grid)).not.toContain('Inspect')
+    grid.dispose()
+  })
+
+  it('keeps headers but shields stale rows and restores selection after loading', () => {
+    const grid = new RenderTreeGrid({ columns, roots: createRoots(), treeColumnKey: 'name', editable: true })
+    layout(grid)
+    const first = visibleNodeAt(grid, 0)
+    grid.selectedKey = first.key
+    for (const state of ['loading', 'error', 'empty'] as const) {
+      grid.stateMessage = 'Status'
+      grid.dataState = state
+      const text = paintTreeGrid(grid)
+      expect(text).toContain('Name')
+      expect(text).toContain('Status')
+      expect(text).not.toContain(first.row.name)
+      expect(grid.beginEdit(first, 'name')).toBe(false)
+      expect(grid.getCopyText()).toBeNull()
+    }
+    grid.dataState = 'ready'
+    expect(grid.selectedKey).toBe(first.key)
+    expect(paintTreeGrid(grid)).toContain(first.row.name)
+    grid.roots = []
+    expect(grid.effectiveDataState).toBe('empty')
+    grid.dispose()
+  })
+
+  it.each([true, false])('keeps the focused last visible node after widening a column only at the bottom=%s', atBottom => {
+    const grid = new RenderTreeGrid({
+      columns: [{ ...columns[0]!, width: 220, fixed: true }, columns[1]!], treeColumnKey: 'name', rowHeight: 30, headerHeight: 30,
+      roots: [{ ...createFlatRoots(1)[0]!, key: 'parent', children: createFlatRoots(39) }],
+      defaultExpandedKeys: ['parent'],
+    })
+    layout(grid, 350, 180)
+    const viewport = grid['_viewport']
+    viewport.setScrollY(40, 1050)
+    grid.onPointerDown({ pointerId: 1, type: 'down', position: { x: 265, y: 170 } })
+    grid.onPointerUp({ pointerId: 1, type: 'up', position: { x: 265, y: 170 } })
+    if (atBottom) {
+      // Complete any pending selection reveal before testing the resize itself.
+      grid.markNeedsLayout()
+      layout(grid, 350, 180)
+    } else {
+      grid.onWheel({ type: 'wheel', pointerId: 1, position: { x: 265, y: 100 }, deltaX: 0, deltaY: -1 })
+    }
+    expect(viewport.scrollY).toBe(atBottom ? 1050 : 990)
+    grid.onPointerDown({ pointerId: 1, type: 'down', position: { x: 220, y: 10 } })
+    grid.onPointerUp({ pointerId: 1, type: 'up', position: { x: 260, y: 10 } })
+    layout(grid, 350, 180)
+    expect(viewport.viewHeight).toBe(150 - viewport.scrollbarWidth())
+    expect(grid.debugState()).toMatchObject({ selectedKey: 'flat-38', focusedItemIndex: 39,
+      scrollY: atBottom ? 1050 + viewport.scrollbarWidth() : 990 })
+    grid.dispose()
+  })
+
 })

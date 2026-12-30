@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PipelineOwner } from '../core/render_object'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FocusManager } from '../core/focus_manager'
 import { InputComposer } from '../core/input_composer'
@@ -18,6 +19,155 @@ function layout(grid: RenderPropertyGrid, maxWidth = 300, maxHeight = 200): void
 }
 
 describe('RenderPropertyGrid', () => {
+  it('keeps deep row bounds and pointer hits aligned across group boundaries and filtering', () => {
+    const rows = Array.from({ length: 10000 }, (_, i) => ({
+      name: 'row-' + i, id: String(i), group: String(Math.floor(i / 10)), value: String(i),
+    }))
+    const grid = new RenderPropertyGrid({ rows, groupHeight: 29, rowHeight: 23 })
+    try {
+      layout(grid)
+      expect(grid.contentHeight).toBe(1000 * 29 + 10000 * 23)
+      grid.scrollY = grid.maxScrollY
+      const last = grid.rowRectById('9999')!
+      expect(last.y + last.height).toBe(grid.size.height)
+      expect(grid['_paintRowIndexAt'](last.y)).toBe(10999)
+      expect(grid['_paintRowIndexAt'](last.y - .1)).toBe(10998)
+      grid.setView('row-9999', false)
+      layout(grid)
+      expect(grid.rowRectById('9999')?.y).toBe(29)
+      expect(grid.rowRectById('9998')).toBeUndefined()
+      expect(grid['_paintRowIndexAt'](28.9)).toBe(0)
+      expect(grid['_paintRowIndexAt'](29)).toBe(1)
+    } finally { grid.dispose() }
+  })
+
+  it('keeps the first disposal error and releases input, sibling popups, focus and owner', () => {
+    const grid = new RenderPropertyGrid({ rows: [] })
+    grid.attach(new PipelineOwner({}, ImGuiDarkTheme))
+    FocusManager.instance.setFocus(grid)
+    expect(grid.isFocused).toBe(true)
+    const editor = grid['_inlineEditing']
+    const popups = grid['_popupEditors']
+    const first = new Error('end edit failed')
+    vi.spyOn(editor, 'endEdit').mockImplementationOnce(() => { throw first })
+    const input = vi.spyOn(editor.input, 'dispose')
+    vi.spyOn(popups['_enumPopup'], 'dispose').mockImplementationOnce(() => { throw new Error('popup failed') })
+    const color = vi.spyOn(popups['_colorPopup'], 'dispose')
+    const date = vi.spyOn(popups['_datePopup'], 'dispose')
+    expect(() => grid.dispose()).toThrow(first)
+    expect(input).toHaveBeenCalledOnce()
+    expect(color).toHaveBeenCalledOnce()
+    expect(date).toHaveBeenCalledOnce()
+    expect(grid.owner).toBeUndefined()
+    expect(grid.isFocused).toBe(false)
+    expect(FocusManager.instance.current).not.toBe(grid)
+  })
+
+  it('preserves collapsed groups through search and uses theme metrics for inspector hit regions', () => {
+    const grid = new RenderPropertyGrid({ inspector: true, collapsedGroups: ['Layout'], rows: [
+      { group: 'Layout', id: 'width', name: 'Width', value: '240', editor: 'number', editable: true, defaultValue: 180 },
+      { group: 'Basic', id: 'name', name: 'Name', value: 'A' },
+    ] })
+    layout(grid)
+    expect(grid.rowRectById('width')).toBeUndefined()
+    grid.setView('wid', false)
+    layout(grid)
+    expect(grid.rowRectById('width')).toMatchObject({ y: ImGuiDarkTheme.dataHeaderHeight, height: ImGuiDarkTheme.dataRowHeight })
+    expect(grid.rowRectById('name')).toBeUndefined()
+    grid.setView('', true)
+    layout(grid)
+    expect(grid.rowRectById('name')?.y).toBe(0)
+    grid.setView('', false)
+    layout(grid)
+    expect(grid.rowRectById('width')).toBeUndefined()
+    grid.onPointerDown({ pointerId: 1, position: { x: 20, y: 10 }, type: 'down', button: 0, buttons: 1 })
+    layout(grid)
+    const rect = grid.rowRectById('width', 'value')!
+    expect(rect.x).toBe(Math.round(300 * 0.38))
+    grid.onPointerDown({ pointerId: 1, position: { x: rect.x - 17, y: rect.y + rect.height / 2 },
+      type: 'down', button: 0, buttons: 1 })
+    grid.onPointerUp({ pointerId: 1, position: { x: rect.x - 17, y: rect.y + rect.height / 2 },
+      type: 'up', button: 0, buttons: 0 })
+    expect(grid.rows[0]!.value).toBe('180')
+    grid.dispose()
+  })
+
+  it('resets an edited inspector value without sending the intermediate draft to the owner', () => {
+    const onValueCommit = vi.fn()
+    const grid = new RenderPropertyGrid({ inspector: true, onValueCommit, rows: [
+      { group: 'Layout', id: 'width', name: 'Width', value: '240', editor: 'number', editable: true, defaultValue: 180 },
+    ] })
+    layout(grid)
+    expect(grid.requestEdit('Layout', 'Width')).toBe(true)
+    const rect = grid.rowRectById('width', 'value')!
+    grid.onPointerDown({ pointerId: 1, position: { x: rect.x - 17, y: rect.y + rect.height / 2 },
+      type: 'down', button: 0, buttons: 1 })
+    grid.onPointerUp({ pointerId: 1, position: { x: rect.x - 17, y: rect.y + rect.height / 2 },
+      type: 'up', button: 0, buttons: 0 })
+    expect(onValueCommit).toHaveBeenCalledTimes(1)
+    expect(onValueCommit.mock.calls[0]![1]).toBe(180)
+    expect(grid.isEditing).toBe(false)
+    grid.dispose()
+  })
+
+  it('normalizes defaults, cancels a drag outside and clears hidden selection', () => {
+    const onValueCommit = vi.fn()
+    const onSelectedRowChange = vi.fn()
+    const grid = new RenderPropertyGrid({ inspector: true, onValueCommit, onSelectedRowChange,
+      selectedRowId: 'width', rows: [
+        { group: 'Layout', id: 'width', name: 'Width', value: '80', editor: 'number', unit: 'px',
+          max: 100, decimals: 1, editable: true, defaultValue: '150.25 px' },
+      ] })
+    layout(grid)
+    const rect = grid.rowRectById('width', 'value')!
+    const position = { x: rect.x - 17, y: rect.y + rect.height / 2 }
+    const down = () => grid.onPointerDown({ pointerId: 1, position, type: 'down', button: 0, buttons: 1 })
+    down()
+    grid.onPointerUp({ pointerId: 1, position: { x: 1, y: 1 }, type: 'up', button: 0, buttons: 0 })
+    expect(onValueCommit).not.toHaveBeenCalled()
+    down()
+    grid.onPointerUp({ pointerId: 1, position, type: 'up', button: 0, buttons: 0 })
+    expect(onValueCommit).toHaveBeenCalledWith(expect.anything(), 100)
+    expect(grid.rows[0]!.value).toBe('100')
+    grid.setView('unmatched', false)
+    expect(grid.selectedRowId).toBeUndefined()
+    expect(grid.selectedRow).toBeUndefined()
+    expect(onSelectedRowChange).toHaveBeenCalledTimes(1)
+    expect(onSelectedRowChange).toHaveBeenCalledWith(undefined)
+    grid.dispose()
+  })
+
+  it('checks the final stepper direction even without an intervening move', () => {
+    const grid = new RenderPropertyGrid({ inspector: true, rows: [
+      { group: 'Layout', id: 'w', name: 'Width', value: '24', editor: 'number', editable: true },
+    ] })
+    layout(grid)
+    const rect = grid.rowRectById('w', 'value')!
+    const up = { x: rect.x + rect.width - 8, y: rect.y + 7 }
+    const down = { ...up, y: rect.y + rect.height - 7 }
+    grid.onPointerDown({ pointerId: 1, position: up, type: 'down', button: 0, buttons: 1 })
+    grid.onPointerUp({ pointerId: 1, position: down, type: 'up', button: 0, buttons: 0 })
+    expect(grid.editingState?.draftValue).toBe('24')
+    grid.onPointerMove({ pointerId: 1, position: up, type: 'move', buttons: 0 })
+    expect((grid as any)._inlineEditing.state.numberStepperHovered).toBe('up')
+    grid.onPointerLeave({ pointerId: 1, position: up, type: 'move', buttons: 0 })
+    expect((grid as any)._inlineEditing.state.numberStepperHovered).toBeNull()
+    grid.dispose()
+  })
+
+  it('keeps a rejected draft when changing the inspector view', () => {
+    const grid = new RenderPropertyGrid({ inspector: true, onValueCommit: () => false,
+      rows: [{ group: 'A', id: 'x', name: 'Text', value: 'Before', editable: true, editor: 'text' }] })
+    layout(grid)
+    expect(grid.requestEdit('A', 'Text')).toBe(true)
+    const input = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement
+    input.value = 'After'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(grid.setView('hidden', true)).toBe(false)
+    expect(grid.editingState?.draftValue).toBe('After')
+    grid.dispose()
+  })
+
   afterEach(() => {
     FocusManager.disposeInstance()
     InputComposer.disposeInstance()

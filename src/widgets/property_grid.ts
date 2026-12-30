@@ -1,3 +1,4 @@
+import { indexAtOffset } from '../virtualization/offset_index'
 import { runCleanupSteps } from '../core/disposable'
 import { RenderScrollBox } from '../layout/render_scroll_box'
 import { derivePropertyGridStyle } from '../theme/property_grid_style'
@@ -8,7 +9,7 @@ import { formatPropertyValue } from '../core/property_display'
 import { withPickedFile } from '../runtime/application_files'
 import { isImageBase64DataUri } from '../core/image_source'
 import { pointInRect } from '../core/geometry'
-import { paintCheckboxBox, pushSurfaceInnerClip } from './surface_appearance'
+import { paintCheckboxBox, pushGridSurface, paintSurfaceBorder, type SurfaceAppearance } from './surface_appearance'
 import { FocusManager, type Focusable } from '../core/focus_manager'
 import { applicationFiles } from '../runtime/application_file_binding'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset, type PipelineOwner, type Rect } from '../core/render_object'
@@ -126,6 +127,7 @@ export interface PropertyGridEditingState {
 }
 
 export interface RenderPropertyGridOptions {
+  appearance?: SurfaceAppearance
   rows?: readonly PropertyGridRow[]
   emptyText?: string
   /** Inspector presentation uses theme density and collapsible group headers. */
@@ -176,7 +178,10 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
 
   private _rows: PropertyGridRow[]
   private _paintRows: PaintRow[] = []
+  private _rowStarts = new Float64Array(1)
+  private readonly _rowIndices = new Map<string, number>()
   private _emptyText: string
+  readonly appearance: SurfaceAppearance
   private readonly _inspector: boolean
   private readonly _fixedRowHeight?: number
   private readonly _fixedGroupHeight?: number
@@ -229,8 +234,18 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
 
   constructor(options: RenderPropertyGridOptions = {}) {
     super()
+    this._scrollY.onChange = () => {
+      this.tooltip = ''
+      this._stepHover = null
+      const pos = this.scrollHoverPosition
+      this._resetHover = pos ? this._resetAt(pos) : undefined
+      if (pos && !this._vScrollbar.hovered && !this._columnDividerHovered && !this._descriptionDividerHovered) {
+        this._updateRowHover(pos, false)
+      } else this._hoveredIndex = -1
+    }
     this._rows = [...(options.rows ?? [])]
     this._emptyText = options.emptyText ?? '未选择节点'
+    this.appearance = options.appearance ?? 'framed'
     this._inspector = options.inspector ?? false
     this._fixedRowHeight = options.rowHeight
     this._fixedGroupHeight = options.groupHeight
@@ -415,7 +430,16 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
     if (FocusManager.available) FocusManager.instance.register(this)
   }
 
+  protected override clearScrollHover(): void {
+    super.clearScrollHover()
+    this._hoveredIndex = -1
+    this._stepHover = null
+    this._resetHover = undefined
+    this.tooltip = ''
+  }
+
   override dispose(): void {
+    this._scrollY.onChange = undefined
     runCleanupSteps([
       () => { this.tooltip = '' },
       () => this._motion.dispose(),
@@ -493,14 +517,17 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
     if (this._inspector) {
       const theme = _context.theme
       const style = derivePropertyGridStyle(theme)
-      this._rowHeight = this._fixedRowHeight ?? style.rowHeight
-      this._groupHeight = this._fixedGroupHeight ?? style.groupHeight
+      const rowHeight = this._fixedRowHeight ?? style.rowHeight
+      const groupHeight = this._fixedGroupHeight ?? style.groupHeight
+      if (this._rowHeight !== rowHeight || this._groupHeight !== groupHeight) {
+        this._rowHeight = rowHeight
+        this._groupHeight = groupHeight
+        this._indexOffsets()
+      }
       this._fontSize = theme.fontSize
       this._fontFamily = theme.fontFamily
     }
-    const naturalHeight = this._paintRows.reduce((height, row) => {
-      return height + (row.type === 'group' ? this._groupHeight : this._rowHeight)
-    }, this._rows.length ? 0 : this._rowHeight)
+    const naturalHeight = this._rows.length ? this._rowStarts[this._paintRows.length]! : this._rowHeight
     this._contentHeight = naturalHeight
     const width = constraints.maxWidth === Infinity ? 320 : constraints.maxWidth
     const desiredDescriptionHeight = this._showDescriptionPanel
@@ -525,12 +552,21 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
 
   performPaint(context: PaintContext, offset: Offset): void {
     const dl = new DrawList(context)
+    try {
+      this.paintGrid(dl, context, offset)
+    } finally {
+      dl.restorePendingSaves()
+    }
+  }
+
+  private paintGrid(dl: DrawList, context: PaintContext, offset: Offset): void {
     const theme = context.theme
     const fontSize = this._fontSize
     const fontFamily = this._fontFamily
     const radius = theme.contrastMode === 'high' ? 0 : theme.radius.lg
-    dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, theme.surfacePanel, radius)
-    pushSurfaceInnerClip(dl, { ...offset, ...this.size }, radius)
+    const frame = { ...offset, ...this.size }
+    const frameStyle = { background: theme.surfacePanel, border: theme.borderPanel, borderRadius: radius }
+    pushGridSurface(dl, frame, this.appearance, frameStyle)
     const scrollbarStyle = deriveScrollbarStyle(theme)
     const contentWidth = this._contentWidth(scrollbarStyle)
     const style = derivePropertyGridStyle(theme)
@@ -547,18 +583,15 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
       )
     } else {
       dl.pushClip(offset.x, offset.y, contentWidth, this._viewHeight)
-      let y = offset.y - this.scrollY
+      const first = indexAtOffset(this._rowStarts, this.scrollY)
+      let y = offset.y + (this._rowStarts[first]! - this.scrollY)
       const rowEdges: number[] = []
       const columnEdges: Array<{ x1: number; y1: number; x2: number; y2: number }> = []
       const statusBorders: Array<() => void> = []
-      for (let rowIndex = 0; rowIndex < this._paintRows.length; rowIndex += 1) {
+      for (let rowIndex = first; rowIndex < this._paintRows.length; rowIndex += 1) {
         const row = this._paintRows[rowIndex]!
         const h = row.type === 'group' ? this._groupHeight : this._rowHeight
         if (y > offset.y + this._viewHeight) break
-        if (y + h < offset.y) {
-          y += h
-          continue
-        }
         if (row.type === 'group') {
           paintChromeStrip(dl, theme, offset.x, y, contentWidth, h, theme.surfaceDataHeader)
           const inset = this._inspector ? style.groupInset : 8
@@ -701,11 +734,12 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
     }
     if (this._showDescriptionPanel) this._paintDescriptionPanel(context, dl, theme, offset, scrollbarStyle)
     dl.popClip()
-    dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, theme.borderPanel, 1, radius)
+    paintSurfaceBorder(dl, frame, this.appearance, frameStyle)
     this._inlineEditing.refreshGeometry()
   }
 
   onPointerDown(event: PointerEvent): void {
+    this.scrollHoverPosition = undefined
     if (!isPrimaryPointerButton(event)) return
     if (!this.hitTest(event.position)) return
     if (FocusManager.available) FocusManager.instance.setFocus(this)
@@ -942,6 +976,7 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
   }
 
   onPointerMove(event: PointerEvent): void {
+    this.trackScrollHover(event)
     if (this._resetPress && this._resetPress.pointer !== pointerKey(event)) return
     const reset = this._resetAt(event.position)
     if (reset !== this._resetHover) {
@@ -1062,18 +1097,22 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
       }
       return
     }
-    const index = this.hitTest(event.position) ? this._paintRowIndexAt(event.position.y) : -1
+    this._updateRowHover(event.position, true)
+  }
+
+  private _updateRowHover(position: Offset, tooltip: boolean) {
+    const index = this.hitTest(position) ? this._paintRowIndexAt(position.y) : -1
     const row = this._paintRows[index]?.row
     if (this._inspector) {
       const rect = row?.editable && (row.editor ?? row.kind) === 'number' ? this._rowRectAtIndex(index, 'value') : undefined
-      const direction = rect ? resolveNumberStepperDirection(event.position, propertyEditorFrame(rect),
+      const direction = rect ? resolveNumberStepperDirection(position, propertyEditorFrame(rect),
         deriveGridCellStyle(this.currentTheme).numberStepper.width) : null
       if (direction !== this._stepHover) {
         this._stepHover = direction
         this.markNeedsPaint()
       }
     }
-    this._syncOverflowTooltip(index, event.position)
+    if (tooltip) this._syncOverflowTooltip(index, position)
     if (index !== this._hoveredIndex) {
       this._hoveredIndex = index
       this.markNeedsPaint()
@@ -1081,6 +1120,7 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
   }
 
   onPointerUp(event: PointerEvent): void {
+    this.trackScrollHover(event)
     if (this._resetPress) {
       if (this._resetPress.pointer !== pointerKey(event)) return
       const row = this._resetPress.row
@@ -1125,6 +1165,7 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
   }
 
   onPointerCancel(event: PointerEvent): void {
+    this.scrollHoverPosition = undefined
     if (this._resetPress) {
       if (this._resetPress.pointer !== pointerKey(event)) return
       this._resetPress = undefined
@@ -1164,6 +1205,7 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
   }
 
   onPointerLeave(_event: PointerEvent): void {
+    this.scrollHoverPosition = undefined
     this._inlineEditing.updateHover()
     this._stepHover = null
     this._resetHover = undefined
@@ -1740,11 +1782,11 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
   }
 
   private _rowByKey(key: string): PropertyGridRow | undefined {
-    return this._paintRows.find(paintRow => paintRow.key === key)?.row
+    return this._paintRows[this._rowIndexForKey(key)]?.row
   }
 
   private _rowIndexForKey(key: string): number {
-    return this._paintRows.findIndex(paintRow => paintRow.key === key)
+    return this._rowIndices.get(key) ?? -1
   }
 
   private _propertyPaintRows(): PaintRow[] {
@@ -1762,26 +1804,17 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
   }
 
   private _rowRectAtIndex(index: number, cell: 'row' | 'value'): Rect | undefined {
+    const row = this._paintRows[index]
+    if (!row) return
     const contentWidth = this._contentWidth()
-    let y = this.globalOffset.y - this.scrollY
-    for (let i = 0; i < this._paintRows.length; i += 1) {
-      const paintRow = this._paintRows[i]!
-      const height = paintRow.type === 'group' ? this._groupHeight : this._rowHeight
-      if (i === index) {
-        if (cell === 'value') {
-          const nameWidth = this._resolvedNameColumnWidth(contentWidth)
-          return {
-            x: this.globalOffset.x + nameWidth,
-            y,
-            width: Math.max(0, contentWidth - nameWidth),
-            height,
-          }
-        }
-        return { x: this.globalOffset.x, y, width: contentWidth, height }
-      }
-      y += height
+    const inset = cell === 'value' ? this._resolvedNameColumnWidth(contentWidth) : 0
+    const origin = this.globalOffset
+    return {
+      x: origin.x + inset,
+      y: origin.y + (this._rowStarts[index]! - this.scrollY),
+      width: Math.max(0, contentWidth - inset),
+      height: row.type === 'group' ? this._groupHeight : this._rowHeight,
     }
-    return undefined
   }
 
   [GET_POPUP_ANCHOR_RECT](anchor?: PropertyGridRowAnchor): Rect {
@@ -1871,6 +1904,20 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
       })
     }
     this._paintRows = paintRows
+    this._rowIndices.clear()
+    for (let i = 0; i < paintRows.length; i++) {
+      const key = paintRows[i]!.key
+      if (key !== undefined && !this._rowIndices.has(key)) this._rowIndices.set(key, i)
+    }
+    this._indexOffsets()
+  }
+
+  private _indexOffsets(): void {
+    const count = this._paintRows.length
+    if (this._rowStarts.length !== count + 1) this._rowStarts = new Float64Array(count + 1)
+    for (let i = 0; i < count; i++) {
+      this._rowStarts[i + 1] = this._rowStarts[i]! + (this._paintRows[i]!.type === 'group' ? this._groupHeight : this._rowHeight)
+    }
   }
 
   private _nameInset(row: PaintRow): number {
@@ -1894,14 +1941,8 @@ export class RenderPropertyGrid extends RenderScrollBox implements InteractiveRe
 
   private _paintRowIndexAt(globalY: number): number {
     if (globalY < this.globalOffset.y || globalY > this.globalOffset.y + this._viewHeight) return -1
-    let y = this.globalOffset.y - this.scrollY
-    for (let i = 0; i < this._paintRows.length; i++) {
-      const row = this._paintRows[i]!
-      const h = row.type === 'group' ? this._groupHeight : this._rowHeight
-      if (globalY >= y && globalY < y + h) return i
-      y += h
-    }
-    return -1
+    const index = indexAtOffset(this._rowStarts, globalY - this.globalOffset.y + this.scrollY)
+    return index < this._paintRows.length ? index : -1
   }
 
   private _clampScroll(): void {

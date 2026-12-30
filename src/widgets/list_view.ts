@@ -45,6 +45,7 @@ export class RenderListView<T = unknown> extends RenderScrollBox implements Inte
   /** Pointer preview only; never changes selection or keyboard focus. */
   onHover?: (item: ListViewItem<T> | null) => void
 
+  readonly appearance: 'framed' | 'embedded'
   private _items: ListViewItem<T>[]
   private _selectedKey = ''
   private _hoveredKey = ''
@@ -61,6 +62,7 @@ export class RenderListView<T = unknown> extends RenderScrollBox implements Inte
 
   constructor(options: RenderBoxOptions & {
     items: ListViewItem<T>[]
+    appearance?: 'framed' | 'embedded'
     selectedItem?: ListViewItem<T> | null
     defaultSelectedItem?: ListViewItem<T> | null
     onSelect?: (item: ListViewItem<T>, index: number) => void
@@ -71,6 +73,7 @@ export class RenderListView<T = unknown> extends RenderScrollBox implements Inte
     copyText?: (item: ListViewItem<T>, index: number) => string | null | undefined
   }) {
     super(options)
+    this.appearance = options.appearance ?? 'framed'
     this._items = options.items.slice()
     this._selectedKey = this._keyForItem(options.selectedItem ?? options.defaultSelectedItem ?? null)
     this.onSelect = options.onSelect
@@ -354,8 +357,11 @@ export class RenderListView<T = unknown> extends RenderScrollBox implements Inte
     const hasVScrollbar = this._totalH > this._viewH
     const contentW = this._contentWidth(sb)
 
-    dl.fillRect(x, y, w, h, s.panelBg, s.borderRadius)
-    pushSurfaceInnerClip(dl, { x, y, width: w, height: h }, s.borderRadius)
+    const framed = this.appearance === 'framed'
+    if (framed) {
+      dl.fillRect(x, y, w, h, s.panelBg, s.borderRadius)
+      pushSurfaceInnerClip(dl, { x, y, width: w, height: h }, s.borderRadius)
+    }
     dl.pushClip(x, y, contentW, h)
 
     const range = calcFixedVirtualRange({
@@ -454,8 +460,10 @@ export class RenderListView<T = unknown> extends RenderScrollBox implements Inte
         state: this._vScrollbar,
       })
     }
-    dl.popClip()
-    dl.strokeRect(x, y, w, h, s.panelBorder, 1, s.borderRadius)
+    if (framed) {
+      dl.popClip()
+      dl.strokeRect(x, y, w, h, s.panelBorder, 1, s.borderRadius)
+    }
   }
 
   override dispose(): void {

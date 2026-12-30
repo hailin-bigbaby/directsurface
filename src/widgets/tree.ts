@@ -135,6 +135,9 @@ interface TreeVisibleNodePaintSnapshot {
 export class RenderTreeView<T = any> extends RenderScrollBox implements InteractiveRenderObject, Focusable, CopyableSelection {
   readonly revealOnPointerFocus = false
   static override debugTypeName = 'RenderTreeView'
+  private _lastLabelKey?: string
+  checkOnClickNode: boolean
+  expandOnClickNode?: boolean
   onSelect?: (node: TreeNode<T>) => void
   onExpand?: (node: TreeNode<T>, expanded: boolean) => void
   onActivate?: (node: TreeNode<T>) => void
@@ -218,6 +221,8 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
     /** Popup rows group the expander, checkmark and text into one visual target. */
     pickerRows?: boolean
     selectOnContextMenu?: boolean
+    checkOnClickNode?: boolean
+    expandOnClickNode?: boolean
     selectionMode?: TreeSelectionMode
     checkedKeys?: readonly string[]
     defaultCheckedKeys?: readonly string[]
@@ -240,6 +245,8 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
     copyText?: (node: TreeNode<T>) => string | null | undefined
   }) {
     super(opts)
+    this.checkOnClickNode = opts.checkOnClickNode ?? false
+    this.expandOnClickNode = opts.expandOnClickNode
     this._roots = opts.roots
     this._focusMode = opts.focusMode ?? 'self'
     this._pickerRows = opts.pickerRows ?? false
@@ -613,6 +620,7 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
       : treeStyle.rowDivider
     const contentW = this._viewW
     const frame = { x, y, width: w, height: h }
+    const backing = this._transparentBackground ? context.surface.background : s.panelBg
     const frameStyle = {
       background: s.panelBg,
       border: s.panelBorder,
@@ -689,7 +697,7 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
             isFocused ? context.theme.focusBorder : material.edge)
         } else if ((this.disabled || isSelected || isHovered) && width > 0 && height > 0) {
           const rowBg = !isSelectable && isHovered
-            ? blendColor(s.panelBg, resolveBgColor(s.rowBg, rowState), 0.28)
+            ? blendColor(backing, resolveBgColor(s.rowBg, rowState), 0.28)
             : resolveBgColor(s.rowBg, rowState)
           dl.fillRect(left, top, width, height, rowBg, radius)
         }
@@ -781,7 +789,7 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
         }
 
         if (flat.node.labelTokens?.length) {
-          this._drawLabelTokens(dl, flat.node.labelTokens, rowLayout.textX, arrowY, labelColor, isSelectable, rowState, context.theme, s, pickerFocus ? s.pickerNavigationBg : material?.fill)
+          this._drawLabelTokens(dl, flat.node.labelTokens, rowLayout.textX, arrowY, labelColor, isSelectable, rowState, context.theme, s, backing, pickerFocus ? s.pickerNavigationBg : material?.fill)
         } else {
           dl.fillText(flat.node.label, rowLayout.textX, arrowY, labelColor, s.fontSize, s.fontFamily, 'left', 'middle', isSelected && policy.metrics.treeWeight === 600 ? 600 : undefined)
         }
@@ -846,6 +854,7 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
     rowState: InteractionStateFlags,
     theme: ResolvedTheme,
     style: TreeStyleTokens,
+    backing: ResolvedTheme['surfacePanel'],
     rowFill?: ResolvedTheme['surfacePanel'],
   ): void {
     const background = rowFill ?? resolveBgColor(style.rowBg, rowState)
@@ -855,7 +864,7 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
       const tokenColor = style.labelTokenText[token.kind] ?? fallbackColor
       const color = !isSelectable
         ? blendColor(tokenColor, theme.textDisabled, rowState.hovered ? 0.45 : 0.62)
-        : resolveContrastText(theme, background, tokenColor, style.panelBg)
+        : resolveContrastText(theme, background, tokenColor, backing)
       dl.fillText(token.text, cursorX, y, color, style.fontSize, style.fontFamily, 'left', 'middle')
       cursorX += dl.measureText(token.text, style.fontSize, style.fontFamily).width
     }
@@ -911,6 +920,31 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
     }
   }
 
+  private _hitsLabel(flat: FlatNode<T>, index: number, x: number): boolean {
+    const row = this._rowLayout(flat, this.globalOffset.x - this._scrollX, 0, this.currentTheme)
+    return x >= row.textX && x < row.textX + (this._rowExtents[index]?.textWidth ?? 0)
+  }
+
+  override cursorAt(position: Offset) {
+    if (this.disabled) return this.inactiveCursor()
+    const flat = this._flatNodeAtPosition(position)
+    if (flat && (this.expandOnClickNode && flat.hasChildren ||
+        this.checkOnClickNode && this.selectionMode === 'check' && this._isCheckableNode(flat.node))) {
+      const i = Math.floor((position.y - this.globalOffset.y + this._scrollY) / this._rowHeight)
+      if (this._hitsLabel(flat, i, position.x)) return 'pointer'
+    }
+    return super.cursorAt(position)
+  }
+
+  private _toggleBranch(flat: FlatNode<T>): void {
+    const key = flat.node.key
+    this._setExpanded(key, !this._expanded.has(key))
+    this._buildFlatNodes()
+    this._focusedIndex = this._flatNodes.findIndex(item => item.node.key === key)
+    this.onExpand?.(flat.node, this._expanded.has(key))
+    this.markNeedsPaint()
+  }
+
   onPointerDown(e: PointerEvent): void {
     if (this._disposed || (this._focusMode === 'owner' && !this._ownerVisible())) return
     if (!isPrimaryPointerButton(e)) return
@@ -956,43 +990,40 @@ export class RenderTreeView<T = any> extends RenderScrollBox implements Interact
     const i = this._flatNodes.indexOf(flat)
     this._focusedIndex = i
 
+    const previousLabel = this._lastLabelKey
+    this._lastLabelKey = undefined
     if (flat.hasChildren && this._isArrowClick(e.position.x, flat)) {
-      this._setExpanded(flat.node.key, !this._expanded.has(flat.node.key))
-      this._buildFlatNodes()
-      this._focusedIndex = this._flatNodes.findIndex(item => item.node.key === flat.node.key)
-      this.onExpand?.(flat.node, this._expanded.has(flat.node.key))
-      this.markNeedsPaint()
+      this._toggleBranch(flat)
       return
     }
 
-    if (this._selectionMode === 'check') {
+    const check = this._selectionMode === 'check'
+    if (check) {
       const rowY = this.globalOffset.y + i * this._rowHeight - this._scrollY
-      const checkboxRect = this._rowLayout(flat, this.globalOffset.x - this._scrollX, rowY, this.currentTheme).checkboxRect
+      const { checkboxRect } = this._rowLayout(flat, this.globalOffset.x - this._scrollX, rowY, this.currentTheme)
       if (checkboxRect && pointInRect(e.position, checkboxRect)) {
         this._toggleCheckedNode(flat.node)
         return
       }
-      if (flat.node.selectable === false && flat.hasChildren) {
-        this._setExpanded(flat.node.key, !this._expanded.has(flat.node.key))
-        this._buildFlatNodes()
-        this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
-        this.onExpand?.(flat.node, this._expanded.has(flat.node.key))
-      }
-      this.markNeedsPaint()
-      return
     }
 
-    if (flat.node.selectable !== false) {
+    const label = (this.checkOnClickNode || this.expandOnClickNode === true) && this._hitsLabel(flat, i, e.position.x)
+    const toggleCheck = label && check && this.checkOnClickNode && this._isCheckableNode(flat.node)
+    const expand = flat.hasChildren && (this.expandOnClickNode === undefined
+      ? flat.node.selectable === false : this.expandOnClickNode && label)
+    // The second press still participates in activation, but must not undo the first.
+    const repeated = label && previousLabel === flat.node.key && e.clickCount === 2
+    if (label) this._lastLabelKey = flat.node.key
+    if (toggleCheck && !repeated) this._toggleCheckedNode(flat.node)
+    if (!check && flat.node.selectable !== false) {
       this._selectedKey = flat.node.key
       this._revealSelectedOnNextLayout = false
       this.onSelect?.(flat.node)
-    } else if (flat.hasChildren) {
-      this._setExpanded(flat.node.key, !this._expanded.has(flat.node.key))
-      this._buildFlatNodes()
-      this._focusedIndex = this._flatNodes.findIndex(f => f.node.key === flat.node.key)
-      this.onExpand?.(flat.node, this._expanded.has(flat.node.key))
     }
-    this.markNeedsPaint()
+    // Selection callbacks may remove or replace the branch synchronously.
+    if (expand && !repeated && !this._disposed && !this.disabled && this._flatNodes[i]?.node === flat.node) {
+      this._toggleBranch(flat)
+    } else if (!this._disposed) this.markNeedsPaint()
   }
 
   onDoubleClick(position: Offset): void {

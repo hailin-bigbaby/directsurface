@@ -1,5 +1,6 @@
 import type { GridAction } from './grid_action_types'
-import type { BadgeStatus } from '../../theme/component_styles'
+import type { ChipTone } from '../chip'
+import type { BadgeAppearance, BadgeStatus } from '../../theme/component_styles'
 import type { IconName } from '../icon'
 import type { RenderObject } from '../../core/render_object'
 import type { BoxConstraints, Offset } from '../../core/render_object'
@@ -21,7 +22,7 @@ export interface GridColumnBase<T extends Record<string, any> = any> {
   widthMode?: GridColumnWidthMode
   align?: 'left' | 'center' | 'right'
   headerAlign?: 'left' | 'center' | 'right'
-  /** RenderDataGrid only. A nonempty list takes precedence over action. */
+  /** DataGrid and TreeGrid. A nonempty list takes precedence over action. */
   actions?: readonly GridAction<T>[]
   actionOverflow?: 'menu' | 'clip'
   /** Action columns are read-only. Invoke via the action button or Enter/Space on its cell. */
@@ -395,8 +396,8 @@ export interface GridRowStyleOverride {
 
 /** Compact read-mode decoration. Display text remains the copy, search and export value. */
 export type GridCellContent =
-  | { kind: 'badge'; status: BadgeStatus; dot?: boolean }
-  | { kind: 'chip'; selected?: boolean }
+  | { kind: 'badge'; status: BadgeStatus; dot?: boolean; appearance?: BadgeAppearance }
+  | { kind: 'chip'; selected?: boolean; tone?: ChipTone }
   | { kind: 'progress'; fraction: number }
   | { kind: 'icon'; icon: IconName; color?: Color }
   | { kind: 'symbol'; glyph: string; color?: Color }
@@ -554,6 +555,8 @@ export interface DataGridOptions<T extends Record<string, any>> extends RenderBo
   summary?: GridSummaryDef<T>[]
   dataState?: GridDataState
   stateMessage?: string
+  emptyIcon?: IconName
+  loadingAnimation?: boolean
   selectionMode?: GridSelectionMode
   rangeSelectionAutoScroll?: boolean
   footerHeight?: number

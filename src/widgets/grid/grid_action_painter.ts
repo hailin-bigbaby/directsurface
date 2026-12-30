@@ -27,7 +27,9 @@ export function paintActions<T extends Record<string, any>>(
       background: resolveBgColor(style, { disabled: inactive, hovered: hover, pressed: down }),
       border: style.borderColor, borderRadius: style.borderRadius, borderWidth: style.borderWidth,
     }, { interactive: true, pressed: down, disabled: inactive, ...deriveComponentPolicy(theme).controlSurface })
-    const color = inactive ? style.disabledText : quiet ? action?.danger ? theme.accentDanger : theme.textAccent : style.text
+    const custom = action?.color
+    const color = inactive ? style.disabledText : (typeof custom === 'function' ? custom(row) : custom)
+      ?? (quiet ? action?.danger ? theme.accentDanger : theme.textAccent : style.text)
     const cy = rect.y + rect.height / 2
     const size = Math.min(theme.fontSize, rect.height - 2, rect.width)
     const cx = rect.x + rect.width / 2
