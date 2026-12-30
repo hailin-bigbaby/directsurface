@@ -122,6 +122,9 @@ interface MenuPopupOptions {
   position?: MenuPopupPositionProvider
   owner?: object
   parent?: Popup
+  onOwnerPointerMove?: (position: Offset) => boolean
+  activateOnSpace?: boolean
+  escapeOneLevel?: boolean
   parentMenu?: MenuPopup
   parentItemKey?: string
   onClose?: () => void
@@ -137,6 +140,9 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
   private readonly _position?: MenuPopupPositionProvider
   private readonly _owner?: object
   private readonly _parent?: Popup
+  private readonly _onOwnerPointerMove?: (position: Offset) => boolean
+  private readonly _activateOnSpace: boolean
+  private readonly _escapeOneLevel: boolean
   private readonly _parentMenu?: MenuPopup
   private readonly _parentItemKey?: string
   private readonly _onClose?: () => void
@@ -161,6 +167,9 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
     this._position = opts.position
     this._owner = opts.owner
     this._parent = opts.parent
+    this._onOwnerPointerMove = opts.onOwnerPointerMove
+    this._activateOnSpace = opts.activateOnSpace ?? false
+    this._escapeOneLevel = opts.escapeOneLevel ?? false
     this._parentMenu = opts.parentMenu
     this._parentItemKey = opts.parentItemKey
     this._onClose = opts.onClose
@@ -239,6 +248,11 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
 
   dismiss(): void {
     super.dismiss()
+  }
+
+  override onPointerMove(event: PointerEvent, context = PopupManager.instance.context): void {
+    if (this.visible && this._onOwnerPointerMove?.(event.position)) return
+    super.onPointerMove(event, context)
   }
 
   private _handleSurfacePointerMove(event: PointerEvent, popupContext: PopupContext = PopupManager.instance.context): void {
@@ -322,7 +336,11 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
       this.dismiss()
       return true
     }
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' || (this._activateOnSpace && event.key === ' ')) {
+      if (this._activateOnSpace && event.repeat) {
+        event.preventDefault()
+        return true
+      }
       const item = this._currentSelectableItem()
       if (!item) return false
       event.preventDefault()
@@ -339,7 +357,8 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
   override onEscape(event: KeyboardEvent): boolean {
     if (!this.visible) return false
     event.preventDefault()
-    this._closeRootMenu()
+    if (this._escapeOneLevel && this._parentMenu) this.dismiss()
+    else this._closeRootMenu()
     return true
   }
 
@@ -683,6 +702,9 @@ export class MenuPopup extends PopupSurfaceShell implements Popup {
       bounds: this._bounds,
       owner: this._owner,
       parentMenu: this,
+      escapeOneLevel: this._escapeOneLevel,
+      activateOnSpace: this._activateOnSpace,
+      onOwnerPointerMove: this._onOwnerPointerMove,
       parentItemKey: parentKey,
       onClose: () => {
         if (this._child === child) {

@@ -23,7 +23,7 @@ import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import { paintSingleLineText } from '../rendering/text_painter'
 import type { PaintContext } from '../rendering/paint_context'
-import { drawPopupPanel, drawPopupResizeGrip } from '../rendering/popup_painter'
+import { drawPopupPanel, drawPopupResizeGrip, paintPopupContent } from '../rendering/popup_painter'
 import {
   deriveGridCellStyle,
   deriveDropdownStyle,
@@ -419,11 +419,9 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
       this._searchInput.paint(context, layout.searchRect, context.theme)
     }
     if (this._grid) {
-      const innerRadius = layout.popupStyle.borderRadius > 0
-        ? Math.max(2, layout.popupStyle.borderRadius - 2)
-        : 0
-      dl.pushRoundedClip(layout.gridRect.x, layout.gridRect.y, layout.gridRect.w, layout.gridRect.h, innerRadius)
-      this._grid.paint(context, this._grid.offset)
+      const grid = this._grid
+      const { x, y, w, h } = layout.gridRect
+      paintPopupContent(context, layout.popupStyle, x, y, w, h, () => grid.paint(context, grid.offset))
       if (this.filteredRoots.length === 0) {
         const bodyY = layout.gridRect.y + layout.headerH
         const bodyH = Math.max(0, layout.gridRect.h - layout.headerH)
@@ -440,7 +438,6 @@ export class DropTreeGridPopup<T extends Record<string, any> = any> extends Resi
         )
         dl.popClip()
       }
-      dl.popClip()
     }
     const footerLineY = layout.gridRect.y + layout.gridRect.h + 0.5
     dl.line(layout.panelX + 1, footerLineY, layout.panelX + layout.panelW - 1, footerLineY, context.theme.borderSubtle, 1)

@@ -1611,7 +1611,7 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     for (let index = 0; index < selectedOptions.length; index++) {
       const option = selectedOptions[index]!
       const metrics = measureChipLayout(this.themeForLayoutMetrics(), option.label, {
-        removable: true,
+        removable: !this.disabled && !this.readonly && !!option.value,
         height: chipHeight,
       })
       const chipWidth = metrics.width
@@ -1673,13 +1673,13 @@ export class RenderMultiSelectDropdown extends RenderBox implements
     dl.pushClip(clipRect.x, clipRect.y, clipRect.w, clipRect.h)
     for (const chip of chips) {
       const overflow = chip.value === null
-      const chipHovered = !this.disabled && !this.readonly && this._hoveredChipValue === chip.value
+      const chipHovered = !overflow && !this.disabled && !this.readonly && this._hoveredChipValue === chip.value
       const removeHovered = !this.disabled && !this.readonly && chip.value !== null && this._hoveredChipRemoveValue === chip.value
       const removePressed = !this.disabled && !this.readonly && chip.value !== null && this._pressedChipRemoveValue === chip.value
       paintChip(context, {
         label: chip.label,
         rect: { x: chip.x, y: chip.y, width: chip.w, height: chip.h },
-        removable: !this.readonly && !!chip.value && !!chip.removeRect,
+        removable: !!chip.removeRect,
         selected: !overflow,
         disabled: this.disabled,
         hovered: chipHovered,

@@ -124,6 +124,77 @@ afterEach(() => {
 })
 
 describe('DropdownPopup lifecycle', () => {
+  it('isolates cached geometry and option labels from mutable debug snapshots', () => {
+    setPopupTestContext()
+    const popup = new DropdownPopup()
+    try {
+      popup.open({ options: [{ value: 'a', label: 'Alpha' }], selectedValue: 'a',
+        anchor: staticAnchor(12, 12, 120, 30), searchable: false, maxVisibleItems: 5,
+        onSelect: vi.fn(), onClose: vi.fn() })
+      const snapshot = popup.debugState()
+      const x = snapshot.layout.rect.x
+      snapshot.layout.rect.x = 555
+      snapshot.filteredOptions[0]!.label = 'Changed'
+      const current = popup.debugState()
+      expect(current.layout.rect.x).toBe(x)
+      expect(current.filteredOptions[0]!.label).toBe('Alpha')
+      expect(popup.hitTest({ x: x + 1, y: current.layout.rect.y + 1 }, PopupManager.instance.context)).toBe(true)
+    } finally { popup.close() }
+  })
+
+  it('falls back to full dependent repaint with overlapping popups', () => {
+    setPopupTestContext()
+    const popup = new DropdownPopup()
+    const manager = PopupManager.instance
+    const other = { close: vi.fn(), hitTest: () => false }
+    try {
+      popup.open({ options: [{ value: 'a', label: 'Alpha' }], selectedValue: 'a',
+        anchor: staticAnchor(12, 12, 120, 30), searchable: false, maxVisibleItems: 5,
+        onSelect: vi.fn(), onClose: vi.fn() })
+      const paint = vi.fn()
+      manager.setPaintInvalidator(paint)
+      manager.open(other, { interactionMode: 'passive' })
+      manager.requestDependentPaint()
+      expect(paint).toHaveBeenLastCalledWith()
+      manager.dismiss(other)
+      manager.requestDependentPaint()
+      expect(paint).toHaveBeenLastCalledWith(expect.objectContaining({ motionOnly: false }))
+    } finally { popup.close() }
+  })
+
+  it('reuses label measurements across paints and hit tests, invalidates on data and font changes', () => {
+    setPopupTestContext()
+    const popup = new DropdownPopup()
+    const manager = PopupManager.instance
+    const options = Array.from({ length: 50 }, (_, i) => ({ label: 'Row ' + i, value: String(i) }))
+    const measure = vi.spyOn(TextMeasurer, 'measureWidth')
+    try {
+      popup.open({ options, selectedValue: '0', anchor: staticAnchor(12, 12, 120, 30),
+        searchable: false, maxVisibleItems: 5, onSelect: vi.fn(), onClose: vi.fn() })
+      paintDropdownPopup(popup)
+      const damage = vi.fn()
+      manager.setPaintInvalidator(damage)
+      measure.mockClear()
+      popup.hitTest({ x: 15, y: 50 }, manager.context)
+      manager.requestDependentPaint()
+      const rect = popup.debugState().layout.rect
+      expect(damage.mock.calls[0]![0].width).toBeGreaterThan(rect.w)
+      expect(measure.mock.calls.some(([label]) => label === 'Row 49')).toBe(false)
+      TextMeasurer.clearCache()
+      manager.requestDependentPaint()
+      expect(damage).toHaveBeenLastCalledWith()
+      expect(measure.mock.calls.some(([label]) => label === 'Row 49')).toBe(true)
+      measure.mockClear()
+      popup.updateOptions([...options])
+      popup.debugState()
+      expect(measure.mock.calls.some(([label]) => label === 'Row 49')).toBe(false)
+      options[49]!.label = 'New option'
+      popup.updateOptions(options)
+      popup.debugState()
+      expect(measure.mock.calls.some(([label]) => label === 'New option')).toBe(true)
+    } finally { popup.close() }
+  })
+
   it('supports opt-in Tab close and owner navigation', () => {
     setPopupTestContext(ImGuiDarkTheme)
     const popup = new DropdownPopup()

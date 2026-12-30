@@ -959,6 +959,41 @@ describe('RenderMultiSelectDropdown', () => {
     dropdown.dispose()
   })
 
+  it('does not reserve a close target when the trigger cannot remove values', () => {
+    const widths = [{}, { readonly: true }, { disabled: true }].map(state => {
+      const field = new RenderMultiSelectDropdown({ ...state, options: [{ value: 'a', label: 'Option A' }], values: ['a'] })
+      field.layout(constraints, false, { theme: ImGuiDarkTheme })
+      const chip = field['_chipLayouts'](field['_triggerLayout']().valueRect)[0]!
+      expect(!!chip.removeRect).toBe(!('readonly' in state || 'disabled' in state))
+      field.dispose()
+      return chip.w
+    })
+    expect(widths[1]).toBeLessThan(widths[0]!)
+    expect(widths[2]).toBe(widths[1])
+  })
+
+  it('does not treat the null overflow value as a hovered chip', () => {
+    const field = new RenderMultiSelectDropdown({
+      options: ['a', 'b', 'c'].map(value => ({ label: 'Project ' + value, value })),
+      values: ['a', 'b', 'c'],
+    })
+    try {
+      field.layout({ ...constraints, minWidth: 165, maxWidth: 165 }, false, { theme: ImGuiDarkTheme })
+      const rect = field['_triggerLayout']().valueRect
+      const chips = field['_chipLayouts'](rect)
+      expect(chips.at(-1)?.value).toBeNull()
+      const paint = () => {
+        const { context, fillStyles } = createStyleRecordingPaintContext()
+        field['_paintChips'](context, chips, rect)
+        return fillStyles.at(-1)
+      }
+      const idle = paint()
+      expect(idle).toBeDefined()
+      field['_hoveredChipValue'] = 'a'
+      expect(paint()).toBe(idle)
+    } finally { field.dispose() }
+  })
+
   it('builds removable chips and an overflow chip for the trigger', () => {
     const dropdown = new RenderMultiSelectDropdown({
       options: [

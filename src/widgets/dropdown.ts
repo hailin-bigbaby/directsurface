@@ -145,6 +145,16 @@ export function resolveDropdownPopupLayout(opts: {
 export class DropdownPopup extends PopupShell {
   private _options: DropdownOption[] = []
   private _filteredOptions: DropdownOption[] = []
+  private _widthCache?: {
+    options: DropdownOption[]
+    labels: string[]
+    fontSize: number
+    fontFamily: string
+    revision: number
+    width: number
+  }
+  private _layoutCache?: { keys: readonly unknown[]; layout: DropdownPopupLayout }
+  private _paintedLayout?: DropdownPopupLayout
   private _anchor?: PopupAnchor
   private _hoveredValue = ''
   private _keyboardIndex = -1
@@ -174,7 +184,11 @@ export class DropdownPopup extends PopupShell {
     super()
   }
   protected override get popupContext(): PopupContext { return this.hostSurface?.context() ?? super.popupContext }
-  protected override requestPopupPaint(fallback?: () => void): void { if (this.hostSurface) this.hostSurface.repaint(); else super.requestPopupPaint(fallback) }
+  protected override requestPopupPaint(fallback?: () => void): void {
+    if (this.hostSurface) this.hostSurface.repaint()
+    else if (this.visible && !this._paintedLayout) PopupManager.instance.requestEntrancePaint(this, false, fallback)
+    else super.requestPopupPaint(fallback)
+  }
   private _openGeneration = 0
   private _emptyText = ''
   private _ownerInput = false
@@ -191,9 +205,14 @@ export class DropdownPopup extends PopupShell {
     searchable: boolean
     clearable: boolean
   } {
+    const context = this.popupContext
+    const layout = this._popupLayout(context)
+    const { itemHeight, contentY } = this._listMetrics(context)
     return {
-      layout: this._popupLayout(this.popupContext), itemHeight: this._listMetrics(this.popupContext).itemHeight, contentY: this._listMetrics(this.popupContext).contentY,
-      filteredOptions: [...this._filteredOptions],
+      layout: { ...layout, rect: { ...layout.rect } },
+      itemHeight,
+      contentY,
+      filteredOptions: this._filteredOptions.map(option => ({ ...option })),
       keyboardIndex: this._keyboardIndex,
       scrollOffset: this._rowsScroll.offset,
       searchText: this._searchText,
@@ -226,6 +245,7 @@ export class DropdownPopup extends PopupShell {
     const previousFocus = FocusManager.instance.current
     this._searchInput.endSession()
     this._options = opts.options
+    this._paintedLayout = undefined
     this._filteredOptions = [...opts.options]
     this._selectedValue = opts.selectedValue
     this._anchor = opts.anchor
@@ -564,20 +584,59 @@ export class DropdownPopup extends PopupShell {
     ])
   }
 
+  /** @internal Geometry changes require the normal full repaint and cursor update. */
+  entrancePaintBounds(context: PopupContext) {
+    const layout = this._popupLayout(context)
+    if (this._paintedLayout && layout !== this._paintedLayout) return undefined
+    const { x, y, w, h } = layout.rect
+    const style = derivePopupStyle(context.theme)
+    // Match DrawList's exterior shadow clip, plus a pixel for snapping.
+    const pad = Math.ceil(2 * style.shadowBlur + Math.max(Math.abs(style.shadowOffsetX), Math.abs(style.shadowOffsetY))) + 2
+    return { x: x - pad, y: y - pad, width: w + 2 * pad, height: h + 2 * pad }
+  }
+
   private _popupLayout(context: PopupContext): DropdownPopupLayout {
     const dropdownStyle = deriveDropdownStyle(context.theme)
     const popupStyle = derivePopupStyle(context.theme)
     const anchorRect = resolvePopupAnchorRect(this._anchor)
     const itemH = dropdownStyle.itemHeight
     const searchH = this._searchable ? itemH + popupStyle.padding : 0
-    const textW = this._filteredOptions.reduce((max, option) => {
-      return Math.max(max, TextMeasurer.measureWidth(option.label, dropdownStyle.fontSize, dropdownStyle.fontFamily))
-    }, 0)
+    const { fontSize, fontFamily } = dropdownStyle
+    const options = this._filteredOptions
+    const revision = TextMeasurer.revision
+    const viewport = popupViewportRect(context)
+    const mode = deriveComponentPolicy(context.theme).popupWidth
+    const keys = [options, revision, context.theme, mode, fontSize, fontFamily, itemH, searchH,
+      viewport.x, viewport.y, viewport.width, viewport.height, context.viewport.dpr,
+      anchorRect.x, anchorRect.y, anchorRect.w, anchorRect.h, this._selectedValue === null,
+      this._maxVisibleItems, this._minPopupWidth, this._maxPopupWidth, this._emptyText]
+    const cached = this._layoutCache
+    if (cached && keys.every((value, i) => value === cached.keys[i])) return cached.layout
+
+    let textW = 0
+    if (mode !== 'anchor') {
+      const widths = this._widthCache
+      // Open, filtering and updateOptions replace the array. Compare labels only
+      // at that boundary so reopening large lists doesn't churn the font cache.
+      if (widths && widths.revision === revision && widths.fontSize === fontSize &&
+          widths.fontFamily === fontFamily && (widths.options === options ||
+            (widths.labels.length === options.length && options.every((o, i) => o.label === widths.labels[i])))) {
+        widths.options = options
+        textW = widths.width
+      } else {
+        const labels: string[] = []
+        for (const option of options) {
+          labels.push(option.label)
+          textW = Math.max(textW, TextMeasurer.measureWidth(option.label, fontSize, fontFamily))
+        }
+        this._widthCache = { options, labels, revision, fontSize, fontFamily, width: textW }
+      }
+    }
     const scrollbarReserve = this._filteredOptions.length > this._maxVisibleItems
       ? deriveScrollbarStyle(context.theme).gutterSize + 6
       : 0
     const checkReserve = this._selectedValue === null ? 0 : this._optionCheckSize(itemH) + 8
-    return resolveDropdownPopupLayout({
+    const layout = resolveDropdownPopupLayout({
       context,
       anchorRect,
       desiredWidth: textW + dropdownStyle.padding * 4 + checkReserve + scrollbarReserve,
@@ -588,6 +647,8 @@ export class DropdownPopup extends PopupShell {
       minPopupWidth: this._minPopupWidth,
       maxPopupWidth: this._maxPopupWidth === 'anchor' ? anchorRect.w : this._maxPopupWidth,
     })
+    this._layoutCache = { keys, layout }
+    return layout
   }
 
   // 弹出层矩形（全局坐标）
@@ -773,6 +834,7 @@ export class DropdownPopup extends PopupShell {
     const popupStyle = derivePopupStyle(context.theme)
     const dl = new DrawList(context)
     const layout = this._popupLayout(popupContext)
+    this._paintedLayout = layout
     const r = layout.rect
     const itemH = dropdown.itemHeight
 

@@ -13,7 +13,7 @@ import {
 } from '../../../core/popup_anchor'
 import type { PaintContext } from '../../../rendering/paint_context'
 import { DrawList } from '../../../rendering/draw_list'
-import { drawPopupPanel, drawPopupResizeGrip } from '../../../rendering/popup_painter'
+import { drawPopupPanel, drawPopupResizeGrip, paintPopupContent } from '../../../rendering/popup_painter'
 import { PopupRenderSurface } from '../../../core/popup_render_surface'
 import type { PointerEvent as PopupPointerEvent, WheelPointerEvent as PopupWheelPointerEvent } from '../../../gestures/hit_test'
 import { RenderDataGrid } from '../../grid_view'
@@ -252,12 +252,8 @@ export class DropdownGridPopup extends ResizablePopupPanelShell implements Popup
 
     const gridX = px + layout.popupStyle.padding
     const gridW = Math.max(0, pw - layout.popupStyle.padding * 2)
-    const innerRadius = layout.popupStyle.borderRadius > 0
-      ? Math.max(2, layout.popupStyle.borderRadius - 2)
-      : 0
-    dl.pushRoundedClip(gridX, contentY, gridW, layout.gridH, innerRadius)
-    this._gridSurface.paint(context.setTheme(context.theme), PopupManager.instance.context)
-    dl.popClip()
+    paintPopupContent(context, layout.popupStyle, gridX, contentY, gridW, layout.gridH,
+      () => this._gridSurface.paint(context, PopupManager.instance.context))
     const footerLineY = contentY + layout.gridH + 0.5
     dl.line(px + 1, footerLineY, px + pw - 1, footerLineY, context.theme.borderSubtle, 1)
     this._paintResizeGrip(dl, layout)
