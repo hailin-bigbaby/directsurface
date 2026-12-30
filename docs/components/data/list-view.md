@@ -66,6 +66,7 @@ const list = new RenderListView({
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `items` | `ListViewItem<T>[]` | 必填 | 列表数据。构造函数会复制一份数组引用。 |
+| `appearance` | `'framed' \| 'embedded'` | `'framed'` | 嵌入已有面板时使用 `embedded`。列表保留行交互、视口裁剪和滚动条，外框和背景由父容器绘制。 |
 | `selectedItem` | `ListViewItem<T> \| null` | `null` | 受控初始选中项。必须是 `items` 数组里的对象引用，且不能是 disabled 项。 |
 | `defaultSelectedItem` | `ListViewItem<T> \| null` | `null` | 非受控初始选中项。只有 `selectedItem` 为空时使用。 |
 | `width` / `height` | `number` | `undefined` | 来自 `RenderBoxOptions` 的期望尺寸。 |

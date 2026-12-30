@@ -4,6 +4,8 @@
 
 `RenderTreeGrid` 用于展示树形层级数据，并在每个节点上呈现多列字段。它处在 [TreeView](./tree-view.md) 和 [DataGrid](./data-grid.md) 之间：既有树的展开折叠、节点选择、勾选半选，也有表格的列宽、排序、过滤、编辑、复制和虚拟滚动。
 
+构造时设置 `appearance: 'flush'` 可嵌入已有背景和边界的容器。普通内容区沿用宿主背景，保留表头、交替行底色、选中和编辑状态。样式回调中的普通行背景为宿主参考色。默认 `framed` 绘制独立底色和外框。
+
 ## 何时使用
 
 - 目录、团队、模板、项目、权限、菜单等分层数据需要多列展示。
@@ -152,7 +154,20 @@ const treeGrid = new RenderTreeGrid<TemplateRow>({
 
 默认配置下，弹性列均分宽度产生的浮点误差不会触发横向滚动条。已滚到底部且焦点在最后一行时，拖宽列使横向滚动条出现后，视口仍停在底部。主动向上滚动后不会自动跳回末行。
 
-TreeGrid 与 DataGrid 共用 `GridColumnDef<T>` 类型。行操作按钮 `action`、`actions` 及其收纳策略 `actionOverflow` 仅由 `RenderDataGrid` 提供完整的绘制和交互支持。
+TreeGrid 与 DataGrid 共用 `GridColumnDef<T>` 类型。在独立 TreeGrid 的非树列可使用与 DataGrid 相同的 `action`、`actions` 和 `actionOverflow`。非空 actions 优先，按钮列只读，点击按钮不选中该行。由下拉框管理焦点的选择器保留行选择行为。
+
+```ts
+const operation: GridColumnDef<{ name: string; locked: boolean }> = {
+  type: 'text', key: 'operations', title: '操作', pinned: 'right', width: 160, sortable: false,
+  actions: [
+    { key: 'inspect', label: '查看', icon: 'search', invoke: row => console.log(row.name) },
+    { key: 'remove', label: '删除', danger: true, disabled: row => row.locked,
+      visible: row => !!row.name, invoke: row => console.log('请求删除', row.name) },
+  ],
+}
+```
+
+聚焦行后用 F6 切换操作列与树列。多按钮时按 Enter 或空格进入，左右键切换，再次确认执行，Esc 退出。列宽不足时默认收纳为菜单。内联按钮的 `color` 可指定主题颜色或返回颜色的行函数，禁用和菜单使用主题配色。
 
 TreeGrid 复用 [DataGrid 列配置](./data-grid.md#列配置)，支持：
 
@@ -438,3 +453,17 @@ TreeGrid 复用 DataGrid 的列编辑能力：
 ## 边框与内容绘制
 
 外边框在内容和滚动条之后统一绘制，交替行、悬停、选中和编辑背景限制在边框内侧。内部网格按真实行列边界只绘制一次，横向滚动不会把被裁剪的单元格边缘当作新列线。左右固定区域的分界统一覆盖表头和表体，单元格自定义边框、焦点与编辑提示在普通网格之上保留。状态边框限定在单元格的可见范围内；可见宽度不足以容纳边框内缩时不绘制轮廓，避免覆盖相邻列。
+
+## 表体状态
+
+```ts
+grid.emptyIcon = 'search'
+grid.loadingAnimation = true
+grid.stateMessage = '正在加载…'
+grid.dataState = 'loading'
+// 数据到达后更新 roots，再恢复显示。
+grid.stateMessage = ''
+grid.dataState = 'ready'
+```
+
+`dataState` 支持 `ready`、`loading`、`empty` 和 `error`。读取 `effectiveDataState` 可获得无可见节点时自动派生的空状态。状态提示保留表头和树的展开、选择记录。切换前会尝试提交编辑，校验失败时保持原状态。加载动画默认开启，尊重减少动效偏好。

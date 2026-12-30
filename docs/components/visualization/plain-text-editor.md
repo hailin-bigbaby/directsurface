@@ -131,7 +131,7 @@ logEditor.goToLine(1)
 | `fontSize` | `number` | 主题字体大小 | 编辑器字体大小。 |
 | `fontFamily` | `string` | 主题字体 | 编辑器字体。 |
 | `lineHeight` | `number` | `fontSize * 1.55` 附近 | 行高。 |
-| `appearance` | `SurfaceAppearance` | `'framed'` | 表面边界：`framed` 绘制外边框并按主题圆角裁剪，`flush` 用于已有容器边界的嵌入式编辑区。 |
+| `appearance` | `SurfaceAppearance` | `'framed'` | `framed` 绘制面板底色、行号栏和外框。`flush` 沿用宿主底色和边界，保留行号分隔线、当前行、选区和搜索高亮。关闭行号时左侧保留原有缩进。 |
 | `onChange` | `(value: string) => void` | `undefined` | 文本内容变化后触发。会读取整份文本，大文件中谨慎使用。 |
 | `onDocumentChange` | `(change) => void` | `undefined` | 文档变化后触发，提供 revision、document 和局部编辑结果。大文件优先使用。 |
 

@@ -22,7 +22,7 @@ This release does not provide accessibility support for assistive technologies; 
 npm install directsurface
 ```
 
-To pin this release, run `npm install directsurface@0.7.0`. This open-source browser package exposes a single entry, `directsurface`. Use the [component catalog](docs/components.md) to check which APIs are available. Examples for the full edition can require a separate SDK.
+To pin this release, run `npm install directsurface@0.8.0`. This open-source browser package exposes a single entry, `directsurface`. Use the [component catalog](docs/components.md) to check which APIs are available. Examples for the full edition can require a separate SDK.
 
 DirectSurface is ESM-only. Add a full-size Canvas to your Vite + TypeScript app:
 

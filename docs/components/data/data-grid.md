@@ -4,6 +4,8 @@
 
 `RenderDataGrid` 用于展示、选择、编辑和管理结构化行列数据。它是数据类页面的主力组件，适合查询结果、明细表、可编辑表格、分组汇总、大数据虚拟滚动和列状态持久化。
 
+构造时设置 `appearance: 'flush'` 可嵌入已有背景和边界的容器。普通内容区沿用宿主背景，保留表头、交替行底色、选中和编辑状态。样式回调中的普通行背景为宿主参考色。默认 `framed` 绘制独立底色和外框。
+
 ## 何时使用
 
 - 需要展示二维表格数据，并支持行选择、单元格选择或范围选择。
@@ -904,6 +906,7 @@ void gridChanges
 | 字段 | 说明 |
 | --- | --- |
 | `align` | 单元格对齐方式。 |
+| `content` | 状态徽章可用 `{ kind: 'badge', status: 'success', dot: true }`，支持 `appearance`。分类标签可用 `{ kind: 'chip', tone: 'violet' }`，支持 `selected`。文字仍取单元格显示值。 |
 
 `getCellDisplayText(args)` 用于控制显示文本，不改变源数据值。典型场景：
 
@@ -1034,3 +1037,7 @@ const grid = new RenderDataGrid({
 - [Runtime Diagnostics](../../lifecycle.md)：调试绘制、布局和事件。
 
 自动适配列宽会结束当前编辑并关闭旧筛选弹层；自定义显示文本依赖列宽时，快捷筛选和筛选值缓存会随列宽变化刷新。
+
+## 状态图标与动效
+
+可在构造时或运行时设置 `emptyIcon`（内置图标名）和 `loadingAnimation`（默认关闭）。例如设置 `grid.emptyIcon = 'search'`、`grid.loadingAnimation = true` 后使用原有的 `dataState` 和 `stateMessage` 切换表体提示。减少动效或高对比度模式保留静态提示。

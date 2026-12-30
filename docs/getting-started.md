@@ -4,10 +4,10 @@ DirectSurface draws a render tree into an existing `HTMLCanvasElement`. It does 
 
 ## Install the browser package
 
-In a Vite + TypeScript app, install [DirectSurface 0.7.0](https://www.npmjs.com/package/directsurface/v/0.7.0) and follow the Canvas example below.
+In a Vite + TypeScript app, install [DirectSurface 0.8.0](https://www.npmjs.com/package/directsurface/v/0.8.0) and follow the Canvas example below.
 
 ```sh
-npm install directsurface@0.7.0
+npm install directsurface@0.8.0
 ```
 
 For the latest release, use `npm install directsurface`. The open-source ESM package has one import path, `directsurface`. Full-edition examples can use additional modules. Check the [component catalog](components.md) and [0.7 migration guide](migration-0.7.md) before adapting an existing project.

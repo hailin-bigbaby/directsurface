@@ -53,6 +53,7 @@ const avatar = new RenderImagePreview({
   size: 48,
   shape: 'circle',
   placeholderText: 'HL',
+  presence: 'online',
 })
 ```
 
@@ -103,7 +104,8 @@ preview.setSource(null)
 | `backgroundColor` | `Color` | 主题空态背景 | 图片未覆盖区域、占位和圆角背景色。 |
 | `borderColor` | `Color` | 主题弱边框 | 边框颜色。 |
 | `borderWidth` | `number` | `0` | 边框宽度。为 `0` 时不绘制边框。 |
-| `placeholderText` | `string` | `undefined` | 占位文本。绘制前两个字符并转大写，优先级高于 `placeholderIcon`。 |
+| `placeholderText` | `string` | `undefined` | 占位文本转大写后显示前两个完整文字簇，优先于 `placeholderIcon`。圆形文字头像默认使用主题强调色。 |
+| `presence` | `AvatarPresence` | `undefined` | 圆形头像可显示 `online`、`busy` 或 `offline`。未设置或尺寸过小时隐藏。 |
 | `placeholderIcon` | `IconName` | `undefined` | 占位图标。没有 `placeholderText` 时使用。 |
 | `crossOrigin` | `string` | `undefined` | URL 图片的 `Image.crossOrigin`。会在设置 `src` 前写入。 |
 

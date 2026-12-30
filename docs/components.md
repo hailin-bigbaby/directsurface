@@ -16,7 +16,7 @@ These are the `Render*` values exported from the `directsurface` package entry. 
 
 ## Input and forms
 
-`RenderTextBox`, `RenderButtonEdit`, `RenderMaskedTextEdit`, `RenderPasswordField`, `RenderTextArea`, `RenderPlainTextEditor`, `RenderNumberInput`, `RenderSearchBox`, `RenderCheckbox`, `RenderSwitch`, `RenderRadioGroup`, `RenderFormField`, `RenderEntryGrid`, `RenderFormPanel`, `RenderDatePicker`, `RenderTimeEdit`, `RenderTimePicker`, `RenderTimeRangeEdit`, `RenderTimeSpanEdit`, `RenderDateRangeEdit`, `RenderDateTimeRangeEdit`, `RenderComboBox`, `RenderMultiSelectDropdown`, `RenderCheckedComboBox`, `RenderTokenEdit`, `RenderUpload`, `RenderColorPicker`, `RenderTreeView`, `RenderPropertyInspector`, `RenderPropertyGrid`, `RenderLookupEdit`, `RenderDropTreeEdit`, `RenderDropCheckTreeEdit`, `RenderDropTreeGridEdit`.
+`RenderTextBox`, `RenderButtonEdit`, `RenderMaskedTextEdit`, `RenderPasswordField`, `RenderTextArea`, `RenderPlainTextEditor`, `RenderNumberInput`, `RenderSearchBox`, `RenderCheckbox`, `RenderSwitch`, `RenderRadioGroup`, `RenderFormField`, `RenderEntryGrid`, `RenderFormPanel`, `RenderDatePicker`, `RenderTimeEdit`, `RenderTimePicker`, `RenderTimeRangeEdit`, `RenderTimeSpanEdit`, `RenderDateRangeEdit`, `RenderDateTimeRangeEdit`, `RenderComboBox`, `RenderMultiSelectDropdown`, `RenderCheckedComboBox`, `RenderTokenEdit`, `RenderUpload`, `RenderIconPicker`, `RenderColorPicker`, `RenderTreeView`, `RenderPropertyInspector`, `RenderPropertyGrid`, `RenderLookupEdit`, `RenderDropTreeEdit`, `RenderDropCheckTreeEdit`, `RenderDropTreeGridEdit`.
 
 ## Data and charts
 

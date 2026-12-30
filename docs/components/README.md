@@ -1,6 +1,6 @@
 # Component guides
 
-These 83 detailed component guides are adapted for the public `directsurface` API. One additional page covers framework foundations and diagnostics. A guide can cover several render classes, so the guide count differs from the 119 exported `Render*` values. The original guides are in Chinese; see the [English catalog](../components.md) for the full export list.
+These 84 detailed component guides are adapted for the public `directsurface` API. One additional page covers framework foundations and diagnostics. A guide can cover several render classes, so the guide count differs from the 120 exported `Render*` values. The original guides are in Chinese; see the [English catalog](../components.md) for the full export list.
 
 ## Framework foundations and diagnostics
 
@@ -91,6 +91,7 @@ These 83 detailed component guides are adapted for the public `directsurface` AP
 - [DropCheckTreeEdit 树形多选下拉](selector/drop-check-tree-edit.md)
 - [DropTreeEdit 树形下拉](selector/drop-tree-edit.md)
 - [DropTreeGridEdit 树表下拉](selector/drop-tree-grid-edit.md)
+- [IconPicker 图标选择器](selector/icon-picker.md)
 - [Dropdown 兼容文档入口](selector/dropdown.md)
 - [LookupEdit 查询选择](selector/lookup-edit.md)
 - [MultiSelectDropdown 多选下拉](selector/multi-select-dropdown.md)

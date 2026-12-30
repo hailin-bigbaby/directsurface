@@ -7,6 +7,8 @@
 
 属性表本身不反射业务对象，也不直接保存业务模型。推荐做法是由业务层提供 `PropertyGridRow[]`，或者使用轻量 schema API 把对象状态转换成 rows。提交时仍由业务层通过 `onValueCommit` 决定是否接受变更。
 
+构造时设置 `appearance: 'flush'` 可嵌入已有背景和边界的容器。普通内容区沿用宿主背景，保留名称列、分组、状态边框和说明区域。`RenderPropertyInspector` 同样支持该选项。默认 `framed` 绘制独立底色和外框。
+
 ## 属性检查器
 
 需要带搜索和排序工具栏的面板时，可直接使用 `RenderPropertyInspector`。通过 `grid` 访问内部属性表，通过 `objectSelector` 传入应用自己的对象选择控件。

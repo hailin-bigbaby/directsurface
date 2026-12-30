@@ -11,7 +11,7 @@ These pages describe the public `directsurface` package and the source repositor
 5. [Common controls](controls.md) — text, button, input, and grid examples.
 6. [Component catalog](components.md) — render classes exported by the package entry.
 7. [DevTools](devtools.md) — inspection, responsive panes and diagnostic snapshots.
-8. [Detailed component guides](components/README.md) — 83 migrated component guides plus one foundation/diagnostics guide, covering the public render exports.
+8. [Detailed component guides](components/README.md) — 84 migrated component guides plus one foundation/diagnostics guide, covering the public render exports.
 9. [Document links and navigation](document-navigation.md) — restore a task or workspace tab, bind a query field and update document parameters.
 
 ## Browser utilities
@@ -28,3 +28,5 @@ The [component showcase](../examples/basic-app/README.md) is the runnable compan
 See the [Modal and Prompt design specification](components/overlay/dialog-design.md) for shared spacing, semantic icons, scrolling and narrow-screen behavior.
 
 See [Event routing](event-routing.md) for window-scoped keyboard and pointer listeners, cancellation, and listener disposal.
+
+[Upgrade to 0.8](migration-0.8.md)

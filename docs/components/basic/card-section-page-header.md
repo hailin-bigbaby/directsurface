@@ -482,3 +482,17 @@ const card = new RenderCard({
 - [Breadcrumb 面包屑](../navigation/breadcrumb.md)
 - [布局与约束](../../lifecycle.md)
 - [主题与状态](../../themes.md)
+
+## 可交互卡片
+
+```ts
+const card = new RenderCard({
+  title: '用户管理', icon: 'person', description: '点击切换选择',
+  actions: new RenderButton({ label: '设置', onClick: openSettings }),
+  onClick: () => { card.selected = !card.selected },
+})
+```
+
+提供 `onClick` 默认启用整卡点击，`clickable: false` 可显式关闭。静态卡片不加入 Tab 顺序。聚焦卡片时 Enter 和空格触发一次点击。拖动、取消以及内部按钮或输入框的操作不会同时激活卡片。选中状态 `selected` 由调用方维护；`disabled` 禁止卡片自身交互，子控件按各自属性管理。
+
+`icon` 使用内置图标名。可在 `hoverStyle` 中覆盖 backgroundColor、borderColor、shadowColor、shadowBlur 和 shadowOffsetX/Y，原有 `style` 保留基础外观。悬停和按压不会改变布局尺寸。

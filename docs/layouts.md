@@ -57,3 +57,7 @@ Fixed pixel tracks and fraction tracks in bounded space skip content measurement
 Changing `RenderSplitter.minRatio` or `maxRatio` immediately clamps the current ratio and requests layout. Programmatic updates do not invoke `onChange`, which represents dragging or keyboard interaction. Keep `0 <= minRatio <= maxRatio <= 1`.
 
 When the available main-axis size is smaller than `splitterSize`, the visible separator shrinks to the available extent and both content slots become zero-sized. Children never receive negative slot constraints; dragging cannot change the ratio when no distributable space remains. Layout, separator painting and hit testing use the same split geometry, independent of child margins or alignment.
+
+## Nested surfaces
+
+A transparent list or editor inherits the surrounding surface for text contrast. A container that owns a background can supply a `PaintSurface` from `resolvePaintSurface`. Keep `getContentClip` consistent with the painted viewport so carets and selection highlights follow scrolling and rounded corners. A splitter keeps its draggable area even when the visible separator is thin.

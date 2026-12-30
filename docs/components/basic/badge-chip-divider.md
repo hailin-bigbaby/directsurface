@@ -110,6 +110,7 @@ const badge = new RenderBadge({
 | `status` | `BadgeStatus` | `'normal'` | 状态语义，决定颜色。 |
 | `appearance` | `BadgeAppearance` | `'subtle'` | 外观强度。 |
 | `dot` | `boolean` | `false` | 是否作为状态点测量和绘制。只有 `value` 为空时才呈现为点。 |
+| `leadingDot` | `boolean` | `false` | 有文字时在前方显示同色状态点。 |
 | `max` | `number` | `99` | 数字超过该值时显示为 `${max}+`。 |
 | `compact` | `boolean` | `false` | 是否使用更紧凑的尺寸。状态栏、小型列表可使用。 |
 
@@ -146,10 +147,11 @@ type BadgeAppearance = 'subtle' | 'filled'
 | `status` | `BadgeStatus` | 当前状态色。 |
 | `appearance` | `BadgeAppearance` | 当前外观强度。 |
 | `dot` | `boolean` | 是否允许点状显示。 |
+| `leadingDot` | `boolean` | 是否显示文字前的状态点。 |
 | `max` | `number` | 数字封顶值。 |
 | `compact` | `boolean` | 是否使用紧凑尺寸。 |
 
-这些字段是公开字段。组件已经挂载后直接修改字段不会自动触发布局或绘制，建议在上层状态变化时重建 `RenderBadge`，或显式触发布局刷新。
+修改 `value`、`dot`、`leadingDot`、`max` 或 `compact` 会请求重新布局。修改 `appearance` 或 `status` 只请求重绘。
 
 ## Badge 测量和绘制 helper
 
@@ -182,6 +184,7 @@ paintBadge(context, {
 | `status` | `BadgeStatus` | `'normal'` | 测量时不影响尺寸，和绘制 options 保持一致。 |
 | `appearance` | `BadgeAppearance` | `'subtle'` | 测量时不影响尺寸，和绘制 options 保持一致。 |
 | `dot` | `boolean` | `false` | 空值时按点状尺寸测量。 |
+| `leadingDot` | `boolean` | `false` | 为文字前的状态点预留空间。 |
 | `max` | `number` | `99` | 用于把超限数字测量为 `${max}+`。 |
 | `compact` | `boolean` | `false` | 使用紧凑高度、宽度、padding 和点尺寸。 |
 
@@ -217,6 +220,8 @@ const chip = new RenderChip({
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `label` | `string` | 必填 | 标签文本。 |
+| `tone` | `ChipTone` | `undefined` | 可用 `neutral`、`primary`、`violet`、`success`、`warning` 或 `danger`。颜色和选中状态独立。 |
+| `compact` | `boolean` | `false` | 按主题缩小高度，适合紧凑分类标签。 |
 | `selected` | `boolean` | `false` | 是否绘制为选中态。 |
 | `removable` | `boolean` | `false` | 是否显示 close 图标并支持移除。 |
 | `disabled` | `boolean` | `false` | 是否禁用交互。 |
@@ -240,7 +245,7 @@ const chip = new RenderChip({
 
 鼠标：
 
-- 主按钮按下时请求焦点。
+- 主按钮按下时请求焦点。同一指针在同一区域按下并松开才激活，跨区域松开会取消操作。
 - 在 chip 主体按下并抬起，触发 `onClick`。
 - 在 close 图标按下并抬起，且 `removable === true`，触发 `onRemove`。
 - hover、pressed、removeHovered、removePressed 都有独立绘制状态。
@@ -285,6 +290,8 @@ paintChip(context, {
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `removable` | `boolean` | `false` | 是否为 close 图标预留宽度。 |
+| `compact` | `boolean` | `false` | 使用紧凑高度。 |
+| `showCheck` | `boolean` | `false` | 为不可移除的标签预留勾选标记空间。 |
 | `height` | `number` | 主题 chip 高度 | 自定义测量高度。常用于触发器内部 chip。 |
 
 `ChipLayoutMetrics`：
@@ -303,6 +310,8 @@ paintChip(context, {
 | `rect` | `Rect` | 必填 | 绘制区域。 |
 | `removable` | `boolean` | `false` | 是否绘制 close 图标。 |
 | `selected` | `boolean` | `false` | 是否使用选中背景。 |
+| `tone` | `ChipTone` | `undefined` | 语义颜色。 |
+| `showCheck` | `boolean` | `false` | 在选中且不可移除时显示勾选标记，测量时应同步预留空间。 |
 | `disabled` | `boolean` | `false` | 是否使用禁用态。 |
 | `hovered` | `boolean` | `false` | 是否使用 hover 态。 |
 | `pressed` | `boolean` | `false` | 是否使用 pressed 态。 |
@@ -315,10 +324,9 @@ paintChip(context, {
 
 ## Chip 布局和文本规则
 
-- 宽度 = 文本测量宽度 + 左右 padding + 可选 close 图标宽度。
+- 宽度由文本、左右内边距、字形余量和可选的关闭或勾选标记共同决定。
 - 高度来自主题或 `MeasureChipOptions.height`。
-- `RenderChip` 当前不会自动省略 label，也不会 clip 文本。
-- 长标签应由业务侧截断，或放在可滚动/可换行容器中。
+- 可用宽度不足时按实际字形宽度省略文本，保留关闭按钮的命中区。
 - 大量 chip 推荐放入 wrap 类布局，避免横向无限增长。
 
 ## Divider 最小示例
@@ -367,6 +375,8 @@ type DividerAxis = 'horizontal' | 'vertical'
 这些字段直接修改后不会自动触发布局或绘制。动态切换方向、长度或线宽时，建议由上层重建 divider 或触发布局。
 
 ## Divider 布局规则
+
+分隔线在组件范围内居中。长度不足两端内缩之和时跳过绘制，过大的线宽限制在可用范围内。负数或非有限尺寸按零处理。沿分隔线方向没有有限约束时，建议显式指定 `extent`。
 
 水平：
 
@@ -467,13 +477,9 @@ const separator = new RenderDivider({
 
 `dot: true` 只有在 `value` 为空时才按点状尺寸和点状绘制。传入 `value` 后仍会按文本 badge 显示。
 
-### 为什么 Chip 的长文本没有省略号？
+### 如何更新筛选状态？
 
-`RenderChip` 当前不内建 ellipsis。短标签是 chip 的设计边界；长文本应由业务侧裁剪，或使用 `RenderText`、`RenderParagraph`、列表详情等组件呈现。
-
-### 为什么修改 selected 后没有立即重绘？
-
-`selected` 是公开字段，直接赋值不会自动 `markNeedsPaint()`。建议从状态重新构建 chip，或由父组件在状态变化后刷新。
+在 `onClick` 中切换 `chip.selected`。独立的不可移除标签在选中时显示勾选标记。修改 `label`、`selected` 或 `removable` 后，控件会按需请求布局或绘制。
 
 ### Divider 的 inset 为什么会影响线段长度？
 

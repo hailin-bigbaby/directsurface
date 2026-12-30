@@ -4,7 +4,7 @@
 
 `RenderNavigationMenu` 是应用左侧模块导航组件，适合工作台、后台管理、App 等多模块系统。它支持分组、搜索、选中项、组折叠、整栏折叠、状态标记、徽标、禁用/加载项，以及折叠 rail 模式下的分组浮层。
 
-组件内部由 `RenderBorder`、`RenderSearchBox`、`RenderIconButton` 和 `RenderItemsControl` 组合而成；业务只需要提供 `NavigationMenuGroup[]` 和选中项状态。
+组件内部由 `RenderBorder`、`RenderSearchBox`、`RenderIconButton` 和 `RenderItemsControl` 组合而成；可使用 `groups` 分组或 `nodes` 递归菜单，并传入选中项状态。
 
 
 ## API 总览
@@ -204,7 +204,8 @@ const nav = new RenderNavigationMenu({
 | --- | --- | --- | --- |
 | `title` | `string` | 必填 | 展开模式顶部标题。 |
 | `subtitle` | `string` | `undefined` | 展开模式顶部副标题。 |
-| `groups` | `NavigationMenuGroup[]` | 必填 | 导航分组。构造时会复制 group 和 children 数组。 |
+| `nodes` | `readonly NavigationMenuNode[]` | 与 `groups` 二选一 | 递归导航，各级节点键在整棵树内唯一。 |
+| `groups` | `NavigationMenuGroup[]` | 与 `nodes` 二选一 | 导航分组。构造时会复制 group 和 children 数组。 |
 | `selectedKey` | `string \| null` | `''` | 初始选中 item key。 |
 | `searchPlaceholder` | `string` | `'搜索导航...'` | 搜索框 placeholder。 |
 | `collapsed` | `boolean` | `false` | 初始是否折叠为 rail。 |
@@ -447,3 +448,39 @@ group 只是分组控制。展开模式点击 group 切换组折叠；折叠模�
 - [DockWorkspace 停靠工作区](./dock-workspace.md)
 
 键盘导航显示额外焦点框；鼠标点击保留选中状态和实际焦点，不额外显示导航焦点框。详见[焦点可见性](../../lifecycle.md#focus-visibility)。
+
+## 多级导航
+
+已有的 `groups` 模式保留。要同时展示根级页面和任意深度的目录，请在 `NavigationMenuOptions` 中使用 `nodes`。两种数据源互斥。每个 `NavigationMenuNode` 继承普通菜单项的图标、徽标、禁用和加载属性，非空 `children` 表示目录。key 在整棵树中必须唯一且非空。更新时重新赋值 `menu.nodes`，不要就地修改数组。
+
+```ts
+import { RenderNavigationMenu } from 'directsurface'
+
+const menu = new RenderNavigationMenu({
+  title: '经营分析',
+  nodes: [
+    { key: 'home', title: '首页', icon: 'window' },
+    { key: 'reports', title: '报表', icon: 'folder', children: [
+      { key: 'sales', title: '销售', children: [
+        { key: 'daily', title: '日报', icon: 'document' },
+        { key: 'monthly', title: '月报', icon: 'document' },
+      ] },
+    ] },
+  ],
+  selectedKey: 'daily',
+  accordion: true,
+  autoExpandSelected: true,
+  autoScrollSelected: true,
+  expandedWidth: 268,
+  collapsedWidth: 64,
+  onExpandChange: (key, expanded) => console.log(key, expanded),
+  onSelectionChange: item => console.log('选中', item.key),
+  onItemActivate: item => console.log('打开', item.key),
+})
+```
+
+- 目录默认收起。设置节点 `collapsed: false` 可初始展开。启用 `accordion` 时每个父节点下只展开一个同级目录，默认关闭。整栏折叠仍使用 `menu.collapsed` 与 `onCollapsedChange`。
+- `autoExpandSelected` 和 `autoScrollSelected` 在多级模式默认开启。前者显示选中路径，后者在布局完成后定位到选中项。搜索匹配名称、key 及祖先，清空搜索恢复原有展开记录。折叠期间暂存搜索文字，恢复展开后继续筛选。
+- `onExpandChange` 响应分支展开和收起，含手风琴联动。搜索和选中路径的临时展开不会发出该事件。用户切换选项时调用 `onSelectionChange`，重复激活同一页面仍会调用 `onItemActivate`。直接赋值 `selectedKey` 不派发业务事件。
+- 方向键上下移动，向右展开或进入子级，向左收起或返回父级。Enter、空格激活。窄栏支持悬停或点击图标打开多级浮层，方向键进入子菜单，Esc 逐层退出。禁用或替换数据时关闭旧浮层。
+- 默认宽度为 248 与 56，折叠宽度至少 48。外层布局应允许宽度变化。`style` 接受 `NavigationMenuStyle`，支持背景 `backgroundColor`、文字 `textColor`、选中文字 `selectedColor`、选中背景 `selectedBackgroundColor`。省略时沿用当前主题，浮层沿用系统菜单样式。

@@ -69,7 +69,7 @@ const selected = new RenderBorder({
 `BorderBackground` 的主题语义为：
 
 ```ts
-type BorderBackground = 'panel' | 'muted' | 'selected' | 'primary'
+type BorderBackground = 'panel' | 'content' | 'muted' | 'selected' | 'primary'
 ```
 
 显式 `Color` 适合品牌色、数据可视化或无法由现有主题语义表达的业务颜色。普通面板、选中态和主色区域应优先使用语义值，避免页面散落硬编码颜色。
@@ -91,6 +91,7 @@ type BorderBackground = 'panel' | 'muted' | 'selected' | 'primary'
 
 1. 根据当前主题和语义背景调用 `deriveBorderStyle()`。
 2. `background` 为显式 `Color` 时覆盖主题背景色。
+   内容区可用 `background: 'content'` 直接跟随主题的 `surfaceContent`。半透明背景会与父表面合成，子节点可从 `context.surface` 读取合成后的参考色。
 3. `borderColor`、`borderWidth` 和 `cornerRadius` 覆盖对应主题值。
 4. accent 默认继续使用当前主题语义的 accent color。
 
@@ -103,8 +104,9 @@ type BorderBackground = 'panel' | 'muted' | 'selected' | 'primary'
 - child 的水平和垂直 alignment 在内容槽位中生效。
 - Border 的最终尺寸由 child `outerSize`、padding 和父约束共同决定。
 - 没有 child 时，尺寸由 padding、显式尺寸和父级最小约束决定，不会自动填满父级最大尺寸。
-- 背景和 accent 先绘制；有边框时，child 的绘制裁剪到边框内侧，随后绘制边框，最后绘制 Adorner。即使 `padding: 0`，有背景的 child 也不会覆盖外框。
-- 边框裁剪不改变 child 的布局尺寸、位置或 `padding`；Adorner 不受该内容裁剪限制。`borderWidth: 0` 时保留无边框内容的绘制方式。
+- 先绘制背景和强调条，再绘制内容、边框，最后绘制 Adorner。普通内容与独立重放的光标共享内侧裁剪，Adorner 不受宿主内容裁剪限制。
+- `borderWidth: 0` 只取消描边。实际圆角大于零时，内容仍按圆角裁剪。若需要无描边、无裁剪的平面容器，同时设置 `borderWidth: 0` 和 `cornerRadius: 0`。
+- 圆角和描边宽度最多取短边的一半。内部空间为空时跳过内容绘制。裁剪不改变子组件的布局尺寸、位置或 `padding`。
 
 ## 生命周期
 

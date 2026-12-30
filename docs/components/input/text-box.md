@@ -516,3 +516,21 @@ TextBox 是单行输入，聚焦后需要同步共享 textarea、测量光标和
 ## 提交与插入校验
 
 `blurOnSubmit` 默认为 `true`；设为 `false` 可在 Enter 提交后保留焦点。`isComposing` 表示组合输入状态。`inputAdapter.acceptInsertion(text)` 可以在单行规范化之前拒绝原始插入文本，例如拒绝包含换行的粘贴；返回 `false` 时原值和选区保持不变。
+
+## 输入区域前后图标
+
+`RenderTextBox` 和 `RenderPasswordField` 支持 `prefixIcon` 与 `suffixIcon`。传入 `IconName` 放置装饰图标，或使用 `TextBoxIconOptions` 指定名称、逻辑像素尺寸、间距、颜色和点击回调。两种写法的联合类型为 `TextBoxIcon`。
+
+```ts
+const account = new RenderTextBox({
+  prefixIcon: 'person',
+  suffixIcon: { name: 'search', size: 16, gap: 6, onClick: () => console.log('查询') },
+  clearable: true,
+})
+const password = new RenderPasswordField({
+  value: '', prefixIcon: 'lock', clearable: true,
+  suffixIcon: { name: 'info', onClick: () => console.log('查看密码要求') },
+})
+```
+
+省略 `color` 时跟随主题，禁用时使用主题禁用色并停止响应。未设置回调的图标不会抢占点击。聚焦输入框后 F8 触发后置操作，Shift+F8 触发前置操作，输入法组字时不触发。只读限制文本修改，仍允许图标操作。设置为 `undefined` 可移除图标。清空、密码眼睛、原有 `actions` 和 `trailingIcon` 使用独立命中区域，空间不足时优先隐藏装饰图标。

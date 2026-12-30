@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.8.0
+
+- Add a searchable IconPicker, input adornments, interactive cards and recursive navigation menus.
+- Support TreeGrid row actions and body states, record-count pagination and independent tree label interactions.
+- Cache dropdown measurements, bound popup entrance damage and skip offscreen navigation rows.
+- Improve embedded surfaces, selection contrast, avatars, tags, clipped table borders and recovery after failed paints.
+- Improve tree shaking for consumers that import a subset of controls.
+
+See the [upgrade guide](docs/migration-0.8.md) for configuration choices.
+
 ## 0.7.0
 
 - **Breaking** – Remove the Markdown viewer and related parsing, conversion, heading and anchor APIs. Remove CodeEditor, completion, diagnostics, signature help and semantic hover. PlainTextEditor and document URI navigation remain available.

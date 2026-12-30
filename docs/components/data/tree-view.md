@@ -342,3 +342,14 @@ TreeView 会把当前展开状态下的节点扁平化为可视节点列表，�
 - [DropCheckTreeEdit 树形多选下拉](../selector/drop-check-tree-edit.md)：弹出树多选。
 - [DropTreeGridEdit 树表下拉](../selector/drop-tree-grid-edit.md)：弹出树表选择。
 - [Runtime Diagnostics](../../lifecycle.md)：调试布局、绘制和事件。
+
+## 点击节点文字
+
+```ts
+const departments = new RenderTreeView({
+  roots, selectionMode: 'check', checkOnClickNode: true, expandOnClickNode: true,
+  onCheck: change => console.log(change.checkedKeys),
+})
+```
+
+`checkOnClickNode` 默认关闭，仅在复选模式对可勾选文字生效，与复选框共用联动、半选和事件逻辑。`expandOnClickNode` 显式开启时点击分支文字展开或收起，关闭时不通过文字展开，省略时保留不可选父节点原有展开行为。两项同时开启先勾选后展开；若回调移除了节点，不再展开。箭头、复选框仍各自独立。键盘方向键与空格操作不变。

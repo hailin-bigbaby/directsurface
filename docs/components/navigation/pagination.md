@@ -3,7 +3,7 @@
 > **通用布局能力**：`RenderPagination` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；分页段内部 padding 和 gap 属于组件视觉规格。详见[组件通用布局属性](../common-layout-properties.md)。
 
 
-`RenderPagination` 是轻量分页控件，用于在数据列表、表格或查询结果下方切换页码。它只负责页码展示、上一页/下一页、数字页、摘要、焦点和键盘交互，不负责查询数据、分页请求或总数计算。
+`RenderPagination` 是轻量分页控件，用于在数据列表、表格或查询结果下方切换页码。可以直接传总页数，也可以通过总记录数与每页条数计算总页数。业务负责查询和数据更新。
 
 ## API 总览
 
@@ -32,7 +32,26 @@ import {
 
 - 无限滚动或虚拟列表。使用对应数据组件的滚动能力。
 - 页码来自复杂服务端游标。应在业务层把游标映射为页码或使用自定义控件。
-- 需要页容量选择器、跳转输入框或总记录数展示。当前组件没有内建这些能力。
+
+## 按记录数分页
+
+```ts
+const pager = new RenderPagination({
+  total: 101, currentPage: 1, pageSize: 10, pageSizes: [10, 20, 50, 100],
+  showTotal: true, showSizeChanger: true, showJumper: true,
+  layout: ['total', 'sizes', 'prev', 'pager', 'next', 'jumper'],
+  onPaginationChange: ({ page, pageSize, totalPages, reason }) =>
+    console.log(page, pageSize, totalPages, reason),
+})
+```
+
+`PaginationOptions` 的两种总量来源互斥。记录模式可赋值 `total` 和 `pageSize`，`totalPages` 自动推导。每页条数为正整数，候选默认 10、20、50、100。空结果保留页码 1，禁用翻页和跳转。改变容量默认回第一页，`resetPageOnSizeChange: false` 保留当前页并修正越界。
+
+`layout` 按 `PaginationRegion` 数组顺序显示，还可加入 `summary`。记录模式默认显示总数，容量与跳转默认隐藏，可通过布局或开关启用。显式关闭优先。宽度不足会精简辅助区域。跳转按 Enter 或失焦提交，Esc 取消，非法字符恢复原值。
+
+容量改变时先调用 `onPageSizeChange(size)`，页码改变时调用 `onChange(page)`，最后一次性发出 `onPaginationChange(change: PaginationChange)`，包含 page、pageSize、total、totalPages 和 reason（page、pageSize 或 jump）。建议只在最后一个回调内发起查询。外部赋值不会触发这些回调。
+
+## 直接指定总页数
 
 ## 最小示例
 
@@ -68,7 +87,7 @@ const compactPager = new RenderPagination({
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `currentPage` | `number` | 必填 | 当前页。会归一化到 `1..totalPages`。 |
-| `totalPages` | `number` | 必填 | 总页数。小于 1 或无效值会归一化为 1。 |
+| `totalPages` | `number` | 页数模式必填 | 总页数。小于 1 或无效值会归一化为 1。 |
 | `maxVisiblePages` | `number` | `5` | 中间连续页码数量，下限为 3。 |
 | `showSummary` | `boolean` | `true` | 是否在右侧显示 `第 current / total 页` 摘要。 |
 | `disabled` | `boolean` | `false` | 是否禁用整个分页控件。禁用后不响应指针和键盘切页，并退出焦点顺序。 |
@@ -79,7 +98,7 @@ const compactPager = new RenderPagination({
 | API | 类型 / 返回值 | 说明 |
 | --- | --- | --- |
 | `currentPage` | `number` | 当前页。赋值会归一化并请求布局，不触发 `onChange`。 |
-| `totalPages` | `number` | 总页数。赋值会归一化，并夹取当前页。 |
+| `totalPages` | `number` | 页数模式可写，写入后会限制当前页范围。记录数模式由 total 和 pageSize 推导，直接赋值会抛出异常。 |
 | `disabled` | `boolean` | 整体禁用状态。设为 `true` 会释放焦点并清理 hover 状态。 |
 | `onChange` | `(page: number) => void` | 页码变化回调，可在构造后替换。 |
 | `isFocused` | `boolean` | 当前分页控件是否持有焦点。 |
