@@ -247,3 +247,35 @@ test('popup hover keeps its tooltip and hidden pressed content cannot click', as
   await page.mouse.move(860, 610)
   expect(errors).toEqual([])
 })
+
+test('a long dropdown reuses label widths and bounds its entrance damage', async ({ page }) => {
+  await page.goto('/')
+  await page.waitForFunction(() => !!(window as any).renderingUnderTest)
+  const result = await page.evaluate(() => {
+    const a = (window as any).renderingUnderTest
+    const manager = a.PopupManager.instance
+    const theme = a.ImGuiLightTheme
+    manager.setContextProvider(() => ({ theme, viewport: { width: 900, height: 650, dpr: 1 } }))
+    const ctx = document.createElement('canvas').getContext('2d')!
+    const popup = new a.DropdownPopup()
+    let reads = 0
+    const options = Array.from({ length: 5000 }, (_, i) => ({
+      value: String(i), get label() { reads++; return 'Item ' + i },
+    }))
+    popup.open({ anchor: { [a.GET_POPUP_ANCHOR_RECT]: () => ({ x: 120, y: 40, width: 180, height: 30 }) },
+      options, selectedValue: '0', searchable: false, maxVisibleItems: 10, onSelect() {}, onClose() {} })
+    try {
+      const paint = new a.PaintContext(ctx, theme)
+      popup.paint(paint)
+      const initial = reads
+      reads = 0
+      for (let i = 0; i < 12; i++) popup.paint(paint)
+      const damage = popup.entrancePaintBounds(manager.context)
+      return { initial, reads, width: damage?.width, height: damage?.height }
+    } finally { popup.close() }
+  })
+  expect(result.initial).toBeGreaterThanOrEqual(5000)
+  expect(result.reads).toBeLessThan(5000)
+  expect(result.width).toBeLessThan(900)
+  expect(result.height).toBeLessThan(650)
+})

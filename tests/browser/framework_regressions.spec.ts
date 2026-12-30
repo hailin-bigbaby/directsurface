@@ -1,6 +1,10 @@
+import { build } from 'esbuild'
 import assert from 'node:assert/strict'
 import { expect, test } from 'playwright/test'
 
+declare const layerTestApi: typeof import('../../src/rendering/compositor') &
+  typeof import('../../src/runtime/layer_manager') & typeof import('../../src/runtime/runtime_host') &
+  typeof import('../../src/layout/render_box') & typeof import('../../src/layout/render_flex')
 declare const renderingUnderTest: typeof import('../../src/index')
 
 test.beforeEach(async ({ page }) => {
@@ -1247,4 +1251,92 @@ test('browser control editing, tree navigation, disabled hints and pending grid 
  await page.evaluate(()=>{controlAudit.finish=null;controlAudit.grid.setSelectedRows([0])});await page.keyboard.press('ControlOrMeta+v');await page.waitForFunction(()=>typeof controlAudit.finish==='function')
  await page.evaluate(()=>{controlAudit.host.dispose();controlAudit.finish('Name\nLate')});await page.waitForTimeout(30);assert.equal(await page.evaluate(()=>controlAudit.rows[0].name),'Changed')
  await page.evaluate(()=>controlAudit.unbind());assert.deepEqual(errors,[])
+})
+
+// Exercise internal layer recovery without exposing it from the package.
+test.describe('Layer recovery', () => {
+  test.beforeEach(async ({ page }) => {
+    const bundle = await build({
+      stdin: { resolveDir: process.cwd(), contents: [
+        "export { Compositor } from './src/rendering/compositor'",
+        "export { LayerManager } from './src/runtime/layer_manager'",
+        "export { RuntimeHost } from './src/runtime/runtime_host'",
+        "export { RenderClip } from './src/layout/render_box'",
+        "export { RenderStackPanel } from './src/layout/render_flex'",
+      ].join('\n') },
+      write: false, bundle: true, format: 'iife', globalName: 'layerTestApi',
+    })
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text })
+  })
+
+  test('shared damage restores a clean backdrop and a failed nested clip cannot poison the next frame', async ({ page }) => {
+    const samples = await page.evaluate(() => {
+      const { Compositor, LayerManager } = layerTestApi
+      const canvas = document.createElement('canvas')
+      canvas.width = 120
+      canvas.height = 60
+      const compositor = new Compositor(canvas, 1.5)
+      const manager = new LayerManager(compositor)
+      let color = '#FFFFFF', dirty = false, fail = false
+      manager.registerLayer({ layer: 'main', shouldPaint: () => false, paint: ({ context }) => {
+        context.ctx.fillStyle = color
+        context.ctx.fillRect(0, 0, 80, 40)
+      } })
+      manager.registerPainter({ layer: 'main', shouldPaint: () => dirty,
+        dirtyRect: () => ({ x: 0, y: 0, width: 20, height: 20 }),
+        paint: ({ context }) => {
+          if (fail) {
+            context.save()
+            context.clipRect(0, 0, 1, 1)
+            throw Error('intentional failure')
+          }
+          context.ctx.fillStyle = '#FF0000'
+          context.ctx.fillRect(0, 0, 4, 4)
+        },
+      })
+      const frame = () => { manager.paintAll(); compositor.composite() }
+      const sample = (x: number) => Array.from(canvas.getContext('2d')!.getImageData(x, 3, 1, 1).data)
+      frame()
+      dirty = true
+      frame()
+      const changed = sample(3), backdrop = sample(15)
+      fail = true
+      let message = ''
+      try { frame() } catch (error) { message = (error as Error).message }
+      fail = dirty = false
+      color = '#00FF00'
+      frame()
+      return { changed, backdrop, message, recovered: sample(90) }
+    })
+    expect(samples).toEqual({ changed: [255, 0, 0, 255], backdrop: [255, 255, 255, 255],
+      message: 'intentional failure', recovered: [0, 255, 0, 255] })
+  })
+
+  test('retained transient pixels follow a changed rounded ancestor clip without a caret tick', async ({ page }) => {
+    const pixels = await page.evaluate(() => {
+      const { RenderClip, RenderStackPanel, RuntimeHost } = layerTestApi
+      const canvas = document.createElement('canvas')
+      const host = new RuntimeHost({ canvas, dpr: 1.5, getViewportSize: () => ({ width: 100, height: 80 }) })
+      try {
+        const child = new RenderStackPanel()
+        child.performTransientPaint = ({ ctx }) => {
+          ctx.fillStyle = '#ff0000'
+          ctx.fillRect(0, 0, 16, 16)
+        }
+        const root = new RenderClip(child)
+        host.addRoot(root)
+        host.setRootConstraints(root, { minWidth: 100, maxWidth: 100, minHeight: 80, maxHeight: 80 })
+        host.registerLayer({ layer: 'main', paint: ({ context }) => host.paintRoots(context),
+          shouldPaint: () => host.isLayerDirty('main') || host.hasDirtyPaintForRoot(root),
+          dirtyRect: () => host.getDirtyPaintRectForRoots([root]) })
+        child.markNeedsTransientPaint()
+        return [0, 40, 0].map(radius => {
+          root.cornerRadius = radius
+          host.renderFrame()
+          return canvas.getContext('2d')!.getImageData(4, 4, 1, 1).data[3]
+        })
+      } finally { host.dispose() }
+    })
+    expect(pixels).toEqual([255, 0, 255])
+  })
 })

@@ -4,9 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FocusManager } from '../core/focus_manager'
 import { InputComposer } from '../core/input_composer'
 import { PaintContext } from '../rendering/paint_context'
-import { DrawList } from '../rendering/draw_list'
 import { ImGuiDarkTheme } from '../theme/default_theme'
-import { TextMeasurer } from '../core/text_measurer'
 import { PopupManager } from '../core/popup_manager'
 import { RenderTreeGrid, type TreeGridNode } from './tree_grid'
 import type { GridColumnDef } from './grid_view'
@@ -85,84 +83,63 @@ describe('TreeGrid column replacement', () => {
 })
 
 describe('TreeGrid actions and state', () => {
-function createFlatRoots(count: number): TreeGridNode<DemoRow>[] {
-  return Array.from({ length: count }, (_, index) => ({
-    key: `flat-${index}`,
-    row: {
-      name: `项目 ${index}`,
-      code: `CODE-${index}`,
-      category: '项目',
-      count: index,
-      active: true,
-    },
-  }))
-}
+  function createFlatRoots(count: number): TreeGridNode<DemoRow>[] {
+    return Array.from({ length: count }, (_, index) => ({
+      key: `flat-${index}`,
+      row: {
+        name: `项目 ${index}`,
+        code: `CODE-${index}`,
+        category: '项目',
+        count: index,
+        active: true,
+      },
+    }))
+  }
 
-function layout<T extends Record<string, any>>(grid: RenderTreeGrid<T>, width = 360, height = 180): void {
-  grid.layout({ minWidth: 0, maxWidth: width, minHeight: 0, maxHeight: height }, false, { theme: ImGuiDarkTheme })
-}
+  function layout<T extends Record<string, any>>(grid: RenderTreeGrid<T>, width = 360, height = 180): void {
+    grid.layout({ minWidth: 0, maxWidth: width, minHeight: 0, maxHeight: height }, false, { theme: ImGuiDarkTheme })
+  }
 
-function paintTreeGrid<T extends Record<string, any>>(grid: RenderTreeGrid<T>, theme = ImGuiDarkTheme): string[] {
-  const textCalls: string[] = []
-  let fillStyle: unknown = ''
-  let strokeStyle: unknown = ''
-  const ctx = {
-    save: vi.fn(),
-    restore: vi.fn(),
-    beginPath: vi.fn(),
-    roundRect: vi.fn(),
-    rect: vi.fn(),
-    clip: vi.fn(),
-    fill: vi.fn(),
-    stroke: vi.fn(),
-    fillRect: vi.fn(),
-    strokeRect: vi.fn(),
-    fillText: vi.fn((value) => {
-      textCalls.push(String(value))
-    }),
-    measureText: vi.fn(text => ({ width: Array.from(String(text)).length * 8 }) as TextMetrics),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
-    closePath: vi.fn(),
-    arc: vi.fn(),
-    translate: vi.fn(),
-    scale: vi.fn(),
-    set fillStyle(value: unknown) { fillStyle = value },
-    get fillStyle() { return fillStyle as string },
-    set strokeStyle(value: unknown) { strokeStyle = value },
-    get strokeStyle() { return strokeStyle as string },
-    lineWidth: 1,
-  } as unknown as CanvasRenderingContext2D
-  grid.paint(new PaintContext(ctx, theme), { x: 0, y: 0 })
-  return textCalls
-}
+  function paintTreeGrid<T extends Record<string, any>>(grid: RenderTreeGrid<T>, theme = ImGuiDarkTheme): string[] {
+    const textCalls: string[] = []
+    let fillStyle: unknown = ''
+    let strokeStyle: unknown = ''
+    const ctx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      roundRect: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      fillText: vi.fn((value) => {
+        textCalls.push(String(value))
+      }),
+      measureText: vi.fn(text => ({ width: Array.from(String(text)).length * 8 }) as TextMetrics),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      closePath: vi.fn(),
+      arc: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      set fillStyle(value: unknown) { fillStyle = value },
+      get fillStyle() { return fillStyle as string },
+      set strokeStyle(value: unknown) { strokeStyle = value },
+      get strokeStyle() { return strokeStyle as string },
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D
+    grid.paint(new PaintContext(ctx, theme), { x: 0, y: 0 })
+    return textCalls
+  }
 
-function inputElement(): HTMLTextAreaElement {
-  const ta = document.getElementById('__ds_ui_input__') as HTMLTextAreaElement | null
-  if (!ta) throw new Error('InputComposer textarea was not created')
-  return ta
-}
-
-function headerClick(grid: RenderTreeGrid<DemoRow>, colIndex: number): void {
-  const viewport = (grid as any)._viewport
-  const x = viewport.cellX(grid.columns, grid.globalOffset.x, colIndex) + 20
-  ;(grid as any)._toggleSortAt(x)
-}
-
-function visibleNodeAt(grid: RenderTreeGrid<DemoRow>, index: number): TreeGridNode<DemoRow> {
-  const node = grid.getVisibleNodes()[index]
-  if (!node) throw new Error(`Missing visible tree node ${index}`)
-  return node
-}
-
-afterEach(() => {
-  PopupManager.instance.dispose()
-  InputComposer.instance.dispose()
-  FocusManager.disposeInstance()
-  vi.useRealTimers()
-  vi.unstubAllGlobals()
-  vi.restoreAllMocks()
-})
+  function visibleNodeAt(grid: RenderTreeGrid<DemoRow>, index: number): TreeGridNode<DemoRow> {
+    const node = grid.getVisibleNodes()[index]
+    if (!node) throw new Error(`Missing visible tree node ${index}`)
+    return node
+  }
 
   it('keeps keyboard actions on the clicked row when another row is selected', () => {
     const roots = createFlatRoots(3)
