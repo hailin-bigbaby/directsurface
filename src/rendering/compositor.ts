@@ -85,6 +85,12 @@ export class Compositor {
     return new PaintContext(this._getLayerContext(off))
   }
 
+  /** Reset the complete state stack, including clips, on the failed target only. */
+  resetLayer(layer: LayerName): void {
+    const canvas = this.layers.get(layer)
+    if (canvas) canvas.width = this.physicalWidth
+  }
+
   // 标记整层脏
   markDirty(layer: LayerName): void {
     this.dirtyRects.set(layer, null)

@@ -2173,6 +2173,10 @@ export type ResolvedGridCellStyleTokens = GridCellStyleTokens & {
   numberStepper: GridNumberStepperStyleTokens
 }
 
+export function gridStripeColor(theme: ResolvedTheme, background: Color): Color {
+  return lerpColor(background, theme.surfaceCanvas, 0.22)
+}
+
 function computeGridCellStyle(theme: ResolvedTheme): ResolvedGridCellStyleTokens {
   const selectedRowBg = selectionSurface(theme)
   const selectedRowText = resolveSelectionText(theme, selectedRowBg)
@@ -2244,7 +2248,7 @@ function computeGridCellStyle(theme: ResolvedTheme): ResolvedGridCellStyleTokens
     },
     selectedBg: selectedRowBg,
     hoveredRowBg: theme.stateHoverOverlay,
-    stripeBg: lerpColor(theme.surfaceDataBody, theme.surfaceCanvas, 0.22),
+    stripeBg: gridStripeColor(theme, theme.surfaceDataBody),
     focusedRowBorder: theme.focusBorder,
     cellErrorBorder: theme.accentDanger,
     rowSeparator: theme.borderData,
@@ -2388,21 +2392,27 @@ export interface SplitterStyleTokens {
 }
 
 function computeSplitterStyle(theme: ResolvedTheme): SplitterStyleTokens {
+  // Resolve the structural edge once, against the content plane rather than
+  // whatever happens to show through the gap between the two children.
+  const high = theme.contrastMode === 'high'
+  const structural = ensureContrastColor(high ? theme.textPrimary : theme.borderPanel,
+    theme.surfaceContent, high ? 3 : 1.35, theme.surfaceCanvas)
+  const track = high ? structural : compositeColor(theme.borderData, theme.surfaceContent)
   return {
     subtle: {
       hitSize: 7, hoverSize: 2, pressedSize: 3,
       line: {
-        normalBg: theme.borderSubtle,
+        normalBg: structural,
         hoveredBg: theme.accentPrimary,
         pressedBg: theme.focusBorder,
-        disabledBg: lerpColor(theme.borderSubtle, theme.surfaceContent, 0.45),
+        disabledBg: high ? structural : lerpColor(structural, theme.surfaceContent, 0.45),
       },
     },
     barBg: {
-      normalBg: theme.borderData,
+      normalBg: track,
       hoveredBg: theme.scrollbarGrabHovered,
       pressedBg: theme.focusBorder,
-      disabledBg: lerpColor(theme.borderSubtle, theme.surfaceContent, 0.45),
+      disabledBg: high ? track : lerpColor(track, theme.surfaceContent, 0.45),
     },
     gripText: {
       text: theme.textDisabled,
@@ -2835,7 +2845,7 @@ export interface DividerStyleTokens {
 
 function computeDividerStyle(theme: ResolvedTheme): DividerStyleTokens {
   return {
-    color: theme.borderSubtle,
+    color: theme.contrastMode === 'high' ? theme.borderDataStrong : theme.borderSubtle,
     thickness: 1,
     inset: Math.max(4, Math.round(theme.framePadding * 0.75)),
   }
@@ -3010,7 +3020,7 @@ function computeChipStyle(theme: ResolvedTheme): ChipStyleTokens {
     fontFamily: theme.fontFamily,
     height: Math.max(20, theme.controlHeight - 1),
     paddingX: Math.max(8, theme.framePadding + 2),
-    radius: polished ? resolveThemeRadius(theme).md : Math.max(10, Math.round(theme.controlHeight / 2)),
+    radius: resolveThemeRadius(theme).md,
     closeIconSize: Math.max(10, (Math.max(11, theme.fontSize - 1)) * 0.78),
     closeGap: 4,
     borderWidth: 1,
@@ -3085,7 +3095,7 @@ function computeBadgeStyle(theme: ResolvedTheme): BadgeStyleTokens {
     base: Color,
     subtleText: Color,
     subtleBg: Color,
-    subtleBorder = lerpColor(base, theme.borderSubtle, 0.22),
+    subtleBorder = theme.contrastMode === 'high' ? theme.borderControl : { ...subtleText, a: .25 },
     preferredFilledText = theme.textOnAccent,
   ): BadgeStatusStyleTokens => ({
     subtleBg,
@@ -3105,13 +3115,12 @@ function computeBadgeStyle(theme: ResolvedTheme): BadgeStyleTokens {
     minWidth: Math.max(18, theme.fontSize + theme.framePadding * 2 - 4),
     dotSize: deriveComponentPolicy(theme).metrics.badgeDotSize,
     paddingX: Math.max(6, theme.framePadding + 1),
-    radius: deriveComponentPolicy(theme).panel === 'elevated'
-      ? resolveThemeRadius(theme).md : Math.max(9, Math.round((theme.fontSize + theme.framePadding * 2) / 2)),
+    radius: resolveThemeRadius(theme).md,
     borderWidth: 1,
     statuses: {
       normal: {
         subtleBg: lerpColor(normalBg, theme.surfacePanel, 0.18),
-        subtleBorder: theme.borderSubtle,
+        subtleBorder: theme.contrastMode === 'high' ? theme.borderSubtle : { ...theme.textSecondary, a: .25 },
         subtleText: theme.textSecondary,
         filledBg: normalBg,
         filledBorder: theme.borderControl,
@@ -3135,7 +3144,7 @@ function computeBadgeStyle(theme: ResolvedTheme): BadgeStyleTokens {
   }
 }
 
-export type BorderBackground = 'panel' | 'muted' | 'selected' | 'primary'
+export type BorderBackground = 'panel' | 'content' | 'muted' | 'selected' | 'primary'
 
 export interface BorderStyleTokens {
   backgroundColor: Color
@@ -3154,6 +3163,8 @@ function computeBorderStyle(theme: ResolvedTheme, background: BorderBackground =
     borderWidth: 1,
   }
   switch (background) {
+    case 'content':
+      return { ...base, backgroundColor: theme.surfaceContent }
     case 'muted':
       return {
         ...base,

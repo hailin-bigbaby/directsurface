@@ -34,6 +34,134 @@ function screenContext(): CanvasRenderingContext2D {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('Partial repaint boundaries', () => {
+  it('discards a failed target state stack without resetting unrelated layers', () => {
+    const reset: TestOffscreenCanvas[] = []
+    const created: TestOffscreenCanvas[] = []
+    class TrackedCanvas extends TestOffscreenCanvas {
+      constructor(width: number, height: number) {
+        super(width, height)
+        created.push(this)
+        Object.defineProperty(this, 'width', { set: (next: number) => {
+          expect(next).toBe(width)
+          reset.push(this)
+        } })
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', TrackedCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = () => screenContext()
+    const compositor = new Compositor(canvas, 1.5)
+    const before = compositor.getContext('main').ctx
+    compositor.resetLayer('main')
+    expect(reset).toEqual([created[compositor.getLayerOrder().indexOf('main')]])
+    expect(compositor.getContext('main').ctx).toBe(before)
+    expect(before.setTransform).toHaveBeenLastCalledWith(1.5, 0, 0, 1.5, 0, 0)
+  })
+
+  it('registers and unregisters runtime layers', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => screenContext())
+    const compositor = new Compositor(canvas)
+
+    compositor.registerLayer('popup')
+
+    expect(compositor.getLayerOrder()).toEqual(['background', 'main', 'transient', 'overlay', 'tooltip', 'popup'])
+
+    compositor.unregisterLayer('popup')
+
+    expect(compositor.getLayerOrder()).toEqual(['background', 'main', 'transient', 'overlay', 'tooltip'])
+  })
+
+  it('keeps dynamic layers across resize', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => screenContext())
+    const compositor = new Compositor(canvas)
+
+    compositor.registerLayer('popup')
+    compositor.resize(320, 240)
+    const ctx = compositor.getContext('popup').ctx as unknown as ReturnType<TestOffscreenCanvas['getContext']>
+
+    expect(compositor.getLayerOrder()).toContain('popup')
+    expect(ctx).toBeTruthy()
+  })
+
+  it('keeps logical coordinates while resizing backing stores by dpr', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => screenContext())
+    const compositor = new Compositor(canvas)
+
+    compositor.registerLayer('popup')
+    compositor.resize(320, 240, 2)
+    compositor.getContext('popup')
+
+    const popupLayer = (compositor as any).layers.get('popup') as TestOffscreenCanvas
+
+    expect(canvas.width).toBe(640)
+    expect(canvas.height).toBe(480)
+    expect(popupLayer.width).toBe(640)
+    expect(popupLayer.height).toBe(480)
+    expect(popupLayer.ctx.setTransform).toHaveBeenCalledWith(2, 0, 0, 2, 0, 0)
+  })
+
+  it('falls back to document canvas layers when OffscreenCanvas is unavailable', () => {
+    vi.stubGlobal('OffscreenCanvas', undefined)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => screenContext())
+    const createElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(tagName => {
+      const element = createElement(tagName)
+      if (tagName === 'canvas') {
+        ;(element as any).getContext = vi.fn(() => screenContext())
+      }
+      return element
+    })
+
+    const compositor = new Compositor(canvas)
+    compositor.resize(320, 240, 2)
+    const layers = [...(compositor as any).layers.values()] as HTMLCanvasElement[]
+
+    expect(layers).toHaveLength(compositor.getLayerOrder().length)
+    expect(layers.every(layer => layer instanceof HTMLCanvasElement)).toBe(true)
+    expect(layers.every(layer => layer.width === 640 && layer.height === 480)).toBe(true)
+    expect(compositor.getContext('main').ctx).toBeTruthy()
+  })
+
+  it('skips screen composite work when no layer is dirty', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    const screen = screenContext()
+    ;(canvas as any).getContext = vi.fn(() => screen)
+    const compositor = new Compositor(canvas)
+
+    compositor.composite()
+    vi.clearAllMocks()
+
+    compositor.composite()
+
+    expect(screen.clearRect).not.toHaveBeenCalled()
+    expect(screen.drawImage).not.toHaveBeenCalled()
+  })
+
+  it('composites only the union dirty rect when layers report partial damage', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    const screen = screenContext()
+    ;(canvas as any).getContext = vi.fn(() => screen)
+    const compositor = new Compositor(canvas)
+
+    compositor.composite()
+    vi.clearAllMocks()
+
+    compositor.markDirtyRect('main', { x: 10, y: 6, width: 20, height: 12 })
+    compositor.composite()
+
+    expect(screen.clearRect).toHaveBeenCalledWith(10, 6, 20, 12)
+    expect(screen.rect).toHaveBeenCalledWith(10, 6, 20, 12)
+    expect(screen.drawImage).toHaveBeenCalledTimes(compositor.getLayerOrder().length)
+  })
   it.each([1, 1.25, 1.5, 2, 3])('keeps damage alignment idempotent at DPR %s', dpr => {
     vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
     const canvas = document.createElement('canvas')

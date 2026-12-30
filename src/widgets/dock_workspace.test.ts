@@ -562,7 +562,7 @@ describe('DockWindowManager', () => {
     expect(manager.isDraggingWindow(record.window)).toBe(true)
     expect(manager.dropTarget).not.toBeNull()
 
-    owner.flushPaint(createPaintContext().context)
+    owner.paintWithRequestTracking(() => record.window.paint(createPaintContext().context.setTheme(owner.theme), record.window.globalOffset))
     const draggedBounds = { ...record.window.paintBounds }
 
     record.window.onPointerCancel({ pointerId: 1, position: { x: 90, y: 80 }, type: 'cancel' })

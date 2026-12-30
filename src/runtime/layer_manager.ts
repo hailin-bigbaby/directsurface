@@ -9,17 +9,16 @@ export interface LayerPaintScope {
 
 export type LayerPaintTimings = Record<LayerName, number>
 
-export interface LayerRegistration {
-  layer: LayerName
+export interface LayerRegistration extends Omit<LayerPainterRegistration, 'paint'> {
   clear?: boolean
   paint?: (scope: LayerPaintScope) => void
-  shouldPaint?: () => boolean
-  dirtyRect?: () => DirtyRect | undefined
 }
 
 export interface LayerPainterRegistration {
   layer: LayerName
   paint: (scope: LayerPaintScope) => void
+  /** Requests damage. On a cleared layer every contributor must replay inside
+   * the damage clip, even when it did not request this frame. */
   shouldPaint?: () => boolean
   dirtyRect?: () => DirtyRect | undefined
 }
@@ -122,13 +121,15 @@ export class LayerManager {
         this._layers.set(layer, { clear: true })
       }
       const registration = this._layers.get(layer)!
+      const replay = registration.clear || registration.rebuild
       let layerDirty = this._dirtyLayers.get(layer)
       const explicitlyDirty = layerDirty !== undefined
       const painters: LayerPainterRegistration[] = []
       for (const painter of this._painters) {
         if (painter.layer !== layer) continue
         const requested = painter.shouldPaint?.()
-        if (requested === false) continue
+        // Only accumulating layers retain clean painters' pixels.
+        if (!replay && requested === false) continue
         painters.push(painter)
         if (requested !== true || layerDirty === null) continue
         const painterDirty = painter.dirtyRect?.()
@@ -148,7 +149,7 @@ export class LayerManager {
         continue
       }
       try {
-        if (registration.clear || registration.rebuild) this._compositor.clearLayer(layer, paintRect)
+        if (replay) this._compositor.clearLayer(layer, paintRect)
         registration.rebuild = false
         const context = this._compositor.getContext(layer)
         for (const painter of painters) {
@@ -167,9 +168,14 @@ export class LayerManager {
           }
         }
       } catch (error) {
-        if (!registration.clear) registration.rebuild = true
-        if (layerDirty === null) this.markDirty(layer)
-        else this.markDirtyRect(layer, layerDirty)
+        // A throwing painter can leave an unknown number of nested clips.
+        // setTransform/clearRect cannot undo those. Rebuild on the next
+        // requested frame, without retrying a failed painter in a tight loop.
+        if (this._layers.get(layer) === registration) {
+          registration.rebuild = true
+          this.markDirty(layer)
+          this._compositor.resetLayer(layer)
+        }
         throw error
       }
       if (!this._layers.has(layer)) continue

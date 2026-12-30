@@ -27,6 +27,7 @@ import { PopupManager } from './popup_manager'
 import { FocusManager } from './focus_manager'
 import { RenderBorder } from '../widgets/border'
 import { RenderCanvas } from '../layout/render_anchor'
+import { RenderClip } from '../layout/render_box'
 
 const constraints: BoxConstraints = {
   minWidth: 0,
@@ -606,9 +607,79 @@ expect(onNeedPaint).toHaveBeenCalledTimes(1)
     })
   })
 
+  it('includes ancestor damage when a descendant already marked it paint-dirty', () => {
+    const onNeedPaint = vi.fn()
+    const owner = new PipelineOwner({ onNeedPaint })
+    const root = new TestNode()
+    const child = new TestNode()
+    root.addChild(child)
+    root.attach(owner)
+    root.layout(constraints)
+    root.paint(createPaintContext(), root.globalOffset)
+    child.paint(createPaintContext(), child.globalOffset)
+    owner.clearPaintRequests()
+    onNeedPaint.mockClear()
+    child.size = { width: 10, height: 10 }
+
+    child.markNeedsPaint()
+    expect(root.needsPaint).toBe(true)
+    root.markNeedsPaint()
+    root.markNeedsPaint()
+
+    expect(owner.getDirtyPaintRectInSubtree(root)).toEqual(root.paintBounds)
+    expect(owner.debugPaintState().paintCount).toBe(2)
+    expect(onNeedPaint).toHaveBeenCalledTimes(1)
+  })
+
+  it('resubmits paint after an unpainted dirty request was consumed', () => {
+    const onNeedPaint = vi.fn()
+    const owner = new PipelineOwner({ onNeedPaint })
+    const root = new TestNode()
+    root.attach(owner)
+    root.layout(constraints)
+    root.paint(createPaintContext(), root.globalOffset)
+    owner.clearPaintRequests()
+    onNeedPaint.mockClear()
+    root.markNeedsPaint()
+    owner.clearPaintRequests()
+    expect(root.needsPaint).toBe(true)
+
+    root.markNeedsPaint()
+
+    expect(owner.hasDirtyPaintInSubtree(root)).toBe(true)
+    expect(owner.getDirtyPaintRectInSubtree(root)).toEqual(root.paintBounds)
+    expect(onNeedPaint).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['main', 'transient'] as const)('keeps damage queued during a tracked %s replay', layer => {
+    const owner = new PipelineOwner()
+    const node = new TestNode()
+    node.attach(owner)
+    node.layout(constraints)
+    const first = { x: 1, y: 2, width: 3, height: 4 }
+    const next = { x: 40, y: 30, width: 8, height: 9 }
+    const request = (rect: typeof first) => layer === 'main'
+      ? node.markNeedsPaint(rect) : node.markNeedsTransientPaint(rect)
+    const paint = vi.spyOn(node, layer === 'main' ? 'performPaint' : 'performTransientPaint')
+      .mockImplementationOnce(() => request(next))
+    request(first)
+    const replay = () => owner.paintWithRequestTracking(() => {
+      if (layer === 'main') node.paint(createPaintContext(), node.globalOffset)
+      else owner.replayTransientPaint(createPaintContext())
+    })
+    replay()
+    expect(paint).toHaveBeenCalledTimes(1)
+    // Until the replay succeeds the owner conservatively unions both requests.
+    expect(layer === 'main' ? owner.getDirtyPaintRectInSubtree(node) : owner.getTransientPaintRect())
+      .toEqual({ x: 1, y: 2, width: 47, height: 37 })
+    replay()
+    expect(paint).toHaveBeenCalledTimes(2)
+    expect(layer === 'main' ? owner.hasDirtyPaintInSubtree(node) : owner.hasTransientPaint()).toBe(false)
+  })
+
   it('inherits nested content clips during independent transient replay and restores after failure', () => {
     class ClippedNode extends TestNode {
-      override get animationContentClip() { return { ...this.globalOffset, width: 80, height: 40 } }
+      override getContentClip() { return { ...this.globalOffset, width: 80, height: 40 } }
     }
     const outer = new ClippedNode(), inner = new ClippedNode(), caret = new TestNode()
     outer.addChild(inner); inner.addChild(caret)
@@ -628,7 +699,7 @@ expect(onNeedPaint).toHaveBeenCalledTimes(1)
 
   it('keeps a content clip off its adorners while retaining an outer viewport clip', () => {
     class ClipNode extends TestNode {
-      override get animationContentClip() { return { ...this.globalOffset, width: 80, height: 40 } }
+      override getContentClip() { return { ...this.globalOffset, width: 80, height: 40 } }
     }
     class AdornedNode extends ClipNode {
       adorner = new TestNode()
@@ -643,6 +714,48 @@ expect(onNeedPaint).toHaveBeenCalledTimes(1)
     expect(paint).toHaveBeenCalledOnce()
     expect(context.ctx.rect).toHaveBeenCalledTimes(1)
     expect(context.ctx.rect).toHaveBeenCalledWith(10, 20, 80, 40)
+  })
+
+  it('replays the same nested rounded geometry for a caret and leaves host adorners outside its inner clip', () => {
+    const caret = new RenderText('x'), adorner = new RenderText('a')
+    const frame = new RenderBorder({ child: caret, borderWidth: 2, cornerRadius: 14 })
+    frame.addAdorner(adorner)
+    const root = new RenderClip({ child: frame, cornerRadius: 20 })
+    root.offset = { x: 6, y: 8 }
+    root.layout({ ...constraints, minWidth: 100, minHeight: 50 })
+    const context = createPaintContext()
+    const paint = vi.spyOn(caret, 'performTransientPaint')
+    caret.paintTransient(context, caret.globalOffset)
+    expect(paint).toHaveBeenCalledOnce()
+    expect(context.ctx.roundRect).toHaveBeenCalledWith(8, 10, 96, 46, 12)
+    expect(context.ctx.roundRect).toHaveBeenCalledWith(6, 8, 100, 50, 20)
+    expect(context.ctx.save).toHaveBeenCalledOnce()
+    expect(context.ctx.restore).toHaveBeenCalledOnce()
+    vi.mocked(context.ctx.roundRect).mockClear()
+    adorner.paintTransient(context, adorner.globalOffset)
+    expect(context.ctx.roundRect).toHaveBeenCalledOnce()
+    expect(context.ctx.roundRect).toHaveBeenCalledWith(6, 8, 100, 50, 20)
+    frame.borderWidth = 0
+    expect(caret.getParentContentClip()).toEqual({ x: 6, y: 8, width: 100, height: 50, radius: 14 })
+    frame.cornerRadius = 0
+    expect(caret.getParentContentClip()).toBeUndefined()
+    root.dispose()
+  })
+
+  it('balances nested clips on a child paint exception and skips empty transient bounds', () => {
+    const child = new RenderText('x')
+    const root = new RenderClip({ child, cornerRadius: 10 })
+    root.layout(constraints)
+    const context = createPaintContext()
+    vi.spyOn(child, 'performPaint').mockImplementation(() => { throw Error('child') })
+    expect(() => root.paint(context, root.globalOffset)).toThrow('child')
+    expect(context.ctx.save).toHaveBeenCalledOnce()
+    expect(context.ctx.restore).toHaveBeenCalledOnce()
+    const caret = vi.spyOn(child, 'performTransientPaint')
+    root.size = { width: 0, height: 10 }
+    child.paintTransient(context, child.globalOffset)
+    expect(caret).not.toHaveBeenCalled()
+    root.dispose()
   })
 
   it('skips transient drawing from inactive tab-like children even when their visible flag is true', () => {

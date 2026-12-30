@@ -53,6 +53,10 @@ export function resolveHairlineWidth(ctx: CanvasRenderingContext2D, width: numbe
   if (!Number.isFinite(width) || width <= 0) return width
   if (!axes) return width
   const scale = Math.min(Math.abs(axes.x.scale), Math.abs(axes.y.scale))
+  return hairlineWidth(width, scale)
+}
+
+function hairlineWidth(width: number, scale: number): number {
   if (!Number.isFinite(scale) || scale <= 0) return width
   // On Windows 125% / 150% fractional DPR, nominal 1px borders become blurry 1.25px / 1.5px strokes.
   // Snap thin strokes (<= 1px) to an exact integer physical pixel count so borders stay razor-sharp.
@@ -61,6 +65,31 @@ export function resolveHairlineWidth(ctx: CanvasRenderingContext2D, width: numbe
     return physical / scale
   }
   return width
+}
+
+/** Snap the cross-axis thickness separately from the two ends of a separator.
+ * The paint envelope (including hover feedback) is bounded by the supplied box. */
+export function snapBoundaryToPixels(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number,
+  horizontal: boolean, thickness: number, position: number, axes = pixelAxes(ctx)) {
+  if (!(w > 0 && h > 0 && thickness > 0) || !Number.isFinite(x + y + w + h + thickness + position)) return
+  const rect = snapRectToPixels(ctx, x, y, w, h, axes)
+  if (rect.w <= 0 || rect.h <= 0) return
+  const extent = horizontal ? rect.h : rect.w
+  const scale = axes && Math.abs(horizontal ? axes.y.scale : axes.x.scale)
+  let size = thickness
+  if (scale) size = thickness <= 1 ? hairlineWidth(thickness, scale) : Math.max(1, Math.round(thickness * scale)) / scale
+  size = Math.min(extent, size)
+  const start = horizontal ? rect.y : rect.x
+  const ideal = (horizontal ? y : x) + position - start - size / 2
+  const edge = start + Math.max(0, Math.min(extent - size, scale ? Math.round(ideal * scale) / scale : ideal))
+  if (horizontal) {
+    rect.y = edge
+    rect.h = size
+  } else {
+    rect.x = edge
+    rect.w = size
+  }
+  return rect
 }
 
 export function snapStrokeRectToPixels(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, width: number, axes = pixelAxes(ctx)) {

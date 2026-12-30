@@ -5,6 +5,7 @@ import { RenderSpacer } from '../layout/render_flex'
 import { PaintContext } from '../rendering/paint_context'
 import { deriveBorderStyle } from '../theme/component_styles'
 import { ImGuiLightTheme } from '../theme/default_theme'
+import { GraphiteDarkTheme, SilverLightTheme } from '../theme/modern_theme'
 import { colorToCSS } from '../theme/theme'
 import { RenderBorder } from './border'
 
@@ -117,6 +118,7 @@ describe('RenderBorder', () => {
 
   it('clips accent stripe to the rounded border shape', () => {
     const border = new RenderBorder({
+      child: new FixedBox(80, 30),
       background: 'selected',
       minWidth: 120,
       minHeight: 44,
@@ -213,6 +215,41 @@ describe('RenderBorder', () => {
 
 
 describe('Border content and adorners', () => {
+  it('resolves the content role on theme changes and identifies material surfaces', () => {
+    const child = new FixedBox(80, 30)
+    const border = new RenderBorder({ background: 'content', child, material: 'glass' })
+    border.layout({ minWidth: 80, maxWidth: 80, minHeight: 30, maxHeight: 30 })
+    const { context } = createPaintContext()
+    for (const theme of [SilverLightTheme, GraphiteDarkTheme]) {
+      context.setTheme(theme)
+      const paint = vi.spyOn(child, 'performTransientPaint').mockImplementation(c => {
+        expect(c.surface.kind).toBe('composed')
+        expect(c.surface.background).toBe(theme.surfaceContent)
+      })
+      child.paintTransient(context, child.globalOffset)
+      expect(paint).toHaveBeenCalledOnce()
+      paint.mockRestore()
+      expect(context.surface.kind).toBe('solid')
+    }
+    border.dispose()
+  })
+
+  it('uses the current paint theme for both child painting and independent caret replay', () => {
+    const child = new FixedBox(80, 30)
+    const border = new RenderBorder({ child })
+    border.attach(new PipelineOwner({}, { ...ImGuiLightTheme, frameRounding: 2 }))
+    border.layout({ minWidth: 80, maxWidth: 80, minHeight: 30, maxHeight: 30 })
+    const { context, ctx } = createPaintContext()
+    const origin = { x: 0, y: 0 }
+    border.paint(context, origin)
+    const inner = vi.mocked(ctx.roundRect).mock.calls.find(([x]) => x === 1)
+    expect(inner).toBeDefined()
+    vi.mocked(ctx.roundRect).mockClear()
+    child.paintTransient(context, origin)
+    expect(vi.mocked(ctx.roundRect).mock.calls).toEqual([inner])
+    border.dispose()
+  })
+
   it('paints the frame after clipped content and before un-clipped adorners', () => {
     const order: string[] = []
     const child = new FixedBox(80, 30)
@@ -232,13 +269,47 @@ describe('Border content and adorners', () => {
     border.dispose()
   })
 
-  it('preserves borderless content painting without adding a clip', () => {
-    const border = new RenderBorder({ child: new FixedBox(80, 30), borderWidth: 0 })
+  it('keeps the square borderless path free of clips', () => {
+    const border = new RenderBorder({ child: new FixedBox(80, 30), borderWidth: 0, cornerRadius: 0 })
     border.layout({ minWidth: 80, maxWidth: 80, minHeight: 30, maxHeight: 30 })
     const painted = createPaintContext()
     border.paint(painted.context, { x: 0, y: 0 })
     expect(painted.ctx.clip).not.toHaveBeenCalled()
     expect(painted.strokeStyles).toEqual([])
+    border.dispose()
+  })
+
+  it('clips a rounded surface even without a stroke and restores before adorners', () => {
+    const child = new FixedBox(80, 30)
+    const border = new RenderBorder({ child, borderWidth: 0, cornerRadius: 10 })
+    const adorner = new FixedBox(10, 10)
+    border.addAdorner(adorner)
+    border.layout({ minWidth: 80, maxWidth: 80, minHeight: 30, maxHeight: 30 })
+    const { context, ctx, strokeStyles } = createPaintContext()
+    const order: string[] = []
+    vi.mocked(ctx.clip).mockImplementation(() => { order.push('clip') })
+    vi.spyOn(child, 'performPaint').mockImplementation(() => { order.push('child') })
+    vi.spyOn(adorner, 'performPaint').mockImplementation(() => { order.push('adorner') })
+    vi.mocked(ctx.restore).mockImplementation(() => { if (order.length) order.push('restore') })
+    border.paint(context, { x: 4, y: 9 })
+    expect(order).toEqual(['clip', 'child', 'restore', 'adorner'])
+    expect(strokeStyles).toEqual([])
+    expect(border.getContentClip({ x: 4, y: 9 })).toEqual({ x: 4, y: 9, width: 80, height: 30, radius: 10 })
+    expect(adorner.getParentContentClip()).toBeUndefined()
+    border.dispose()
+  })
+
+  it('clamps radius, stroke and accent in a tiny surface with no inner area', () => {
+    const child = new FixedBox(4, 4)
+    const border = new RenderBorder({ child, borderWidth: 40, cornerRadius: 90, accentWidth: 30, accentSide: 'right' })
+    border.layout({ minWidth: 4, maxWidth: 4, minHeight: 4, maxHeight: 4 })
+    const { context, ctx } = createPaintContext()
+    const paint = vi.spyOn(child, 'performPaint')
+    border.paint(context, { x: 0, y: 0 })
+    expect(ctx.roundRect).toHaveBeenCalledWith(0, 0, 4, 4, 2)
+    expect(ctx.fillRect).toHaveBeenCalledWith(0, 0, 4, 4)
+    expect(paint).not.toHaveBeenCalled()
+    expect(border.getContentClip()).toMatchObject({ width: 0, height: 0, radius: 0 })
     border.dispose()
   })
 })

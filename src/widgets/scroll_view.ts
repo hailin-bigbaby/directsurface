@@ -303,8 +303,8 @@ export class RenderScrollViewer extends RenderScrollBox implements InteractiveRe
     return this._viewport.showHBar
   }
 
-  override get animationContentClip() {
-    return { ...this.globalOffset, width: this._viewW, height: this._viewH }
+  override getContentClip(origin = this.globalOffset) {
+    return { ...origin, width: this._viewW, height: this._viewH }
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
@@ -314,17 +314,16 @@ export class RenderScrollViewer extends RenderScrollBox implements InteractiveRe
     const { width: w, height: h } = this.size
 
     // 裁剪内容区域
-    const clipW = w - (this._showVBar ? this.scrollBarSize : 0)
-    const clipH = h - (this._showHBar ? this.scrollBarSize : 0)
-    dl.pushClip(x, y, clipW, clipH)
-
+    const clip = this.getContentClip(offset)
     const child = this.child
+    context.save()
     try {
-      if (child) withPaintClip(context, { x, y, width: clipW, height: clipH }, () => {
+      context.clipContent(clip)
+      if (child) withPaintClip(context, clip, () => {
         child.paint(context, { x: x + child.offset.x, y: y + child.offset.y })
       })
     } finally {
-      dl.popClip()
+      context.restore()
     }
 
     // 垂直滚动条

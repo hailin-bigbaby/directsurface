@@ -283,17 +283,13 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
     }
     if (this.variant === 'subtle' || slim) {
       const horizontal = this.direction === 'horizontal'
-      const extent = horizontal ? w : h
-      const active = this.isFocusVisible || state === 'pressed'
-      const thickness = Math.min(extent, active ? s.subtle.pressedSize : state === 'hovered' ? s.subtle.hoverSize : 1)
-      if (slim && this.variant !== 'subtle') {
-        if (horizontal) dl.fillRect(x + first, y, bar, h, context.theme.surfaceNav, 0)
-        else dl.fillRect(x, y + first, w, bar, context.theme.surfaceNav, 0)
-      }
-      const start = Math.min(extent - thickness, Math.max(0, Math.round(first + (bar - thickness) / 2)))
+      const active = !this.isDisabled && (this.isFocusVisible || state === 'pressed')
+      const thickness = active ? s.subtle.pressedSize : state === 'hovered' ? s.subtle.hoverSize : 1
+      // A 1 DIP slot can occupy two physical pixels while the hairline occupies one.
+      const track = this.variant !== 'subtle' ? context.theme.surfaceNav
+        : context.surface.kind === 'solid' ? context.surface.background : undefined
       const color = resolveBgColor(s.subtle.line, active ? 'pressed' : state)
-      if (horizontal) dl.fillRect(x + start, y, thickness, h, color, 0)
-      else dl.fillRect(x, y + start, w, thickness, color, 0)
+      dl.boundary(x, y, w, h, horizontal ? 'vertical' : 'horizontal', color, thickness, first + bar / 2, bar, track)
       return
     }
     if (this.direction === 'horizontal') {
@@ -302,7 +298,7 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
       if (this.isFocused && !this.isDisabled) {
         paintFocusRing(dl, context.theme.focusBorder, sx - 1, y, bar + 2, h, 0)
       }
-      if (this._interaction.isHovered || this._dragging) {
+      if (bar >= 4 && h >= 16 && (this._interaction.isHovered || this._dragging)) {
         const cx = sx + bar / 2
         for (let i = -1; i <= 1; i++) {
           dl.fillCircle(cx, y + h / 2 + i * 6, 2, gripColor)
@@ -314,7 +310,7 @@ export class RenderSplitter extends FocusableControl implements InteractiveRende
       if (this.isFocused && !this.isDisabled) {
         paintFocusRing(dl, context.theme.focusBorder, x, sy - 1, w, bar + 2, 0)
       }
-      if (this._interaction.isHovered || this._dragging) {
+      if (bar >= 4 && w >= 16 && (this._interaction.isHovered || this._dragging)) {
         const cy = sy + bar / 2
         for (let i = -1; i <= 1; i++) {
           dl.fillCircle(x + w / 2 + i * 6, cy, 2, gripColor)

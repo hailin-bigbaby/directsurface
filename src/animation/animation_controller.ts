@@ -117,70 +117,68 @@ export class AnimationController {
     this._targetValue = target
     this._startValue = this._value
     this._startTime = undefined
-    this._setStatus(status)
+    const generation = this._generation
+    try {
+      this._setStatus(status)
+      if (generation !== this._generation) return
 
-    if (this._duration <= 0 || (!this._clock && typeof requestAnimationFrame !== 'function')) {
-      this._value = target
-      this._notifyListeners()
-      this._setStatus(statusForValue(target))
-      return
+      if (this._duration <= 0 || (!this._clock && typeof requestAnimationFrame !== 'function')) {
+        this._value = target
+        this._notifyListeners()
+        if (generation === this._generation) this._setStatus(statusForValue(target))
+        return
+      }
+
+      if (this._clock) {
+        const unsubscribe = this._clock.subscribe(elapsed => this._advance(elapsed, generation))
+        if (generation === this._generation) this._clockDisposer = unsubscribe
+        else unsubscribe()
+      } else {
+        this._scheduleFrame(generation)
+      }
+    } catch (error) {
+      if (generation === this._generation) this.stop()
+      throw error
     }
-
-    this._tick()
   }
 
-  private _tick(): void {
-    if (this._clock) {
-      const generation = this._generation
-      this._clockDisposer = this._clock.subscribe(elapsed => {
-        if (generation !== this._generation) return
-        try {
-          const rawT = this._duration <= 0 ? 1 : Math.min(elapsed / this._duration, 1)
-          this._value = rawT >= 1 ? this._targetValue!
-            : this._startValue! + (this._targetValue! - this._startValue!) * this._curve(rawT)
-          this._onTick?.()
-          if (generation !== this._generation) return
-          this._notifyListeners()
-          if (generation !== this._generation) return
-          if (rawT >= 1) {
-            this._clockDisposer?.()
-            this._clockDisposer = undefined
-            this._setStatus(statusForValue(this._value))
-          }
-        } catch (error) {
-          if (generation === this._generation) this.stop()
-          throw error
-        }
-      })
-      return
-    }
+  private _scheduleFrame(generation: number): void {
     this._onTick?.()
-    const rafId = requestAnimationFrame((now) => {
-      if (this._rafId !== rafId) return
-      if (this._startTime === undefined) this._startTime = now
-
-      const elapsed = now - this._startTime
-      const rawT = this._duration <= 0 ? 1 : Math.min(elapsed / this._duration, 1)
-      const curvedT = this._curve(rawT)
-
-      const start = this._startValue!
-      const end = this._targetValue!
-      this._value = start + (end - start) * curvedT
-
-      this._notifyListeners()
-      if (this._rafId !== rafId) return
-
-      if (rawT < 1) {
-        this._onTick?.()
-        this._tick()
-      } else {
-        this._value = end
-        this._rafId = undefined
-        this._notifyListeners()
-        this._setStatus(statusForValue(end))
-      }
+    if (generation !== this._generation) return
+    const rafId = requestAnimationFrame(now => {
+      if (generation !== this._generation || this._rafId !== rafId) return
+      this._startTime ??= now
+      this._advance(now - this._startTime, generation)
     })
     this._rafId = rafId
+  }
+
+  private _advance(elapsed: number, generation: number): void {
+    if (generation !== this._generation) return
+    try {
+      const rawT = this._duration <= 0 ? 1 : Math.min(elapsed / this._duration, 1)
+      const start = this._startValue!
+      const end = this._targetValue!
+      const value = rawT >= 1 ? end : start + (end - start) * this._curve(rawT)
+      if (generation !== this._generation) return
+      this._value = value
+      if (this._clock) this._onTick?.()
+      if (generation !== this._generation) return
+      this._notifyListeners()
+      if (generation !== this._generation) return
+
+      if (rawT >= 1) {
+        this._clockDisposer?.()
+        this._clockDisposer = undefined
+        this._rafId = undefined
+        this._setStatus(statusForValue(end))
+      } else if (!this._clock) {
+        this._scheduleFrame(generation)
+      }
+    } catch (error) {
+      if (generation === this._generation) this.stop()
+      throw error
+    }
   }
 
   private _cancelTick(): void {
@@ -195,10 +193,18 @@ export class AnimationController {
   private _setStatus(status: AnimationStatus): void {
     if (this._status === status) return
     this._status = status
-    for (const fn of this._statusListeners) fn(status)
+    const generation = this._generation
+    for (const fn of this._statusListeners) {
+      fn(status)
+      if (generation !== this._generation) break
+    }
   }
 
   private _notifyListeners(): void {
-    for (const fn of this._listeners) fn(this._value)
+    const generation = this._generation
+    for (const fn of this._listeners) {
+      fn(this._value)
+      if (generation !== this._generation) break
+    }
   }
 }

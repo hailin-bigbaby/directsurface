@@ -1,3 +1,5 @@
+import type { PaintContext } from '../rendering/paint_context'
+import { gridStripeColor } from '../theme/component_styles'
 import { deriveControlFinish, deriveSurfaceAccents } from '../theme/control_finish'
 import { type DrawList, type RoundedSurfaceOptions } from '../rendering/draw_list'
 import { accentFinish, blendFinish, controlFinish, dangerFinish } from '../rendering/surface_material'
@@ -276,20 +278,26 @@ export interface SurfaceFrameRect {
   height: number
 }
 
+/** Resolve geometry once for the fill, child clip and final stroke. */
+export function surfaceFrame(width: number, height: number, radius: number, borderWidth: number) {
+  const limit = Math.max(0, Math.min(width, height) / 2)
+  return {
+    radius: Math.min(limit, Math.max(0, radius)),
+    borderWidth: Math.min(limit, Math.max(0, borderWidth)),
+  }
+}
+
 export function paintSurfaceBackground(
   dl: DrawList,
   rect: SurfaceFrameRect,
   appearance: SurfaceAppearance,
   style: SurfaceFrameStyle,
+  finish?: RoundedSurfaceOptions,
 ): void {
-  dl.fillRect(
-    rect.x,
-    rect.y,
-    rect.width,
-    rect.height,
-    style.background,
-    appearance === 'framed' ? style.borderRadius : 0,
-  )
+  if (rect.width <= 0 || rect.height <= 0) return
+  const radius = appearance === 'framed' ? style.borderRadius : 0
+  if (finish) dl.fillAndStrokeRect(rect.x, rect.y, rect.width, rect.height, style.background, undefined, 0, radius, finish)
+  else dl.fillRect(rect.x, rect.y, rect.width, rect.height, style.background, radius)
 }
 
 export function pushSurfaceContentClip(
@@ -325,12 +333,37 @@ export function paintSurfaceBorder(
   )
 }
 
+export function gridSurfaceTokens<T extends { windowBg: Color; stripeBg: Color }>(
+  tokens: T, appearance: SurfaceAppearance | undefined, context: PaintContext,
+): T {
+  if (appearance !== 'flush' || tokens.windowBg === context.surface.background) return tokens
+  const windowBg = context.surface.background
+  return { ...tokens, windowBg, stripeBg: gridStripeColor(context.theme, windowBg) }
+}
+
+/** A framed data view owns one edge. Flush views leave the parent surface intact. */
+export function pushGridSurface(dl: DrawList, rect: SurfaceFrameRect, appearance: SurfaceAppearance, style: SurfaceFrameStyle) {
+  if (appearance === 'flush') {
+    pushSurfaceContentClip(dl, rect, appearance, 0)
+    return
+  }
+  paintSurfaceBackground(dl, rect, appearance, style)
+  pushSurfaceInnerClip(dl, rect, style.borderRadius)
+}
+
+export function surfaceInnerClip(rect: SurfaceFrameRect, borderRadius: number, borderWidth = 1) {
+  const inset = Math.max(0, borderWidth)
+  return {
+    x: rect.x + inset, y: rect.y + inset,
+    width: Math.max(0, rect.width - inset * 2), height: Math.max(0, rect.height - inset * 2),
+    radius: Math.max(0, borderRadius - inset),
+  }
+}
+
 /** Push the content clip inside a frame; callers paint the frame after popping it. */
 export function pushSurfaceInnerClip(
   dl: DrawList, rect: SurfaceFrameRect, borderRadius: number, borderWidth = 1,
 ): void {
-  const inset = Math.max(0, borderWidth)
-  dl.pushRoundedClip(rect.x + inset, rect.y + inset,
-    Math.max(0, rect.width - inset * 2), Math.max(0, rect.height - inset * 2),
-    Math.max(0, borderRadius - inset))
+  const clip = surfaceInnerClip(rect, borderRadius, borderWidth)
+  dl.pushRoundedClip(clip.x, clip.y, clip.width, clip.height, clip.radius)
 }

@@ -9,7 +9,7 @@ import { FocusManager } from '../core/focus_manager'
 import { DisposableBag } from '../core/disposable'
 import { AnimationController } from '../animation/animation_controller'
 import { Curves } from '../animation/curves'
-import type { PaintContext } from '../rendering/paint_context'
+import type { PaintContext, PaintSurface } from '../rendering/paint_context'
 import type { BoxConstraints, LayoutContext, Offset, Rect } from '../core/render_object'
 import {
   APP_CONTEXT_PROVIDER,
@@ -186,6 +186,8 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   private _appContext?: AppContextRegistry
   private _disposeAppContextOnDispose = false
 
+  /** @internal Window activation chrome is independent of keyboard focus rings. */
+  readonly repaintOnInputModalityChange = false
   get isFocused(): boolean { return this._focused }
   override get width(): number { return super.width ?? 320 }
   override set width(value: number) {
@@ -720,6 +722,25 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     return Math.max(this.minHeight, Math.min(viewportMax, configuredMax))
   }
 
+  protected override resolvePaintSurface(theme: ResolvedTheme): PaintSurface | undefined {
+    // A docked/tabbed client inherits its host unless it draws its own window.
+    if (this._presentation !== 'floating' && !this._hasHostDockChrome()) return
+    return { kind: 'solid', background: deriveWindowChromeStyle(theme).windowBg }
+  }
+
+  override getContentClip(origin = this.globalOffset) {
+    if (this._presentation !== 'floating' && !this._hasHostDockChrome()) return
+    const framed = this._hasStandardChrome() || this._hasHostDockChrome()
+    const inset = framed ? 1 : 0
+    const title = framed ? this.TITLE_HEIGHT : 0
+    return {
+      x: origin.x + inset, y: origin.y + title + inset,
+      width: Math.max(0, this.size.width - 2 * inset),
+      height: Math.max(0, this.size.height - title - 2 * inset),
+      includeAdorners: true,
+    }
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
     if (this._presentation !== 'floating') {
       if (this._hasHostDockChrome()) {
@@ -742,10 +763,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
         width: w,
         height: h,
       }, { ...style, borderRadius: 0, borderWidth: 0 })
-      dl.pushClip(x, y, w, h)
-      this.paintContentChildren(context, offset)
-      this.paintAdornerChildren(context, offset)
-      dl.popClip()
+      this.paintClippedChildren(context, offset, this.getContentClip(offset)!)
       return
     }
 
@@ -815,10 +833,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
       dl.strokeRect(x, y, w, h, style.borderColor, style.borderWidth, style.borderRadius)
     }
 
-    dl.pushClip(x + 1, y + this.TITLE_HEIGHT + 1, w - 2, h - this.TITLE_HEIGHT - 2)
-    this.paintContentChildren(context, offset)
-    this.paintAdornerChildren(context, offset)
-    dl.popClip()
+    this.paintClippedChildren(context, offset, this.getContentClip(offset)!)
 
     // resize 角落指示（右下角三角点）需要画在内容之上，
     // 否则底部状态栏/内容容器会把它盖掉。
@@ -888,10 +903,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
       dl.fillRect(resizeEdge.x, resizeEdge.y, resizeEdge.width, resizeEdge.height, { ...style.separator, a: Math.max(style.separator.a, 0.35) }, 0)
     }
 
-    dl.pushClip(x + 1, y + this.TITLE_HEIGHT + 1, w - 2, h - this.TITLE_HEIGHT - 2)
-    this.paintContentChildren(context, offset)
-    this.paintAdornerChildren(context, offset)
-    dl.popClip()
+    this.paintClippedChildren(context, offset, this.getContentClip(offset)!)
   }
 
   private _paintHostDockControl(
@@ -1073,16 +1085,21 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
     this.markNeedsLayout()
   }
 
+  private _setFocused(focused: boolean): void {
+    if (this._focused === focused) return
+    this._focused = focused
+    // Only the title bar and resize grip paint the window focus state.
+    if (this._chrome === 'standard') this.markNeedsPaint()
+  }
+
   focusIn(): void {
-    this._focused = true
-    this.markNeedsPaint()
+    this._setFocused(true)
     this._dockActivateHandler?.(this)
     this.owner?.activateWindow(this)
   }
 
   focusOut(): void {
-    this._focused = false
-    this.markNeedsPaint()
+    this._setFocused(false)
   }
 
   onPointerDown(e: PointerEvent): void {
@@ -1289,10 +1306,7 @@ export class RenderWindow extends RenderBox implements InteractiveRenderObject, 
   }
 
   private _activateFromDescendant(): void {
-    if (!this._focused) {
-      this._focused = true
-      this.markNeedsPaint()
-    }
+    this._setFocused(true)
     this._dockActivateHandler?.(this)
     this.owner?.activateWindow(this)
   }

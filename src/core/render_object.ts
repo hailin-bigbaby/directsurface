@@ -12,7 +12,7 @@ import {
   addKeyboardListener, removeKeyboardListener, disposeKeyboardListeners,
   type KeyboardEventType, type KeyboardEventListener, type KeyboardEventListenerOptions,
 } from './keyboard_event'
-import type { PaintContext } from '../rendering/paint_context'
+import { surfaceOver, type PaintContext, type PaintSurface } from '../rendering/paint_context'
 import { HitTestResult, type HitTestTarget } from '../gestures/hit_test'
 import { PopupManager } from './popup_manager'
 import { FocusManager } from './focus_manager'
@@ -48,6 +48,11 @@ export interface Rect {
   y: number
   width: number
   height: number
+}
+
+export interface ContentClip extends Rect {
+  readonly radius?: number
+  readonly includeAdorners?: boolean
 }
 
 export interface BoxConstraints {
@@ -358,8 +363,18 @@ export abstract class RenderObject {
     }
   }
 
-  /** Global clip applied to content children, where a container has one. */
-  get animationContentClip(): Rect | undefined { return undefined }
+  /** Use the paint origin during traversal and global coordinates for independent replay. */
+  getContentClip(_origin?: Offset, _theme?: ResolvedTheme): ContentClip | undefined { return undefined }
+
+  /** Clip inherited across this edge of the tree. Adorners normally bypass their host's clip. */
+  getParentContentClip(theme?: ResolvedTheme): ContentClip | undefined {
+    const parent = this.parent
+    const clip = parent?.getContentClip(undefined, theme)
+    if (!parent || !clip || clip.includeAdorners) return clip
+    let adorner = false
+    parent.visitAdornerChildren(child => { if (child === this) adorner = true })
+    return adorner ? undefined : clip
+  }
 
   get isAnimationVisible(): boolean {
     if (!this._owner || this.size.width <= 0 || this.size.height <= 0) return false
@@ -374,12 +389,8 @@ export abstract class RenderObject {
       if (!node.visible) return false
       // This hook describes active child membership (tabs, collapsed content), not focusability.
       if (node.parent && !node.parent.isFocusChildActive(node)) return false
-      const clip = node.parent?.animationContentClip
-      if (clip) {
-        let adorner = false
-        node.parent!.visitAdornerChildren(child => { if (child === node) adorner = true })
-        if (!adorner && !intersect(clip)) return false
-      }
+      const clip = node.getParentContentClip()
+      if (clip && !intersect(clip)) return false
     }
     return true
   }
@@ -398,12 +409,12 @@ export abstract class RenderObject {
     if (this._needsPaint) {
       // A descendant may have set this flag, or an offscreen request may already be consumed.
       this._owner?.requestPaint(this, damageRect)
-      if (PopupManager.instance.hasOverlays) PopupManager.instance.requestPaint()
+      PopupManager.instance.requestDependentPaint()
       return
     }
     this._needsPaint = true
     this._owner?.requestPaint(this, damageRect)
-    if (PopupManager.instance.hasOverlays) PopupManager.instance.requestPaint()
+    PopupManager.instance.requestDependentPaint()
     // 祖先节点需要知道其子树里有 paint dirty，但不需要把整条祖先链都加入 owner 的 paint 队列。
     let parent = this.parent
     while (parent && !parent._needsPaint) {
@@ -546,30 +557,38 @@ export abstract class RenderObject {
   paint(context: PaintContext, offset: Offset): void {
     this._needsPaint = false
     if (!this._visible) return
+    const surface = this.resolvePaintSurface?.(context.theme)
+    if (surface) return context.withSurface(surface, () => this.performPaint(context, offset))
     this.performPaint(context, offset)
   }
 
+  /** Declare an owned surface here so independent replay can resolve it without a node cache. */
+  protected resolvePaintSurface?(theme: ResolvedTheme): PaintSurface | undefined
+
   paintTransient(context: PaintContext, offset: Offset): void {
-    const clips: Rect[] = []
-    for (let node: RenderObject | undefined = this; node; node = node.parent) {
-      if (!node.visible || (node.parent && !node.parent.isFocusChildActive(node))) return
-      const clip = node.parent?.animationContentClip
-      if (!clip) continue
-      let adorner = false
-      node.parent!.visitAdornerChildren(child => { if (child === node) adorner = true })
-      if (!adorner) clips.push(clip)
-    }
-    if (clips.length === 0) {
-      this.performTransientPaint(context, offset)
-      return
-    }
-    // Independent caret/selection replay must inherit the same ancestor content clips.
-    context.save()
+    let saved = false
+    let surface: PaintSurface | undefined
     try {
-      for (const clip of clips) context.clipRect(clip.x, clip.y, Math.max(0, clip.width), Math.max(0, clip.height))
-      this.performTransientPaint(context, offset)
+      for (let node: RenderObject | undefined = this; node; node = node.parent) {
+        if (!node.visible || (node.parent && !node.parent.isFocusChildActive(node))) return
+        // Walk outwards only as far as the first opaque backing. Clips still apply above it.
+        if (!surface || surface.background.a < 1) {
+          const back = node.resolvePaintSurface?.(context.theme)
+          if (back) surface = surface ? surfaceOver(surface, back) : back
+        }
+        const clip = node.getParentContentClip(context.theme)
+        if (!clip) continue
+        if (clip.width <= 0 || clip.height <= 0) return
+        if (!saved) {
+          context.save()
+          saved = true
+        }
+        context.clipContent(clip)
+      }
+      if (surface) context.withSurface(surface, () => this.performTransientPaint(context, offset))
+      else this.performTransientPaint(context, offset)
     } finally {
-      context.restore()
+      if (saved) context.restore()
     }
   }
 
@@ -1245,9 +1264,6 @@ export class PipelineOwner {
     context.setTheme(this._theme)
     for (const node of [...this._transientPaintReplayNodes]) {
       if (!this._transientPaintReplayNodes.has(node)) continue
-      let ancestor: RenderObject | undefined = node
-      while (ancestor?.visible) ancestor = ancestor.parent
-      if (ancestor) continue
       node.paintTransient(context, node.globalOffset)
     }
   }
@@ -1270,6 +1286,20 @@ export class PipelineOwner {
 
   hasTransientPaint(): boolean {
     return this._nodesNeedingTransientPaint.size > 0
+  }
+
+  /** @internal A retained caret can move or become clipped without changing itself.
+   * Inspect replay participants only on frames with ordinary node damage. */
+  getTransientAncestorDamage(): Rect | undefined {
+    if (!this._paintRects.size || !this._transientPaintReplayNodes.size) return
+    let damage: Rect | undefined
+    for (const node of this._transientPaintReplayNodes) {
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        const rect = this._paintRects.get(parent)
+        if (rect && rect !== damage) damage = damage ? unionRect(damage, rect) : rect
+      }
+    }
+    return damage
   }
 
   getTransientPaintRect(): Rect | undefined {

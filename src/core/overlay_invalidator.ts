@@ -1,4 +1,7 @@
-export type OverlayPaintInvalidator = () => void
+import type { Rect } from './render_object'
+
+type OverlayDamage = Rect & { motionOnly: boolean }
+export type OverlayPaintInvalidator = (damage?: OverlayDamage) => void
 
 export class OverlayInvalidator {
   private static _instance: OverlayInvalidator | null = null
@@ -25,10 +28,11 @@ export class OverlayInvalidator {
     return this._paintInvalidator !== undefined
   }
 
-  requestPaint(fallback?: () => void): void {
+  requestPaint(fallback?: () => void, damage?: OverlayDamage): void {
     if (this._suppressDepth > 0) return
     if (this._paintInvalidator) {
-      this._paintInvalidator()
+      if (damage) this._paintInvalidator(damage)
+      else this._paintInvalidator()
       return
     }
     fallback?.()

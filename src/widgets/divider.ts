@@ -7,6 +7,11 @@ import { RenderObject, constrainSize } from '../core/render_object'
 
 export type DividerAxis = 'horizontal' | 'vertical'
 
+function dimension(value: number | undefined, fallback: number): number {
+  const n = value ?? fallback
+  return Number.isFinite(n) ? Math.max(0, n) : 0
+}
+
 export class RenderDivider extends RenderBox {
   static override debugTypeName = 'RenderDivider'
   axis: DividerAxis
@@ -31,48 +36,22 @@ export class RenderDivider extends RenderBox {
 
   performLayout(constraints: BoxConstraints, context: LayoutContext): void {
     const style = deriveDividerStyle(context.theme)
-    const thickness = this.thickness ?? style.thickness
-    if (this.axis === 'horizontal') {
-      this.size = constrainSize(constraints, {
-        width: this.extent ?? constraints.maxWidth,
-        height: Math.max(thickness, style.inset * 2 + thickness),
-      })
-      return
-    }
-
-    this.size = constrainSize(constraints, {
-      width: Math.max(thickness, style.inset * 2 + thickness),
-      height: this.extent ?? constraints.maxHeight,
-    })
+    const horizontal = this.axis === 'horizontal'
+    const length = dimension(this.extent, horizontal ? constraints.maxWidth : constraints.maxHeight)
+    const breadth = style.inset * 2 + dimension(this.thickness, style.thickness)
+    this.size = constrainSize(constraints, horizontal
+      ? { width: length, height: breadth }
+      : { width: breadth, height: length })
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
     const style = deriveDividerStyle(context.theme)
-    const dl = new DrawList(context)
-    const thickness = this.thickness ?? style.thickness
-    const inset = this.inset ?? style.inset
-
-    if (this.axis === 'horizontal') {
-      const lineY = offset.y + this.size.height / 2
-      dl.line(
-        offset.x + inset,
-        lineY,
-        offset.x + this.size.width - inset,
-        lineY,
-        style.color,
-        thickness,
-      )
-      return
-    }
-
-    const lineX = offset.x + this.size.width / 2
-    dl.line(
-      lineX,
-      offset.y + inset,
-      lineX,
-      offset.y + this.size.height - inset,
-      style.color,
-      thickness,
-    )
+    const thickness = dimension(this.thickness, style.thickness)
+    const inset = dimension(this.inset, style.inset)
+    const dx = this.axis === 'horizontal' ? inset : 0
+    const dy = this.axis === 'vertical' ? inset : 0
+    const w = this.size.width - 2 * dx, h = this.size.height - 2 * dy
+    if (w <= 0 || h <= 0 || !thickness) return
+    new DrawList(context).boundary(offset.x + dx, offset.y + dy, w, h, this.axis, style.color, thickness)
   }
 }

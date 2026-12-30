@@ -47,6 +47,8 @@ export interface Popup {
   readonly paintInAllWindows?: boolean
   /** Opt into PopupManager's choreographed micro-entrance fade & glide when opened. */
   readonly enablePopupEntranceMotion?: boolean
+  /** @internal Stable overlay bounds including shadow. Omit for full invalidation. */
+  entrancePaintBounds?(context: PopupContext): Rect | undefined
   /** @internal Release host subscriptions when removed, without invoking close again. */
   onPopupUnregistered?(): void
   cancelWheelScroll?(): void
@@ -284,6 +286,26 @@ export class PopupManager {
     }
   }
 
+  /** @internal A main-tree repaint may also affect anchored overlays. */
+  requestDependentPaint(): void {
+    if (!this._stack.length) return
+    if (this._stack.length === 1 && this._stack[0]!.popup.entrancePaintBounds) {
+      this.requestEntrancePaint(this._stack[0]!.popup, false)
+    } else {
+      this.requestPaint()
+    }
+  }
+
+  /** @internal Only opt-in overlays with known stable geometry can use bounded damage. */
+  requestEntrancePaint(popup: Popup, motionOnly: boolean, fallback?: () => void): void {
+    const bounds = popup.entrancePaintBounds?.(this._context(popup))
+    if (!bounds) return this.requestPaint(fallback)
+    // Cover the entire snapped glide (up to 3.5 DIP) including the previous frame.
+    OverlayInvalidator.instance.requestPaint(fallback, {
+      x: bounds.x - 4, y: bounds.y - 4, width: bounds.width + 8, height: bounds.height + 8, motionOnly,
+    })
+  }
+
   requestPaint(fallback?: () => void): void {
     OverlayInvalidator.instance.requestPaint(fallback)
   }
@@ -331,18 +353,18 @@ export class PopupManager {
     const shouldAnimate =
       (options.animateEntrance ?? !wasAlreadyOpen) &&
       popup.enablePopupEntranceMotion === true &&
-      OverlayInvalidator.instance.hasPaintInvalidator &&
-      typeof globalThis.requestAnimationFrame === 'function'
+      OverlayInvalidator.instance.hasPaintInvalidator
     if (shouldAnimate) {
       const popupCtx = this._contextProvider?.(anchorRoot, anchorMode, popup) ?? DEFAULT_POPUP_CONTEXT
       const duration = resolvePopupEntranceDuration(popupCtx.theme)
-      if (duration > 0) {
+      if (duration > 0 && (popupCtx.animationClock || typeof globalThis.requestAnimationFrame === 'function')) {
         entranceAnim = new AnimationController({
+          clock: popupCtx.animationClock,
           initialValue: 0,
           duration,
           curve: Curves.easeOutCubic,
         })
-        entranceAnim.addListener(() => this.requestPaint())
+        entranceAnim.addListener(() => this.requestEntrancePaint(popup, true))
       }
     }
     const entry: PopupStackEntry = {

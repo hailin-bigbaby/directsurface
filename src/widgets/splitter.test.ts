@@ -478,6 +478,23 @@ describe('Subtle and collapsible splitter', () => {
     split.dispose()
   })
 
+  it('keeps the spare pixel beside a fractional-DPI hairline on the parent surface', () => {
+    const split = new RenderSplitter({ first: new RenderSpacer(), second: new RenderSpacer(), variant: 'subtle' })
+    split.layout(constraints)
+    const ctx = createPaintContext(ImGuiLightTheme)
+    ctx.ctx.getTransform = () => ({ a: 1.5, d: 1.5, b: 0, c: 0, e: 0, f: 0 } as DOMMatrix)
+    const background = ctx.theme.textAccent
+    const fills: string[] = []
+    vi.mocked(ctx.ctx.fillRect).mockImplementation(() => { fills.push(String(ctx.ctx.fillStyle)) })
+    for (const kind of ['solid', 'composed'] as const) {
+      fills.length = 0
+      ctx.withSurface({ kind, background }, () => split.paint(ctx, { x: 0, y: 0 }))
+      expect(fills).toHaveLength(kind === 'solid' ? 2 : 1)
+      if (kind === 'solid') expect(fills[0]).toBe(colorToCSS(background))
+    }
+    split.dispose()
+  })
+
   it('keeps a seven pixel hit target and releases capture on collapse', () => {
     const split = new RenderSplitter({ first: new RenderSpacer(), second: new RenderSpacer(), variant: 'subtle' })
     split.layout(constraints)

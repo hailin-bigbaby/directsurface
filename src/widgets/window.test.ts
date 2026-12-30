@@ -255,6 +255,31 @@ function createWindowScrollTextAreaScene(): {
   return { canvas, dispatcher, win, scroll, area }
 }
 
+describe('RenderWindow paint surfaces', () => {
+  it.each(['floating', 'tabbed', 'docked', 'host-docked'] as const)(
+    'only replaces the host surface when a %s window draws its own background', presentation => {
+      const win = new RenderWindow({ title: 'W', chrome: 'none', width: 300, height: 180 })
+      win.setPresentation(presentation)
+      const child = new RenderSpacer()
+      win.setChildren([child])
+      win.layout(constraints)
+      const context = createPaintContext()
+      const parent = { kind: 'composed' as const, background: ImGuiDarkTheme.surfaceNav }
+      const expected = presentation === 'floating'
+        ? { kind: 'solid', background: ImGuiDarkTheme.surfaceContent } : parent
+      const seen: unknown[] = []
+      vi.spyOn(child, 'performPaint').mockImplementation(c => { seen.push(c.surface) })
+      vi.spyOn(child, 'performTransientPaint').mockImplementation(c => { seen.push(c.surface) })
+      context.withSurface(parent, () => {
+        win.paint(context, win.globalOffset)
+        child.paintTransient(context, child.globalOffset)
+        expect(context.surface).toBe(parent)
+      })
+      expect(seen).toEqual([expected, expected])
+      win.dispose()
+    })
+})
+
 describe('RenderWindow pointer capture', () => {
   it('rejects non-finite public geometry before changing window state', () => {
     expect(() => new RenderWindow({ title: 'Bad X', x: Number.NaN })).toThrow(RangeError)

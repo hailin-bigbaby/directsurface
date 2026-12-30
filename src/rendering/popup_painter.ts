@@ -1,6 +1,7 @@
 import { paintFocusOutline } from './focus_ring'
 import { deriveComponentPolicy } from '../theme/component_policy'
 import { accentFinish, popupSheen, surfaceFinish } from './surface_material'
+import type { PaintContext } from './paint_context'
 import { DrawList } from './draw_list'
 import { derivePopupStyle, resolveContrastText, resolveBgColor, type InteractionBgTokens, type PopupStyleTokens } from '../theme/component_styles'
 import { lerpColor, type Color, type ResolvedTheme } from '../theme/theme'
@@ -24,6 +25,20 @@ export function drawInlineHint(
 
 export function hintBackground(theme: ResolvedTheme): Color {
   return deriveComponentPolicy(theme).panel === 'elevated' ? { ...theme.surfacePopup, a: theme.surfacePopup.a * 0.97 } : theme.surfacePopup
+}
+
+/** Pass the painted panel through to embedded views, including translucent panels. */
+export function paintPopupContent(context: PaintContext, style: PopupStyleTokens,
+  x: number, y: number, w: number, h: number, paint: () => void): void {
+  const dl = new DrawList(context)
+  const radius = style.borderRadius > 0 ? Math.max(2, style.borderRadius - 2) : 0
+  const sheen = style.material === 'elevated' || surfaceFinish(context.theme, 'elevated')?.sheen
+  try {
+    dl.pushRoundedClip(x, y, w, h, radius)
+    context.withSurface({ background: style.bgColor, kind: sheen ? 'composed' : 'solid' }, paint)
+  } finally {
+    dl.restorePendingSaves()
+  }
 }
 
 export function drawPopupPanel(

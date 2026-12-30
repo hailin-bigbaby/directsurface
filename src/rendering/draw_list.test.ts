@@ -71,7 +71,99 @@ afterEach(() => {
   DrawList.resetStats()
 })
 
-describe('DrawList state and cache protection', () => {
+describe('DrawList', () => {
+  it('covers fractional splitter gaps without redundant underlays or stale fill colors', () => {
+    const { ctx, fillStyleSets } = createContext(1.5)
+    const dl = new DrawList(new PaintContext(ctx))
+    const ink = rgba(40, 60, 80), paper = rgba(245, 246, 247)
+    dl.boundary(0, 0, 100, 60, 'vertical', ink, 1, 20.5, 1, paper)
+    expect(ctx.getTransform).toHaveBeenCalledOnce()
+    expect(ctx.fillRect).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(ctx.fillRect).mock.calls.map(args => Math.round(args[2] * 1.5))).toEqual([2, 1])
+    vi.mocked(ctx.fillRect).mockClear()
+    dl.boundary(0, 0, 100, 60, 'vertical', ink, 1, 21.5, 1, paper)
+    expect(ctx.fillRect).toHaveBeenCalledOnce()
+    expect(ctx.fillRect).toHaveBeenCalledWith(expect.any(Number), 0, 1 / 1.5, 60)
+    dl.fillRect(0, 0, 10, 10, paper)
+    expect(fillStyleSets.at(-1)).toBe(fillStyleSets[0])
+  })
+  it.each(['CanvasRenderingContext2D', 'OffscreenCanvasRenderingContext2D'])(
+    'never reads font on %s and reapplies it after external writes and restore', name => {
+      class BrowserContext {}
+      vi.stubGlobal(name, BrowserContext)
+      try {
+        const { ctx } = createContext()
+        Object.setPrototypeOf(ctx, BrowserContext.prototype)
+        let active = '10px sans-serif'
+        const stack: string[] = []
+        Object.defineProperty(ctx, 'font', {
+          get() { throw new Error('unexpected CSS font serialization') },
+          set(value: string) { active = value },
+        })
+        ctx.save = () => { stack.push(active) }
+        ctx.restore = () => { active = stack.pop()! }
+        const paint = new PaintContext(ctx)
+        const dl = new DrawList(paint)
+        const chain = '"Noto Sans SC", Arial, sans-serif'
+        paint.save()
+        dl.measureText('A中B', 16, chain)
+        expect(active).toBe('16px ' + chain)
+        paint.restore()
+        expect(active).toBe('10px sans-serif')
+        dl.fillText('A中B', 0, 0, rgba(0, 0, 0), 16, chain)
+        expect(active).toBe('16px ' + chain)
+        ctx.font = '40px serif'
+        new DrawList(paint).measureText('Save', 16, chain)
+        expect(active).toBe('16px ' + chain)
+      } finally { vi.unstubAllGlobals() }
+    },
+  )
+
+  it.each([0.5, 1, 1.25, 1.5, 2, -2])('reads one transform per aligned primitive at scale %s', scale => {
+    const { ctx } = createContext(scale)
+    const dl = new DrawList(new PaintContext(ctx))
+    const color = rgba(1, 2, 3)
+    for (const draw of [
+      () => dl.fillRect(-2.3, 4.7, 8.4, 9.2, color),
+      () => dl.strokeRect(-2.3, 4.7, 8.4, 9.2, color),
+      () => dl.fillAndStrokeRect(-2.3, 4.7, 8.4, 9.2, color, color, 1, 2),
+      () => dl.line(0, 10, 20, 10, color),
+      () => dl.fillText('text', 1, 2, color, 12, 'Arial'),
+    ]) {
+      vi.mocked(ctx.getTransform).mockClear()
+      draw()
+      expect(ctx.getTransform).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('only saves rounded fill state for a temporary sheen', () => {
+    const { ctx } = createContext()
+    const dl = new DrawList(new PaintContext(ctx))
+    const color = rgba(1, 2, 3)
+    dl.fillAndStrokeRect(0, 0, 100, 30, color, color, 1, 6)
+    expect(ctx.fill).toHaveBeenCalledOnce()
+    expect(ctx.stroke).toHaveBeenCalledOnce()
+    expect(ctx.roundRect).toHaveBeenCalledOnce()
+    dl.fillAndStrokeRect(0, 0, 100, 30, rgba(0, 0, 0, 0), color, 1, 6)
+    expect(ctx.roundRect).toHaveBeenCalledTimes(2)
+    expect(ctx.save).not.toHaveBeenCalled()
+    expect(ctx.restore).not.toHaveBeenCalled()
+  })
+
+  it('reads external transform changes instead of retaining an obsolete pixel grid', () => {
+    const { ctx } = createContext()
+    const dl = new DrawList(new PaintContext(ctx))
+    const draw = () => dl.fillRect(0.3, 0.3, 3, 3, rgba(1, 2, 3))
+    draw()
+    expect(ctx.fillRect).toHaveBeenLastCalledWith(0, 0, 3, 3)
+    vi.mocked(ctx.getTransform).mockReturnValue({ a: 2, d: 2, e: 0.5, f: 0.5 } as DOMMatrix)
+    draw()
+    expect(ctx.fillRect).toHaveBeenLastCalledWith(0.25, 0.25, 3, 3)
+    vi.mocked(ctx.getTransform).mockReturnValue({ a: 1, d: 1 } as DOMMatrix)
+    draw()
+    expect(ctx.fillRect).toHaveBeenLastCalledWith(0, 0, 3, 3)
+  })
+
   it('repairs cached styles after another DrawList or raw canvas changes them', () => {
     const { ctx } = createContext()
     const a = new DrawList(new PaintContext(ctx))

@@ -52,17 +52,19 @@ export class PopupRenderHost {
   constructor(
     root?: RenderObject | null,
     setCursor?: (cursor: string) => void,
+    requestPaint?: () => void,
   ) {
     this._cursors = new CursorController(value => setCursor?.(value), point => this._hitTest(point))
     const host = this
+    const invalidate = requestPaint ?? (() => OverlayInvalidator.instance.requestPaint())
     this._owner = new PipelineOwner({
       get animationClock() { return host._animationClock },
       getAnimationViewport: () => host._animationViewport,
       onNeedLayout: () => {
         this._cursors.geometryChanged()
-        OverlayInvalidator.instance.requestPaint()
+        invalidate()
       },
-      onNeedPaint: () => OverlayInvalidator.instance.requestPaint(),
+      onNeedPaint: invalidate,
       cursorController: this._cursors,
     })
     this._root = root ?? null

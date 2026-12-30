@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AnimationClock } from '../animation/animation_clock'
 import type { PointerEvent } from '../gestures/hit_test'
 import { PaintContext } from '../rendering/paint_context'
 import { createTheme } from '../theme/theme'
@@ -74,6 +75,34 @@ afterEach(() => {
 })
 
 describe('Popup micro-entrance motion', () => {
+  it('uses the host clock without a parallel rAF and releases it on completion and dismissal', () => {
+    const clock = new AnimationClock()
+    const raf = vi.fn()
+    vi.stubGlobal('requestAnimationFrame', raf)
+    const manager = PopupManager.instance
+    const invalidate = vi.fn()
+    manager.setPaintInvalidator(invalidate)
+    manager.setContextProvider(() => ({
+      animationClock: clock, theme: SlateLightTheme, viewport: { width: 800, height: 600, dpr: 2 },
+    }))
+    const popup = Object.assign(new TestPanelPopup(), {
+      entrancePaintBounds: () => ({ x: 20, y: 40, width: 120, height: 80 }),
+    })
+    popup.open()
+    expect(clock.subscriberCount).toBe(1)
+    clock.tick(0)
+    clock.tick(100)
+    expect(invalidate).toHaveBeenLastCalledWith({ x: 16, y: 36, width: 128, height: 88, motionOnly: true })
+    expect(clock.subscriberCount).toBe(0)
+    popup.close()
+    popup.open()
+    expect(clock.subscriberCount).toBe(1)
+    popup.close()
+    expect(clock.subscriberCount).toBe(0)
+    expect(raf).not.toHaveBeenCalled()
+    clock.dispose()
+  })
+
   it('animates top-level popups vertically (~95ms), keeps hit-testing at final target from t=0, and cleans up rAF on close', () => {
     const callbacks = new Map<number, FrameRequestCallback>()
     let nextId = 1

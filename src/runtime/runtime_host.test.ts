@@ -112,6 +112,80 @@ class InteractiveTestRoot extends TestRoot {
 }
 
 describe('RuntimeHost', () => {
+  it('invalidates all layers only when activation changes window order', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const host = new RuntimeHost({ canvas, getViewportSize: () => ({ width: 640, height: 480 }) })
+    try {
+      const back = new RenderWindow({ title: 'Back' })
+      const front = new RenderWindow({ title: 'Front', chrome: 'none' })
+      host.addRoot(back)
+      host.addRoot(front)
+      const invalidate = vi.spyOn(host, 'markAllLayersDirty')
+      const paint = vi.spyOn(front, 'markNeedsPaint')
+      front.focusIn()
+      expect(front.isFocused).toBe(true)
+      FocusManager.instance.notifyPointerInput()
+      expect(paint).not.toHaveBeenCalled()
+      expect(invalidate).not.toHaveBeenCalled()
+      host.bringToFront(back)
+      expect(invalidate).toHaveBeenCalledOnce()
+      expect(host.getRoots().at(-1)).toBe(back)
+    } finally { host.dispose() }
+  })
+
+  it('skips duplicate resize events and reuses the backing stores on explicit refresh', () => {
+    let allocations = 0
+    vi.stubGlobal('OffscreenCanvas', class extends TestOffscreenCanvas {
+      constructor(width: number, height: number) {
+        super(width, height)
+        allocations++
+      }
+    })
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const onResize = vi.fn()
+    let width = 101
+    const host = new RuntimeHost({ canvas, dpr: 1.25, onResize, getViewportSize: () => ({ width, height: 90 }) })
+    try {
+      const initial = allocations
+      expect(initial).toBeGreaterThan(0)
+      const widthWrite = vi.spyOn(canvas, 'width', 'set')
+      for (let i = 0; i < 20; i++) window.dispatchEvent(new Event('resize'))
+      expect(onResize).not.toHaveBeenCalled()
+      host.resize()
+      expect(onResize).toHaveBeenCalledOnce()
+      expect(allocations).toBe(initial)
+      expect(widthWrite).not.toHaveBeenCalled()
+      width = 105
+      window.dispatchEvent(new Event('resize'))
+      expect(widthWrite).toHaveBeenCalledOnce()
+      expect(canvas.width).toBe(131)
+      expect(allocations).toBe(initial + host.compositor.getLayerOrder().length)
+    } finally { host.dispose() }
+  })
+
+  it('converts scaled canvas points with borders without applying the device ratio twice', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    const canvas = document.createElement('canvas')
+    ;(canvas as any).getContext = vi.fn(() => createCanvasContext())
+    const host = new RuntimeHost({ canvas, dpr: 2, getViewportSize: () => ({ width: 400, height: 200 }) })
+    try {
+      canvas.style.border = '2px solid'
+      canvas.style.padding = '3px'
+      vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+        left: 10, top: 20, width: 205, height: 315,
+      } as DOMRect)
+      const point = (clientX: number, clientY: number) =>
+        host.dispatcher['_getCanvasPos']({ clientX, clientY } as MouseEvent)
+      expect(point(112.5, 177.5)).toEqual({ x: 200, y: 100 })
+      expect(point(7.5, 12.5)).toEqual({ x: -10, y: -10 })
+    } finally { host.dispose() }
+  })
+
   it('samples animations before paint and shares one pending frame across subscribers', () => {
     vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
     const frames = new Map<number, FrameRequestCallback>()
@@ -163,6 +237,34 @@ describe('RuntimeHost', () => {
   beforeEach(() => {
     vi.stubGlobal('requestAnimationFrame', vi.fn())
     vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  })
+
+  it('keeps pure popup motion on the overlay and stops scheduling after the final tick', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const canvas = document.createElement('canvas')
+    const screen = createCanvasContext()
+    ;(canvas as any).getContext = vi.fn(() => screen)
+    const host = new RuntimeHost({ canvas, dpr: 2, getViewportSize: () => ({ width: 640, height: 480 }) })
+    try {
+      host.renderFrame(0)
+      const popup = {
+        enablePopupEntranceMotion: true, hitTest: () => false, close: vi.fn(),
+        entrancePaintBounds: () => ({ x: 20, y: 30, width: 120, height: 80 }),
+      }
+      PopupManager.instance.open(popup)
+      const cursor = vi.spyOn(host.dispatcher.cursors, 'geometryChanged')
+      const full = vi.spyOn(host, 'markLayerDirty')
+      for (const time of [10, 40, 150]) {
+        host.frameScheduler.cancelFrame()
+        host.renderFrame(time)
+        expect(screen.clearRect).toHaveBeenLastCalledWith(32, 52, 256, 176)
+      }
+      expect(cursor).not.toHaveBeenCalled()
+      expect(full).not.toHaveBeenCalled()
+      expect(host.animationClock.subscriberCount).toBe(0)
+      expect(host.frameScheduler.frameScheduled).toBe(false)
+    } finally { host.dispose() }
   })
 
   it('pauses the runtime clock while the document is hidden and wakes on visibility change', () => {
@@ -1857,9 +1959,19 @@ describe('RuntimeHost', () => {
     child.size = { width: 20, height: 20 }
     parent.addChild(child)
     host.addRoot(parent)
+    // Visibility and clip traversal share paintTransient. Observe the actual
+    // draw callback so a hidden descendant must not emit any commands.
+    const childPaint = vi.spyOn(child, 'performTransientPaint')
     child.markNeedsTransientPaint()
     host.paintLayers()
-    const childPaint = vi.spyOn(child, 'paintTransient')
+    expect(childPaint).toHaveBeenCalledOnce()
+    first.markNeedsPaint()
+    host.paintLayers()
+    expect(childPaint).toHaveBeenCalledOnce()
+    parent.markNeedsPaint({ x: 0, y: 0, width: 20, height: 20 })
+    host.paintLayers()
+    expect(childPaint).toHaveBeenCalledTimes(2)
+    childPaint.mockClear()
     parent.visible = false
     first.markNeedsTransientPaint()
     host.paintLayers()

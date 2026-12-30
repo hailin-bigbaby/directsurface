@@ -10,6 +10,8 @@ import { RenderObject } from './render_object'
 import { ClipboardController, isCopyShortcut, isCopyableSelection } from './clipboard'
 
 export interface Focusable {
+  /** @internal Set false when focus visuals never depend on input modality. */
+  readonly repaintOnInputModalityChange?: boolean
   /** Composite editors can keep the pointer target stationary while taking focus. */
   readonly revealOnPointerFocus?: boolean
   focusIn(): void
@@ -317,7 +319,7 @@ export class FocusManager {
     const focused = new Set<RenderObject>()
     for (const scope of this._scopeStack) {
       for (const widget of scope.focusables) {
-        if (widget instanceof RenderObject && widget.isFocused) focused.add(widget)
+        if (widget.repaintOnInputModalityChange !== false && widget instanceof RenderObject && widget.isFocused) focused.add(widget)
       }
     }
     // Repaint even when focus stays on the same control. Popup scopes can retain

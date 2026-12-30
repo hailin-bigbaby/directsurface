@@ -403,7 +403,7 @@ describe('RenderTabs runtime invalidation', () => {
     text.mockClear()
     painted.fillStyles.length = 0
     tabs.markNeedsPaint()
-    owner.flushPaint(painted.context)
+    owner.paintWithRequestTracking(() => tabs.paint(painted.context.setTheme(owner.theme), tabs.globalOffset))
     expect(text.mock.calls).toEqual(original)
     expect(painted.fillStyles).toContain(colorToCSS(deriveTabsStyle(ImGuiLightTheme).barBg))
     tabs.dispose()

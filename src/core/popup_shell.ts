@@ -144,7 +144,13 @@ export abstract class PopupSurfaceShell extends PopupShell {
         }
         this.setPopupCursor(cursor)
       },
+      () => this.requestSurfacePaint(),
     )
+  }
+
+  /** Requests from the embedded render tree are distinct from opening and closing. */
+  protected requestSurfacePaint(): void {
+    PopupManager.instance.requestPaint()
   }
 
   /** @internal */

@@ -11,6 +11,7 @@ import {
   pixelAxes,
   resolveFocusWidth,
   resolveHairlineWidth,
+  snapBoundaryToPixels,
   snapLineToPixels,
   snapPointToPixels,
   snapRectToPixels,
@@ -165,6 +166,41 @@ export class DrawList {
       return
     }
     c.fillRect(rect.x, rect.y, rect.w, rect.h)
+  }
+
+  /** Center a separator within its bounds. Snap its thickness independently
+   * of its location so a fractional DPR cannot alternate between pixel widths. */
+  boundary(x: number, y: number, w: number, h: number, axis: 'horizontal' | 'vertical',
+    color: Color, thickness = 1, position = (axis === 'horizontal' ? h : w) / 2,
+    trackWidth = 0, track?: Color): void {
+    const horizontal = axis === 'horizontal'
+    const axes = pixelAxes(this.ctx)
+    const rect = snapBoundaryToPixels(this.ctx, x, y, w, h, horizontal, thickness, position, axes)
+    if (!rect) return
+    // A snapped slot may be wider than its hairline. Do not paint an
+    // underlay if the opaque line already covers every pixel of the slot.
+    if (track && trackWidth > 0 && Number.isFinite(trackWidth)) {
+      const extent = horizontal ? h : w
+      const start = Math.max(0, position - trackWidth / 2)
+      const length = Math.min(extent, position + trackWidth / 2) - start
+      const slot = horizontal ? snapRectToPixels(this.ctx, x, y + start, w, length, axes)
+        : snapRectToPixels(this.ctx, x + start, y, length, h, axes)
+      if (color.a < 1 || slot.x < rect.x || slot.y < rect.y ||
+          slot.x + slot.w > rect.x + rect.w || slot.y + slot.h > rect.y + rect.h) {
+        this._fillBoundary(slot.x, slot.y, slot.w, slot.h, track)
+      }
+    }
+    this._fillBoundary(rect.x, rect.y, rect.w, rect.h, color)
+  }
+
+  private _fillBoundary(x: number, y: number, w: number, h: number, color: Color): void {
+    // The next draw may belong to another painter. Avoid reading the browser's
+    // serialized fillStyle back just to cache this single fill.
+    this._fillStyle = null
+    this.ctx.fillStyle = this._colorToCSS(color)
+    this._count('fillStyleChanges')
+    this._count('fillRect')
+    this.ctx.fillRect(x, y, w, h)
   }
 
   drawImage(image: CanvasImageSource, x: number, y: number, w: number, h: number, rounding = 0): void {
@@ -931,13 +967,23 @@ export class DrawList {
     this._textBaseline = baseline
   }
 
+  private _saveDepth = 0
+
+  /** Unwind only this painter's outstanding saves when a callback aborts the pass. */
+  restorePendingSaves(): void {
+    while (this._saveDepth > 0) this._restore()
+    this._invalidateState()
+  }
+
   private _save(): void {
     this.ctx.save()
+    this._saveDepth++
     this._count('save')
   }
 
   private _restore(): void {
     this.ctx.restore()
+    this._saveDepth--
     this._count('restore')
   }
 

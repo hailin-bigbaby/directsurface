@@ -430,7 +430,14 @@ export class RuntimeHost {
         this.scheduleFrame('activate-window')
       },
     })
-    PopupManager.instance.setPaintInvalidator(() => {
+    PopupManager.instance.setPaintInvalidator(damage => {
+      if (damage) {
+        this.markLayerDirtyRect('overlay', damage)
+        // Entrance transforms are visual only. Hit testing uses the final panel.
+        if (!damage.motionOnly) this.dispatcher.cursors.geometryChanged()
+        if (!this._flushingFrameCommits) this.scheduleFrame('popup-manager')
+        return
+      }
       this.markLayerDirty('overlay')
       this.markLayerDirty('tooltip')
       this.dispatcher.cursors.geometryChanged()
@@ -960,6 +967,7 @@ export class RuntimeHost {
   }
 
   bringToFront(root: RenderObject): void {
+    const before = this.getRoots()
     if (root instanceof RenderWindow) {
       const topModal = this.activeModalWindow
       if (topModal && root !== topModal && !root.isOwnedBy(topModal)) {
@@ -977,7 +985,8 @@ export class RuntimeHost {
     } else {
       this.dispatcher.bringToFront(root)
     }
-    this.markAllLayersDirty()
+    const after = this.getRoots()
+    if (before.length !== after.length || before.some((root, i) => root !== after[i])) this.markAllLayersDirty()
   }
 
   getRoots(): RenderObject[] {
@@ -1013,10 +1022,6 @@ export class RuntimeHost {
         modal.setHostManagedBounds({ x, y, width: windowWidth, height: windowHeight })
       }
     }
-  }
-
-  flushPaint(context: PaintContext): void {
-    this.pipelineOwner.flushPaint(context)
   }
 
   clearPaintRequests(): void {
@@ -1090,6 +1095,8 @@ export class RuntimeHost {
   }
 
   paintLayers(): LayerPaintTimings {
+    const inherited = this.pipelineOwner.getTransientAncestorDamage()
+    if (inherited) this.markLayerDirtyRect('transient', inherited)
     const timings = this.pipelineOwner.paintWithRequestTracking(() => this.layerManager.paintAll())
     if (this.layerManager.hasDirtyLayers) this.scheduleFrame('paint-invalidation')
     return timings

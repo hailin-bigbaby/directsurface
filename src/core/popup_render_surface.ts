@@ -88,10 +88,11 @@ export class PopupRenderSurface {
     root?: RenderObject | null,
     sync?: PopupRenderSurfaceSync,
     setCursor?: (cursor: string) => void,
+    requestPaint?: () => void,
   ) {
     this._root = root ?? null
     this._sync = sync
-    this._host = new PopupRenderHost(this._root, setCursor)
+    this._host = new PopupRenderHost(this._root, setCursor, requestPaint)
   }
 
   get root(): RenderObject | null {

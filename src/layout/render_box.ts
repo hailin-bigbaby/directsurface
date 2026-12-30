@@ -4,6 +4,7 @@
 import {
   RenderObject,
   type BoxConstraints,
+  type ContentClip,
   type LayoutContext,
   type Offset,
   type Rect,
@@ -11,7 +12,6 @@ import {
   constrainSize,
 } from '../core/render_object'
 import { HitTestResult } from '../gestures/hit_test'
-import { DrawList } from '../rendering/draw_list'
 import { paintViewport, type PaintContext } from '../rendering/paint_context'
 
 export type TooltipContent = string | (() => RenderBox)
@@ -381,6 +381,17 @@ export abstract class RenderBox extends RenderObject {
     })
   }
 
+  protected paintClippedChildren(context: PaintContext, offset: Offset, clip: ContentClip): void {
+    context.save()
+    try {
+      context.clipContent(clip)
+      this.paintContentChildren(context, offset)
+      if (clip.includeAdorners) this.paintAdornerChildren(context, offset)
+    } finally {
+      context.restore()
+    }
+  }
+
   override prepareForRenderOrHitTest(): void {
     this.visitAdornerChildren(child => child.prepareForRenderOrHitTest())
   }
@@ -629,7 +640,14 @@ export class RenderVisibility extends RenderBox {
 export class RenderClip extends RenderBox {
   static override debugTypeName = 'RenderClip'
   child?: RenderBox
-  cornerRadius: number
+  private _cornerRadius = 0
+  get cornerRadius() { return this._cornerRadius }
+  set cornerRadius(value: number) {
+    const radius = Number.isFinite(value) ? Math.max(0, value) : 0
+    if (radius === this._cornerRadius) return
+    this._cornerRadius = radius
+    this.markNeedsPaint()
+  }
 
   constructor(childOrOptions?: RenderBox | {
     child?: RenderBox
@@ -689,20 +707,12 @@ export class RenderClip extends RenderBox {
     )
   }
 
+  override getContentClip(origin = this.globalOffset): ContentClip {
+    return { ...origin, ...this.size, radius: this.cornerRadius }
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
-    const dl = new DrawList(context)
-    if (this.cornerRadius > 0) {
-      const ctx = context.ctx
-      ctx.save()
-      ctx.beginPath()
-      ctx.roundRect(offset.x, offset.y, this.size.width, this.size.height, this.cornerRadius)
-      ctx.clip()
-    } else {
-      dl.pushClip(offset.x, offset.y, this.size.width, this.size.height)
-    }
-    this.paintContentChildren(context, offset)
-    if (this.cornerRadius > 0) context.ctx.restore()
-    else dl.popClip()
+    this.paintClippedChildren(context, offset, this.getContentClip(offset))
     this.paintAdornerChildren(context, offset)
   }
 

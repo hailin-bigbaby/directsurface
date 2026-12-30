@@ -1,11 +1,32 @@
 import { describe, expect, it, vi } from 'vitest'
-import { snapLineToPixels, snapPointToPixels, snapRectToPixels, snapStrokeRectToPixels } from './pixel_geometry'
+import { resolveHairlineWidth, snapBoundaryToPixels, snapLineToPixels, snapPointToPixels, snapRectToPixels, snapStrokeRectToPixels } from './pixel_geometry'
 
 function context(a = 1, d = a, e = 0, f = 0, b = 0, c = 0): CanvasRenderingContext2D {
   return { getTransform: vi.fn(() => ({ a, b, c, d, e, f })) } as unknown as CanvasRenderingContext2D
 }
 
 describe('device pixel geometry', () => {
+  it.each([1, 1.25, 1.5, 1.75, 2])('keeps separator widths fixed across positions at DPR %s', dpr => {
+    const ctx = context(dpr, dpr, .25, .5)
+    for (const at of [0, 1.5, 2.5, 19.5, 20]) {
+      const x = snapBoundaryToPixels(ctx, 0, 0, 20, 20, false, 1, at)!
+      const y = snapBoundaryToPixels(ctx, 0, 0, 20, 20, true, 1, at)!
+      expect(x.w * dpr).toBeCloseTo(dpr >= 1.75 ? 2 : 1)
+      expect(y.h).toBeCloseTo(x.w)
+      expect(x.x * dpr + .25).toBeCloseTo(Math.round(x.x * dpr + .25))
+      expect(y.y * dpr + .5).toBeCloseTo(Math.round(y.y * dpr + .5))
+    }
+  })
+
+  it('snaps the normal axis and bounds interaction feedback, even at the last pixel', () => {
+    const ctx = context(2, 1.5)
+    expect(snapBoundaryToPixels(ctx, 0, 0, 20, 20, true, 1, 8)?.h).toBeCloseTo(1 / 1.5)
+    expect(snapBoundaryToPixels(ctx, 0, 0, 20, 20, false, 1, 8)?.w).toBe(1)
+    expect(snapBoundaryToPixels(ctx, 0, 0, 2, 20, false, 3, 2)).toEqual({x:0,y:0,w:2,h:20})
+    expect(snapBoundaryToPixels(ctx, 0, 0, 2, 20, false, 1, Infinity)).toBeUndefined()
+    expect(snapBoundaryToPixels(ctx, 0, 0, 2, 0, true, 1, 0)).toBeUndefined()
+  })
+
   it.each([
     [0.5, 10.5], [1, 10.5], [1.25, 10.5], [1.5, 10], [2, 10], [3, 10.5],
   ])('centers a %s pixel horizontal stroke symmetrically', (width, y) => {

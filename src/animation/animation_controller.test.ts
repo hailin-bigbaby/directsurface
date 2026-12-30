@@ -8,6 +8,47 @@ afterEach(() => {
 })
 
 describe('AnimationController', () => {
+  it('honors cancellation in a start status listener before scheduling', () => {
+    const clock = new AnimationClock()
+    const animation = new AnimationController({ clock, duration: 100 })
+    animation.addStatusListener(status => { if (status === 'forward') animation.stop() })
+    animation.forward()
+    expect(animation.status).toBe('idle')
+    expect(animation.isAnimating).toBe(false)
+    expect(clock.subscriberCount).toBe(0)
+  })
+
+  it('preserves a synchronous reversal without replaying the old notification', () => {
+    const animation = new AnimationController({ duration: 0 })
+    const values = vi.fn()
+    animation.addListener(value => { if (value === 1) animation.reverse() })
+    animation.addListener(values)
+    animation.forward()
+    expect(animation.value).toBe(0)
+    expect(animation.status).toBe('dismissed')
+    expect(values.mock.calls).toEqual([[0]])
+  })
+
+  it('cleans up a failed fallback frame and accepts a new animation', () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    try {
+      const animation = new AnimationController({ duration: 100 })
+      const fail = () => { throw new Error('render failed') }
+      animation.addListener(fail)
+      animation.forward()
+      expect(() => frames.shift()!(0)).toThrow('render failed')
+      expect(animation.isAnimating).toBe(false)
+      expect(animation.status).toBe('idle')
+      animation.removeListener(fail)
+      animation.forward()
+      frames.shift()!(10)
+      frames.shift()!(110)
+      expect(animation.status).toBe('completed')
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('clears its running state when a clock listener fails', () => {
     const clock = new AnimationClock()
     const animation = new AnimationController({ clock, duration: 100 })
@@ -138,26 +179,20 @@ describe('AnimationController', () => {
     expect(statuses).toEqual([])
   })
 
-  it('calls onTick when animation starts and continues', () => {
-    const ticks: number[] = []
-    let nextTime = 0
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-      const id = nextTime++
-      setTimeout(() => cb(performance.now() + 100), 0)
-      return id
-    })
-    vi.stubGlobal('cancelAnimationFrame', vi.fn())
-
-    const controller = new AnimationController({
-      duration: 0,
-      onTick: () => ticks.push(1),
-    })
-
+  it('requests each fallback tick once and emits a single exact endpoint', () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    const onTick = vi.fn()
+    const listener = vi.fn()
+    const controller = new AnimationController({ duration: 100, onTick, curve: t => t * 0.9 })
+    controller.addListener(listener)
     controller.forward()
-
-    // duration=0 → completes synchronously, onTick called once during _animateTo
-    expect(ticks.length).toBeGreaterThanOrEqual(0)
-    vi.restoreAllMocks()
+    for (const time of [0, 50, 100]) frames.shift()!(time)
+    expect(onTick).toHaveBeenCalledTimes(3)
+    expect(listener.mock.calls).toEqual([[0], [0.45], [1]])
+    expect(controller.isAnimating).toBe(false)
+    expect(frames).toHaveLength(0)
+    vi.unstubAllGlobals()
   })
 
   it('tracks isAnimating status', () => {

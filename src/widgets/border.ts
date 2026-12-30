@@ -1,11 +1,11 @@
 import { surfaceFinish } from '../rendering/surface_material'
-import { pushSurfaceInnerClip } from './surface_appearance'
+import { paintSurfaceBackground, paintSurfaceBorder, surfaceFrame, surfaceInnerClip } from './surface_appearance'
 import { RenderObject, constrainSize, type BoxConstraints, type LayoutContext, type Offset } from '../core/render_object'
 import { RenderBox, replaceBoxChild, RenderPanel, resolveChildLayout, type RenderPanelOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
-import type { PaintContext } from '../rendering/paint_context'
+import type { PaintContext, PaintSurface } from '../rendering/paint_context'
 import { deriveBorderStyle, type BorderBackground } from '../theme/component_styles'
-import type { Color } from '../theme/theme'
+import type { Color, ResolvedTheme } from '../theme/theme'
 
 export type BorderAccentSide = 'left' | 'right' | 'top' | 'bottom'
 
@@ -134,43 +134,67 @@ export class RenderBorder extends RenderPanel {
     }, layout.horizontalAlignment, layout.verticalAlignment)
   }
 
+  protected override resolvePaintSurface(theme: ResolvedTheme): PaintSurface {
+    const background = typeof this._background === 'string'
+      ? deriveBorderStyle(theme, this._background).backgroundColor : this._background
+    const finish = this._material && surfaceFinish(theme, this._material)
+    return { background, kind: finish?.sheen ? 'composed' : 'solid' }
+  }
+
+  private frameStyle(theme: ResolvedTheme) {
+    const style = deriveBorderStyle(theme, typeof this._background === 'string' ? this._background : 'panel')
+    const { radius, borderWidth } = surfaceFrame(this.size.width, this.size.height,
+      this._cornerRadius ?? style.borderRadius, this._borderWidth ?? style.borderWidth)
+    return {
+      background: typeof this._background === 'string' ? style.backgroundColor : this._background,
+      border: this._borderColor ?? style.borderColor, borderWidth, borderRadius: radius,
+      accentColor: style.accentColor,
+    }
+  }
+
+  override getContentClip(origin = this.globalOffset, theme = this.currentTheme) {
+    const { borderRadius, borderWidth } = this.frameStyle(theme)
+    if (!borderWidth && !borderRadius && this.size.width > 0 && this.size.height > 0) return
+    return surfaceInnerClip({ ...origin, ...this.size }, borderRadius, borderWidth)
+  }
+
   performPaint(context: PaintContext, offset: Offset): void {
-    const style = deriveBorderStyle(context.theme, typeof this._background === 'string' ? this._background : 'panel')
-    const backgroundColor = typeof this._background === 'string' ? style.backgroundColor : this._background
-    const borderColor = this._borderColor ?? style.borderColor
-    const borderWidth = this._borderWidth ?? style.borderWidth
-    const radius = this._cornerRadius ?? style.borderRadius
+    const style = this.frameStyle(context.theme)
+    const { borderRadius: radius, borderWidth } = style
+    const rect = { ...offset, ...this.size }
     const dl = new DrawList(context)
     const finish = this._material && surfaceFinish(context.theme, this._material)
-    if (finish) dl.fillAndStrokeRect(offset.x, offset.y, this.size.width, this.size.height,
-      backgroundColor, undefined, 0, radius, finish)
-    else dl.fillRect(offset.x, offset.y, this.size.width, this.size.height, backgroundColor, radius)
-    if (this._accentSide && this._accentWidth > 0) {
+    paintSurfaceBackground(dl, rect, 'framed', style, finish)
+    if (this._accentSide && this._accentWidth > 0 && rect.width > 0 && rect.height > 0) {
       const accent = this.accentRect(offset)
       dl.pushRoundedClip(offset.x, offset.y, this.size.width, this.size.height, radius)
-      dl.fillRect(accent.x, accent.y, accent.width, accent.height, style.accentColor, 0)
-      dl.popClip()
+      try { dl.fillRect(accent.x, accent.y, accent.width, accent.height, style.accentColor, 0) }
+      finally { dl.popClip() }
     }
-    if (borderWidth > 0) {
-      pushSurfaceInnerClip(dl, { ...offset, ...this.size }, radius, borderWidth)
-      try { this.paintContentChildren(context, offset) } finally { dl.popClip() }
-      dl.strokeRect(offset.x, offset.y, this.size.width, this.size.height, borderColor, borderWidth, radius)
-    } else {
-      this.paintContentChildren(context, offset)
+    if (this.child && rect.width > 0 && rect.height > 0) {
+      if (borderWidth > 0 || radius > 0) {
+        const clip = surfaceInnerClip(rect, radius, borderWidth)
+        if (clip.width > 0 && clip.height > 0) this.paintClippedChildren(context, offset, clip)
+      } else {
+        this.paintContentChildren(context, offset)
+      }
     }
+    paintSurfaceBorder(dl, rect, 'framed', style)
     this.paintAdornerChildren(context, offset)
   }
 
   private accentRect(offset: Offset): { x: number; y: number; width: number; height: number } {
+    const width = Math.min(this._accentWidth, this.size.width)
+    const height = Math.min(this._accentWidth, this.size.height)
     switch (this._accentSide) {
       case 'right':
-        return { x: offset.x + this.size.width - this._accentWidth, y: offset.y, width: this._accentWidth, height: this.size.height }
+        return { x: offset.x + this.size.width - width, y: offset.y, width, height: this.size.height }
       case 'top':
-        return { x: offset.x, y: offset.y, width: this.size.width, height: this._accentWidth }
+        return { x: offset.x, y: offset.y, width: this.size.width, height }
       case 'bottom':
-        return { x: offset.x, y: offset.y + this.size.height - this._accentWidth, width: this.size.width, height: this._accentWidth }
+        return { x: offset.x, y: offset.y + this.size.height - height, width: this.size.width, height }
       default:
-        return { x: offset.x, y: offset.y, width: this._accentWidth, height: this.size.height }
+        return { x: offset.x, y: offset.y, width, height: this.size.height }
     }
   }
 }
