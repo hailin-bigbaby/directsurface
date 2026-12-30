@@ -29,9 +29,14 @@ for (const dpr of [1, 2]) {
       const root = new RenderWindow({ title: 'Example', chrome: 'none', contentPadding: 0, contentSpacing: 0 })
       root.setChildren([new RenderPage({ child: grid })])
       const host = Application.mount('#app').run(root, { dpr, getViewportSize: () => ({ width: 660, height: 242 }), theme: ImGuiLightTheme })
-      Object.assign(window, { log, host })
+      Object.assign(window, { log, host, grid })
     }, dpr)
-    await page.waitForFunction(scale => document.querySelector('canvas')!.width === 660 * scale, dpr)
+    // The backing canvas is resized before the first layout has populated hit targets.
+    await page.waitForFunction(scale => {
+      const { size } = (window as any).grid
+      return document.querySelector('canvas')!.width === 660 * scale &&
+        size.width === 660 && size.height === 242
+    }, dpr)
     await page.mouse.click(510, 48)
     await page.mouse.click(545, 48)
     await page.mouse.click(545, 84)
