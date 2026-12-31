@@ -240,10 +240,48 @@ describe('RenderFormField', () => {
     expect(field.size.height).toBeLessThanOrEqual(40)
   })
 
-  it('keeps the required mark inside a clipped label lane', () => {
+  it.each(['left', 'center', 'right'] as const)('aligns the label and required mark together at %s', labelAlign => {
+    const editor = new RenderNumberInput({ value: 42 })
+    const field = new RenderFormField({ label: '数量', labelWidth: 100, required: true, labelAlign, child: editor })
+    field.layout({ minWidth: 0, maxWidth: 320, minHeight: 0, maxHeight: 40 }, false, { theme: ImGuiDarkTheme })
+    const style = deriveLabeledFieldStyle(ImGuiDarkTheme)
+    const label = TextMeasurer.measureWidth('数量', style.labelFontSize, ImGuiDarkTheme.fontFamily, style.labelFontWeight)
+    const star = TextMeasurer.measureWidth('*', style.labelFontSize, ImGuiDarkTheme.fontFamily)
+    const factor = labelAlign === 'left' ? 0 : labelAlign === 'center' ? 0.5 : 1
+    const painted = createTextPaintContext()
+    field.paint(painted.context, { x: 12, y: 0 })
+    expect(painted.fillText.mock.calls.find(call => call[0] === '数量')![1]).toBe(Math.round(12 + (100 - star) * factor))
+    expect(painted.fillText.mock.calls.find(call => call[0] === '*')![1]).toBe(Math.round(12 + (100 - label - star) * factor + label))
+    const editorX = editor.offset.x
+    field.labelAlign = undefined
+    const reset = createTextPaintContext()
+    field.paint(reset.context, { x: 12, y: 0 })
+    expect(reset.fillText.mock.calls.find(call => call[0] === '数量')![1]).toBe(Math.round(112 - star))
+    expect(editor.offset.x).toBe(editorX)
+    field.dispose()
+  })
+
+  it('preserves top label placement defaults and permits an explicit override', () => {
+    const field = new RenderFormField({ label: '数量', labelPlacement: 'top', child: new FixedBox(80, 20) })
+    field.layout({ minWidth: 0, maxWidth: 300, minHeight: 0, maxHeight: 100 }, false, { theme: ImGuiDarkTheme })
+    const labelX = () => {
+      const painted = createTextPaintContext()
+      field.paint(painted.context, { x: 10, y: 0 })
+      return painted.fillText.mock.calls.find(call => call[0] === '数量')![1]
+    }
+    expect(labelX()).toBe(10)
+    field.labelAlign = 'center'
+    expect(labelX()).toBe(160)
+    field.labelAlign = undefined
+    expect(labelX()).toBe(10)
+    field.dispose()
+  })
+
+  it.each([undefined, 'left', 'center', 'right'] as const)('keeps the required mark inside a clipped label lane at %s', labelAlign => {
     const field = new RenderFormField({
       label: '非常非常长的检查项目名称',
       labelWidth: 40,
+      labelAlign,
       labelOverflow: 'clip',
       required: true,
       child: new RenderTextBox({ value: '' }),

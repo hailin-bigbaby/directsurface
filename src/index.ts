@@ -595,7 +595,7 @@ export {
   type CommandMenuSeparatorItem,
   type CommandMenuSubmenuItem,
 } from './widgets/command_menu'
-export { type FormFieldStatus } from './widgets/form_field_shell'
+export { type FormFieldStatus, type FormFieldTextAlign } from './widgets/form_field_shell'
 export { type SurfaceAppearance } from './widgets/surface_appearance'
 export {
   ValueEditorEventEmitter,

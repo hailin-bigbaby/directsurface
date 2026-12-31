@@ -38,6 +38,7 @@ import {
   paintFormFieldShell,
   resolveFormFieldTextColor,
   type FormFieldStatus,
+  type FormFieldTextAlign,
 } from './form_field_shell'
 import {
   ValueEditorEventEmitter,
@@ -108,6 +109,7 @@ export class RenderNumberInput extends RenderBox implements
   private _disabled: boolean
   private _readonly: boolean
   private _status: FormFieldStatus
+  private _textAlign: FormFieldTextAlign
   private _prefixText: string
   private _suffixText: string
   private _fieldWidth = 160
@@ -171,6 +173,7 @@ export class RenderNumberInput extends RenderBox implements
     disabled?: boolean
     readonly?: boolean
     status?: FormFieldStatus
+    textAlign?: FormFieldTextAlign
     prefixText?: string
     suffixText?: string
   }) {
@@ -196,6 +199,7 @@ export class RenderNumberInput extends RenderBox implements
     this._disabled = opts.disabled ?? false
     this._readonly = opts.readonly ?? false
     this._status = opts.status ?? 'default'
+    this._textAlign = opts.textAlign ?? 'right'
     this._prefixText = opts.prefixText ?? ''
     this._suffixText = opts.suffixText ?? ''
     this._focusRegistration.refresh()
@@ -316,18 +320,30 @@ export class RenderNumberInput extends RenderBox implements
     this.markNeedsPaint()
   }
 
+  get textAlign(): FormFieldTextAlign { return this._textAlign }
+  set textAlign(value: FormFieldTextAlign) {
+    if (this._textAlign === value) return
+    this._textAlign = value
+    this._refreshTextGeometry()
+  }
+
   get prefixText(): string { return this._prefixText }
   set prefixText(prefixText: string) {
     if (this._prefixText === prefixText) return
     this._prefixText = prefixText
-    this.markNeedsPaint()
+    this._refreshTextGeometry()
   }
 
   get suffixText(): string { return this._suffixText }
   set suffixText(suffixText: string) {
     if (this._suffixText === suffixText) return
     this._suffixText = suffixText
-    this.markNeedsPaint()
+    this._refreshTextGeometry()
+  }
+
+  private _refreshTextGeometry(): void {
+    if (this._editing && this._focused) this._editSession.refresh()
+    else this.markNeedsPaint()
   }
 
   get btnWidth(): number {
@@ -446,7 +462,7 @@ export class RenderNumberInput extends RenderBox implements
         displayText: text,
         measureText: value => this._measureText(value),
       }).totalWidth,
-      align: 'right',
+      align: this._textAlign,
     })
   }
 
@@ -496,7 +512,7 @@ export class RenderNumberInput extends RenderBox implements
         measureText: text => this._measureText(text),
         fontSize: s.fontSize,
         fontFamily: s.numericFontFamily,
-        textX: { contentX: taX, contentWidth: taW, align: 'right' },
+        textX: { contentX: taX, contentWidth: taW, align: this._textAlign },
         textY: y + fieldHeight / 2,
         lineTop: y + 4,
         lineBottom: y + fieldHeight - 4,
@@ -507,8 +523,11 @@ export class RenderNumberInput extends RenderBox implements
         compositionUnderlineColor: s.focusedBorder,
       })
     } else {
-      dl.fillText(displayText, taX + taW, y + fieldHeight / 2,
-        textColor, s.fontSize, s.numericFontFamily, 'right', 'middle')
+      // Keep the sign visible when a centered value is wider than its slot.
+      const align = this._textAlign === 'center' && this._measureText(displayText) > taW ? 'left' : this._textAlign
+      const anchor = align === 'right' ? taX + taW : align === 'center' ? taX + taW / 2 : taX
+      dl.fillText(displayText, anchor, y + fieldHeight / 2,
+        textColor, s.fontSize, s.numericFontFamily, align, 'middle')
     }
 
     dl.popClip()
@@ -767,11 +786,13 @@ export class RenderNumberInput extends RenderBox implements
       return
     }
     if (this._inValueArea(e.position)) {
+      const entering = !this._focused
       FocusManager.instance.setFocus(this)
       this._editSession.focusComposer()
 
       if (this._editing) {
-        // 已在编辑模式：点击定位光标
+        // Focus reveals the end, but left and centered overflow showed the start before the click.
+        if (entering && this._textAlign !== 'right') this._textInput.setScrollX(0)
         const charIdx = this._singleLineInput.hitCharIndexFromGlobal(e.position.x)
         this._textInput.setSelection(charIdx, charIdx, { cursorPos: charIdx, syncComposer: false })
         if (e.joinGestureArena) {

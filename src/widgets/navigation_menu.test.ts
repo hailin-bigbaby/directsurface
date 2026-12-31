@@ -92,6 +92,7 @@ function collectContentChildren(root: RenderObject | undefined): RenderObject[] 
 describe('RenderNavigationMenu', () => {
   it('skips distant rows only while painting and includes them after scrolling', () => {
     const menu = new RenderNavigationMenu({
+      title: 'Navigation',
       groups: [{ key: 'group', title: 'Group', children: Array.from({ length: 40 }, (_, i) =>
         ({ key: String(i), title: String(i) })) }],
     })

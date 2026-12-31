@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { TextMeasurer } from '../core/text_measurer'
+import { ImGuiDarkTheme } from '../theme/default_theme'
+import { PaintContext } from '../rendering/paint_context'
 import { FocusManager } from '../core/focus_manager'
 import { InputComposer } from '../core/input_composer'
 import { PopupManager } from '../core/popup_manager'
@@ -229,4 +232,146 @@ it('strict stepping preserves decimal precision and establishes an explicit valu
 it('explicit deletion of a mixed placeholder clears it, and stepping a blank optional draft starts a value',()=>{
  const input=new RenderNumberInput({value:8,valueState:'mixed',allowEmpty:true,commitMode:'strict'});input.focusIn();inputElement().dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace'}));expect(input.commitEdit()).toBe(true);expect(input.getNullableValue()).toBeNull()
  input.focusIn();inputElement().dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp'}));expect(input.getNullableValue()).toBe(1);input.dispose()
+})
+
+function createTextRecordingContext(theme = ImGuiDarkTheme): { context: PaintContext; fillText: ReturnType<typeof vi.fn> } {
+  const fillText = vi.fn()
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    roundRect: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(),
+    fillRect: vi.fn(),
+    strokeRect: vi.fn(),
+    fillText,
+    measureText: vi.fn(text => ({ width: String(text).length * 8 }) as TextMetrics),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    closePath: vi.fn(),
+    set fillStyle(_value: string) {},
+    get fillStyle() { return '' },
+    set strokeStyle(_value: string) {},
+    get strokeStyle() { return '' },
+    lineWidth: 1,
+    font: '',
+    textAlign: 'left' as CanvasTextAlign,
+    textBaseline: 'middle' as CanvasTextBaseline,
+  } as unknown as CanvasRenderingContext2D
+  return { context: new PaintContext(ctx, theme), fillText }
+}
+
+describe('NumberInput alignment', () => {
+  it.each(['left', 'center', 'right'] as const)('keeps %s value, caret and hit testing aligned between decorations', textAlign => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const input = new RenderNumberInput({ value: 1234, prefixText: '$', suffixText: 'kg', textAlign })
+    input.offset = { x: 17, y: 4 }
+    input.layout(constraints)
+    const { x, w } = input['_textAreaRect']()
+    const factor = textAlign === 'left' ? 0 : textAlign === 'center' ? 0.5 : 1
+    const left = x + (w - 32) * factor
+    const paintX = () => {
+      const painted = createTextRecordingContext()
+      input.performPaint(painted.context, input.offset)
+      return painted.fillText.mock.calls.find(call => call[0] === '1234')![1]
+    }
+    expect(paintX()).toBeCloseTo(x + w * factor)
+    input.focusIn()
+    expect(paintX()).toBeCloseTo(left)
+    input.onPointerDown({ pointerId: 1, type: 'down', position: { x: left + 8, y: 14 } })
+    expect(inputElement().selectionStart).toBe(1)
+    input.onPointerMove({ pointerId: 1, type: 'move', position: { x: left + 24, y: 14 } })
+    input.onPointerUp({ pointerId: 1, type: 'up', position: { x: left + 24, y: 14 } })
+    expect([inputElement().selectionStart, inputElement().selectionEnd]).toEqual([1, 3])
+    input.dispose()
+  })
+
+  it('repositions a live composition without replacing the draft or changing the value', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const update = vi.spyOn(InputComposer.instance, 'updatePosition')
+    const onChange = vi.fn()
+    const input = new RenderNumberInput({ value: 12, onChange })
+    input.layout(constraints)
+    input.focusIn()
+    const ta = inputElement()
+    ta.dispatchEvent(new CompositionEvent('compositionstart'))
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '中' }))
+    const { x, w } = input['_textAreaRect']()
+    input.textAlign = 'center'
+    expect(update).toHaveBeenLastCalledWith(x + (w - 24) / 2 + 24, expect.any(Number))
+    expect(input.isComposing).toBe(true)
+    expect(input.draftText).toBe('12')
+    input.textAlign = 'left'
+    expect(update).toHaveBeenLastCalledWith(x + 24, expect.any(Number))
+    expect(input.value).toBe(12)
+    expect(onChange).not.toHaveBeenCalled()
+    input.dispose()
+  })
+
+  it.each(['left', 'center', 'right'] as const)('hits the visible portion of an overflowing %s value on first click', textAlign => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const input = new RenderNumberInput({ value: -123456789012, textAlign })
+    input.offset = { x: 12, y: 5 }
+    input.layout({ ...constraints, maxWidth: 85 })
+    const rect = input['_textAreaRect']()
+    const position = { x: rect.x + 1, y: 16 }
+    input.onPointerDown({ pointerId: 1, type: 'down', position })
+    const ta = inputElement()
+    if (textAlign === 'right') {
+      expect(ta.selectionStart).toBeGreaterThan(0)
+      expect(input['_textInput'].scrollX).toBeGreaterThan(0)
+    } else {
+      expect(ta.selectionStart).toBe(0)
+      expect(input['_textInput'].scrollX).toBe(0)
+      input.onPointerMove({ pointerId: 1, type: 'move', position: { ...position, x: rect.x + 24 } })
+      expect([ta.selectionStart, ta.selectionEnd]).toEqual([0, 3])
+    }
+    input.onPointerUp({ pointerId: 1, type: 'up', position })
+    input.dispose()
+  })
+
+  it.each(['left', 'center', 'right'] as const)('refreshes %s composition coordinates as decorations change', textAlign => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const update = vi.spyOn(InputComposer.instance, 'updatePosition')
+    const onChange = vi.fn()
+    const input = new RenderNumberInput({ value: 12, textAlign, onChange })
+    input.layout(constraints)
+    input.focusIn()
+    const ta = inputElement()
+    ta.dispatchEvent(new CompositionEvent('compositionstart'))
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '中' }))
+    const factor = textAlign === 'left' ? 0 : textAlign === 'center' ? 0.5 : 1
+    const checkPosition = () => {
+      const { x, w } = input['_textAreaRect']()
+      expect(update).toHaveBeenLastCalledWith(x + (w - 24) * factor + 24, expect.any(Number))
+      expect(input.isComposing).toBe(true)
+      expect(input.draftText).toBe('12')
+    }
+    input.prefixText = '约'
+    checkPosition()
+    input.suffixText = 'kg'
+    checkPosition()
+    input.prefixText = ''
+    input.suffixText = ''
+    checkPosition()
+    expect(onChange).not.toHaveBeenCalled()
+    input.dispose()
+  })
+
+  it('shows the sign of an oversized centered number and scrolls to the editing caret', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const input = new RenderNumberInput({ value: -123456789, textAlign: 'center' })
+    input.layout({ ...constraints, maxWidth: 80 })
+    const { x, w } = input['_textAreaRect']()
+    const painted = createTextRecordingContext()
+    input.performPaint(painted.context, input.offset)
+    expect(painted.fillText.mock.calls.find(call => call[0] === '-123456789')![1]).toBe(x)
+    input.focusIn()
+    expect(input['_textInput'].scrollX).toBeGreaterThan(0)
+    expect(80 - input['_textInput'].scrollX).toBeLessThanOrEqual(w)
+    input.dispose()
+  })
 })

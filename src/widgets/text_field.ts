@@ -7,7 +7,7 @@ import { unionRect } from '../core/geometry'
 import { RenderBox, type RenderBoxOptions } from '../layout/render_box'
 import { DrawList } from '../rendering/draw_list'
 import type { PaintContext } from '../rendering/paint_context'
-import { paintSingleLineEditableText } from '../rendering/single_line_text_renderer'
+import { paintSingleLineEditableText, resolveSingleLineTextOriginX } from '../rendering/single_line_text_renderer'
 import type { BoxConstraints, LayoutContext, Offset, Rect } from '../core/render_object'
 import { constrainSize, RenderObject } from '../core/render_object'
 import { runCleanupSteps } from '../core/disposable'
@@ -50,6 +50,7 @@ import {
   resolveFormFieldTextColor,
   type FormFieldRect,
   type FormFieldStatus,
+  type FormFieldTextAlign,
 } from './form_field_shell'
 import { paintIconGlyph, type IconName } from './icon'
 import { TooltipService } from './tooltip'
@@ -127,6 +128,7 @@ export class RenderTextBox extends RenderBox implements
   static override debugTypeName = 'RenderTextBox'
   readonly preventsPointerActivationOnAccept = true
   private _value: string
+  private _textAlign: FormFieldTextAlign
   placeholder: string
   onChange?: (value: string) => void
   onSubmit?: (value: string) => void
@@ -172,7 +174,7 @@ export class RenderTextBox extends RenderBox implements
     getTextOrigin: () => {
       const textRect = this._inlineLayout()
       return {
-        x: textRect.valueRect.x,
+        x: this._textOriginX(textRect.valueRect),
         y: textRect.valueRect.y,
       }
     },
@@ -202,6 +204,7 @@ export class RenderTextBox extends RenderBox implements
 
   constructor(opts: RenderBoxOptions & {
     value?: string
+    textAlign?: FormFieldTextAlign
     placeholder?: string
     onChange?: (value: string) => void
     onSubmit?: (value: string) => void
@@ -228,6 +231,7 @@ export class RenderTextBox extends RenderBox implements
     super(opts)
     this._maxLength = normalizeMaxLength(opts.maxLength)
     this._value = normalizeTextLength(opts.value ?? '', this._maxLength)
+    this._textAlign = opts.textAlign ?? 'left'
     this.placeholder = opts.placeholder ?? ''
     this.onChange = opts.onChange
     this.onSubmit = opts.onSubmit
@@ -256,19 +260,41 @@ export class RenderTextBox extends RenderBox implements
     return isImeCompositionKey(event) || this._textInput.composing
   }
 
+  get textAlign(): FormFieldTextAlign { return this._textAlign }
+  set textAlign(value: FormFieldTextAlign) {
+    if (value === this._textAlign) return
+    this._textAlign = value
+    this._refreshTextGeometry()
+  }
+
   get value(): string { return this._value }
   set value(value: string) {
     value = normalizeTextLength(value, this._maxLength)
     if (!this._applyingEditorValue) this._clearEditHistory()
     if (this._value === value) return
     this._value = value
-    if (this._focused) {
-      this._textInput.clampSelection(this._value.length)
-      if (this._textInput.hasSession && this._textInput.composerValue !== value) {
-        this._textInput.setComposerValue(value)
+    // User edits sync the port and refresh after applying the adapter's final selection.
+    if (this._applyingEditorValue || !this._focused) {
+      this.markNeedsPaint()
+      return
+    }
+    const input = this._textInput
+    input.clampSelection(value.length)
+    if (input.hasSession && (input.composerValue !== value || input.composing)) {
+      input.setComposerValue(value)
+      input.clearComposition()
+      // Replacing host text moves its selection to the end. Restore the clamped range.
+      const { selStart, selEnd, cursorPos } = input
+      if (selStart !== value.length || selEnd !== value.length) {
+        input.setSelection(selStart, selEnd, { cursorPos, syncComposer: true })
       }
     }
-    this.markNeedsPaint()
+    this._refreshTextGeometry()
+  }
+
+  private _refreshTextGeometry(): void {
+    if (this._focused && this._textInput.hasSession) this._editSession.refresh()
+    else this.markNeedsPaint()
   }
 
   get disabled(): boolean { return this._disabled }
@@ -314,7 +340,7 @@ export class RenderTextBox extends RenderBox implements
         },
       )
     }
-    this.markNeedsPaint()
+    this._refreshTextGeometry()
   }
 
   get status(): FormFieldStatus { return this._status }
@@ -343,21 +369,21 @@ export class RenderTextBox extends RenderBox implements
   set prefixText(prefixText: string) {
     if (this._prefixText === prefixText) return
     this._prefixText = prefixText
-    this.markNeedsPaint()
+    this._refreshTextGeometry()
   }
 
   get suffixText(): string { return this._suffixText }
   set suffixText(suffixText: string) {
     if (this._suffixText === suffixText) return
     this._suffixText = suffixText
-    this.markNeedsPaint()
+    this._refreshTextGeometry()
   }
 
   get clearable(): boolean { return this._clearable }
   set clearable(clearable: boolean) {
     if (this._clearable === clearable) return
     this._clearable = clearable
-    this.markNeedsPaint()
+    this._refreshTextGeometry()
   }
 
   get maxLength(): number | null { return this._maxLength }
@@ -405,14 +431,16 @@ export class RenderTextBox extends RenderBox implements
   set guideText(guideText: string) {
     if (this._guideText === guideText) return
     this._guideText = guideText
-    this.markNeedsPaint()
+    if (this._textAlign === 'left') this.markNeedsPaint()
+    else this._refreshTextGeometry()
   }
 
   get guideVisibility(): TextBoxGuideVisibility { return this._guideVisibility }
   set guideVisibility(guideVisibility: TextBoxGuideVisibility) {
     if (this._guideVisibility === guideVisibility) return
     this._guideVisibility = guideVisibility
-    this.markNeedsPaint()
+    if (this._textAlign === 'left') this.markNeedsPaint()
+    else this._refreshTextGeometry()
   }
 
   visitChildren(_visitor: (child: RenderObject) => void): void {}
@@ -496,26 +524,32 @@ export class RenderTextBox extends RenderBox implements
     dl.pushClip(layout.valueRect.x, y + 2, layout.valueRect.w, Math.max(0, fieldHeight - 4))
 
     const displayValue = this._displayText()
-    const textX = layout.valueRect.x - this._textInput.scrollX
     const guideText = this._visibleGuideText()
+    const placeholder = !displayValue && !guideText ? this.placeholder : undefined
     // Fit static compound values without changing the editor's text, IME or caret offsets.
     if (!this._focused && !this._textInput.composing && !this.secureInputSession &&
         (layout.trailingRect || this._inputAdapter || (this.parent && 'isFieldHost' in this.parent))) {
       const { x, y, w, h } = layout.valueRect
       const typed = displayValue || (guideText ? '' : this.placeholder)
+      const start = this._textAlign === 'left' ? x : this._textOriginX(layout.valueRect, this._measureText(typed))
       const result = paintSingleLineText(dl, {
-        text: typed, x, y: y + h / 2, maxWidth: w,
+        text: typed, x: start, y: y + h / 2, maxWidth: w,
         color: displayValue ? resolveFormFieldTextColor(s, this.disabled) : resolveFormFieldPlaceholderColor(s, this.disabled),
         fontSize: s.fontSize, fontFamily: s.fontFamily,
       })
       if (guideText && result.text === displayValue) {
-        paintSingleLineText(dl, { text: guideText, x: x + result.width, y: y + h / 2, maxWidth: w - result.width,
+        paintSingleLineText(dl, { text: guideText, x: start + result.width, y: y + h / 2, maxWidth: w - result.width,
           color: resolveFormFieldPlaceholderColor(s, this.disabled), fontSize: s.fontSize, fontFamily: s.fontFamily })
       }
       dl.popClip()
       return
     }
-    paintSingleLineEditableText({
+    // The placeholder has its own width and never contributes to the caret position.
+    const textX = this._textAlign === 'left' ? layout.valueRect.x - this._textInput.scrollX
+      : placeholder && !this._textInput.compositionText
+        ? this._textOriginX(layout.valueRect, this._measureText(placeholder))
+        : this._textSlot(layout.valueRect)
+    const endX = paintSingleLineEditableText({
       dl,
       controller: this._textInput,
       displayText: displayValue,
@@ -531,7 +565,7 @@ export class RenderTextBox extends RenderBox implements
       caretColor: s.caretColor,
       compositionTextColor: s.compositionText,
       compositionUnderlineColor: s.focusedBorder,
-      placeholder: displayValue.length === 0 && guideText.length === 0 ? this.placeholder : undefined,
+      placeholder,
       placeholderColor: resolveFormFieldPlaceholderColor(s, this.disabled),
       showSelection: this._focused && !this.disabled,
       showCaret: false,
@@ -539,7 +573,7 @@ export class RenderTextBox extends RenderBox implements
     if (guideText.length > 0 && !this._textInput.composing) {
       dl.fillText(
         guideText,
-        textX + this._measureText(displayValue),
+        endX,
         layout.valueRect.y + layout.valueRect.h / 2,
         resolveFormFieldPlaceholderColor(s, this.disabled),
         s.fontSize,
@@ -583,14 +617,34 @@ export class RenderTextBox extends RenderBox implements
     return this._guideText
   }
 
+  private _textSlot(rect: FormFieldRect) {
+    // Guide characters follow the value but are excluded from selection and IME offsets.
+    const guide = this._textInput.composing ? '' : this._visibleGuideText()
+    const contentWidth = guide ? Math.max(0, rect.w - this._measureText(guide)) : rect.w
+    return { contentX: rect.x, contentWidth, align: this._textAlign }
+  }
+
+  private _textOriginX(rect: FormFieldRect, textWidth?: number): number {
+    if (this._textAlign === 'left') return rect.x
+    if (textWidth === undefined) {
+      const displayText = this._displayText()
+      textWidth = this._textInput.composing
+        ? resolveSingleLineEditableTextLayout({
+            controller: this._textInput, displayText, measureText: text => this._measureText(text),
+          }).totalWidth
+        : this._measureText(displayText)
+    }
+    return resolveSingleLineTextOriginX({ ...this._textSlot(rect), textWidth })
+  }
+
   private _caretX(valueRect: FormFieldRect): number {
-    const { caretOffset } = resolveSingleLineEditableTextLayout({
+    const { caretOffset, totalWidth } = resolveSingleLineEditableTextLayout({
       font: this._inputStyle(),
       controller: this._textInput,
       displayText: this._displayText(),
       measureText: text => this._measureText(text),
     })
-    return valueRect.x - this._textInput.scrollX + caretOffset
+    return this._textOriginX(valueRect, totalWidth) - this._textInput.scrollX + caretOffset
   }
 
   private _caretDirtyRect(): Rect {
@@ -1117,10 +1171,16 @@ export class RenderTextBox extends RenderBox implements
       this.markNeedsPaint()
       return
     }
+    const entering = !this._focused
+    // A focus-only guide moves centered and right-aligned values. Hit the pre-focus glyphs.
+    const initialIndex = entering && this._textAlign !== 'left' && this._guideVisibility === 'focused' && this._guideText
+      ? this._singleLineInput.hitCharIndexFromGlobal(e.position.x) : undefined
     FocusManager.instance.setFocus(this)
     this._editSession.focusComposer()
 
-    const charIdx = this._singleLineInput.hitCharIndexFromGlobal(e.position.x)
+    // Initial focus reveals the end. Hit the text that was visible before the press.
+    if (entering) this._textInput.setScrollX(0)
+    const charIdx = initialIndex ?? this._singleLineInput.hitCharIndexFromGlobal(e.position.x)
     this._textInput.setSelection(charIdx, charIdx, { cursorPos: charIdx, syncComposer: false })
     this._pointerIntent = 'selection'
     if (e.joinGestureArena) {
@@ -1422,7 +1482,7 @@ export class RenderTextBox extends RenderBox implements
 
   reset(newValue = ''): void {
     this._clearEditHistory()
-    this.value = normalizeTextLength(newValue, this.maxLength)
+    this._value = normalizeTextLength(newValue, this.maxLength)
     this._textInput.setScrollX(0)
     this._textInput.setSelection(this.value.length, this.value.length, {
       cursorPos: this.value.length,
@@ -1430,8 +1490,9 @@ export class RenderTextBox extends RenderBox implements
     })
     if (this._focused) {
       this._textInput.setComposerValue(this.value)
+      this._textInput.clearComposition()
     }
-    this.markNeedsPaint()
+    this._refreshTextGeometry()
   }
 
   private _clearValue(): void {

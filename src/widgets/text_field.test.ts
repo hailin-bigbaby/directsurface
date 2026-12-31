@@ -11,6 +11,7 @@ import { DrawList } from '../rendering/draw_list'
 import { PaintContext } from '../rendering/paint_context'
 import { RenderFormField } from './form_field'
 import { RenderTextBox } from './text_field'
+import { RenderButtonEdit } from './button_edit'
 import type { ValueEditor } from './value_editor'
 
 const constraints: BoxConstraints = {
@@ -30,6 +31,7 @@ function paintTextFieldShell(
   let strokeStyle = ''
   const ctx = {
     save: vi.fn(),
+    fillRect: vi.fn(),
     restore: vi.fn(),
     beginPath: vi.fn(),
     roundRect: vi.fn(),
@@ -79,6 +81,109 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('RenderTextBox text alignment', () => {
+  it.each(['left', 'center', 'right'] as const)('aligns display, selection, IME and hit testing at %s', textAlign => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const draw = vi.spyOn(DrawList.prototype, 'fillText')
+    const field = new RenderTextBox({ value: 'ABCD', textAlign, prefixText: '$', suffixText: 'kg', clearable: true })
+    field.offset = { x: 20, y: 10 }
+    field.layout(constraints)
+    const { x, w } = field['_inlineLayout']().valueRect
+    const start = x + (w - 32) * (textAlign === 'left' ? 0 : textAlign === 'center' ? 0.5 : 1)
+    paintTextFieldShell(field)
+    expect(draw.mock.calls.find(([text]) => text === 'ABCD')![1]).toBe(start - 20)
+    const point = { x: start + 8, y: 22 }
+    field.onPointerDown({ type: 'down', pointerId: 1, position: point })
+    expect(inputElement().selectionStart).toBe(1)
+    expect(parseFloat(inputElement().style.left)).toBe(start + 8)
+    field.onPointerMove({ type: 'move', pointerId: 1, position: { ...point, x: start + 24 } })
+    expect([inputElement().selectionStart, inputElement().selectionEnd]).toEqual([1, 3])
+    draw.mockClear()
+    paintTextFieldShell(field)
+    expect(draw.mock.calls.find(([text]) => text === 'ABCD')![1]).toBe(start - 20)
+    field.onPointerUp({ type: 'up', pointerId: 1, position: { ...point, x: start + 24 } })
+    field.dispose()
+  })
+
+  it.each(['center', 'right'] as const)('aligns a %s placeholder independently of the empty caret', textAlign => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const draw = vi.spyOn(DrawList.prototype, 'fillText')
+    const field = new RenderTextBox({ placeholder: 'Hint', textAlign, actions: [{ label: 'Go' }] })
+    field.layout(constraints)
+    const { x, w } = field['_inlineLayout']().valueRect
+    const factor = textAlign === 'center' ? 0.5 : 1
+    for (const editing of [false, true]) {
+      if (editing) field.focusIn()
+      draw.mockClear()
+      paintTextFieldShell(field)
+      expect(draw.mock.calls.find(([text]) => text === 'Hint')![1]).toBe(x + (w - 32) * factor)
+    }
+    expect(parseFloat(inputElement().style.left)).toBe(x + w * factor)
+    field.dispose()
+  })
+
+  it('keeps typed text and a focus-only guide together without adding guide characters to the value', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const draw = vi.spyOn(DrawList.prototype, 'fillText')
+    const field = new RenderTextBox({ value: 'AB', textAlign: 'right', guideText: '___', guideVisibility: 'focused' })
+    field.layout(constraints)
+    const { x, w } = field['_inlineLayout']().valueRect
+    field.onPointerDown({ type: 'down', pointerId: 1, position: { x: x + w - 8, y: 12 } })
+    paintTextFieldShell(field)
+    expect(draw.mock.calls.find(([text]) => text === 'AB')![1]).toBe(x + w - 40)
+    expect(draw.mock.calls.find(([text]) => text === '___')![1]).toBe(x + w - 24)
+    expect(inputElement().selectionStart).toBe(1)
+    expect(inputElement().value).toBe('AB')
+    field.dispose()
+  })
+
+  it('repositions the transient caret and preedit without changing layout or committing a composition', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const onChange = vi.fn()
+    const field = new RenderTextBox({ value: 'ABC', onChange })
+    expect(field.textAlign).toBe('left')
+    field.layout(constraints)
+    field.focusIn()
+    const ta = inputElement()
+    field['_textInput'].setSelection(1, 3, { cursorPos: 3, syncComposer: true })
+    ta.dispatchEvent(new CompositionEvent('compositionstart'))
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '中' }))
+    const layout = vi.spyOn(field, 'markNeedsLayout')
+    const line = vi.spyOn(DrawList.prototype, 'line').mockImplementation(() => {})
+    const ctx = new PaintContext({ save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn() } as unknown as CanvasRenderingContext2D)
+    const { x, w } = field['_inlineLayout']().valueRect
+    for (const align of ['center', 'right', 'left'] as const) {
+      field.textAlign = align
+      const expected = x + (w - 16) * (align === 'left' ? 0 : align === 'center' ? 0.5 : 1) + 16
+      field.performTransientPaint(ctx, field.globalOffset)
+      expect(line.mock.calls.at(-1)![0]).toBe(expected)
+      expect(parseFloat(ta.style.left)).toBe(expected)
+      expect(field.isComposing).toBe(true)
+    }
+    expect(field.value).toBe('ABC')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(layout).not.toHaveBeenCalled()
+    field.dispose()
+  })
+
+  it.each(['center', 'right'] as const)('keeps the first click on long text and restores %s after shortening', textAlign => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const field = new RenderTextBox({ value: 'ABCDE'.repeat(12), textAlign })
+    field.layout(constraints)
+    const { x, w } = field['_inlineLayout']().valueRect
+    const position = { x: x + 8, y: 12 }
+    field.onPointerDown({ type: 'down', pointerId: 1, position })
+    field.onPointerUp({ type: 'up', pointerId: 1, position })
+    expect(inputElement().selectionStart).toBe(1)
+    field.reset('ABCDE'.repeat(12))
+    expect(field['_textInput'].scrollX).toBeGreaterThan(0)
+    field.value = 'AB'
+    expect(field['_textInput'].scrollX).toBe(0)
+    expect(parseFloat(inputElement().style.left)).toBe(x + (textAlign === 'center' ? (w + 16) / 2 : w))
+    field.dispose()
+  })
+})
+
 describe('RenderTextBox input lifecycle', () => {
   it('provides adapters with the edit selection before a paste', () => {
     vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
@@ -114,6 +219,94 @@ describe('RenderTextBox input lifecycle', () => {
 
     expect(field.value).toBe('')
 
+    field.dispose()
+  })
+
+  it.each([false, true])('hits the original text on first press and retains scrolling on later presses (button=%s)', button => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const value = 'abcdefghijklmnopqrstuvwxyz'
+    const field = button ? new RenderButtonEdit({ value, buttons: [{ label: 'Go' }] }) : new RenderTextBox({ value })
+    field.offset = { x: 20, y: 10 }
+    field.layout({ ...constraints, maxWidth: 128 })
+    const { x } = field['_inlineLayout']().valueRect
+    const pointer = { pointerId: 1, position: { x: x + 8, y: 22 } }
+    field.onPointerDown({ ...pointer, type: 'down' })
+    expect(inputElement().selectionStart).toBe(1)
+    expect(field['_textInput'].scrollX).toBe(0)
+    field.onPointerMove({ ...pointer, type: 'move', position: { x: x + 32, y: 22 } })
+    expect([inputElement().selectionStart, inputElement().selectionEnd]).toEqual([1, 4])
+    field.onPointerUp({ ...pointer, type: 'up' })
+    field.blur()
+    field.requestFocus()
+    expect(inputElement().selectionStart).toBe(value.length)
+    expect(field['_textInput'].scrollX).toBeGreaterThan(0)
+    field.onPointerDown({ ...pointer, type: 'down' })
+    expect(inputElement().selectionStart).toBeGreaterThan(1)
+    field.onPointerUp({ ...pointer, type: 'up' })
+    field.dispose()
+  })
+
+  it('reveals a short external replacement and keeps the port selection aligned without emitting changes', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const update = vi.spyOn(InputComposer.instance, 'updatePosition')
+    const onChange = vi.fn()
+    const field = new RenderTextBox({ value: '0123456789'.repeat(4), onChange })
+    field.layout(constraints)
+    field.focusIn()
+    expect(field['_textInput'].scrollX).toBeGreaterThan(0)
+    field.value = 'A'
+    const { x } = field['_inlineLayout']().valueRect
+    expect(field['_textInput'].scrollX).toBe(0)
+    expect(inputElement().selectionStart).toBe(1)
+    expect(update).toHaveBeenLastCalledWith(x + 8, expect.any(Number))
+    field.setValue('abcd')
+    expect(inputElement().selectionStart).toBe(field['_textInput'].cursorPos)
+    field.reset('xyz')
+    expect(inputElement().selectionStart).toBe(3)
+    expect(update).toHaveBeenLastCalledWith(x + 24, expect.any(Number))
+    expect(onChange).not.toHaveBeenCalled()
+    field.dispose()
+  })
+
+  it('tracks decorations during composition without replacing the draft', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const update = vi.spyOn(InputComposer.instance, 'updatePosition')
+    const field = new RenderTextBox({ value: 'abc' })
+    field.layout(constraints)
+    field.focusIn()
+    const ta = inputElement()
+    ta.dispatchEvent(new CompositionEvent('compositionstart'))
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '中' }))
+    field.prefixText = '编号'
+    expect(update).toHaveBeenLastCalledWith(field['_inlineLayout']().valueRect.x + 32, expect.any(Number))
+    field.prefixText = ''
+    expect(update).toHaveBeenLastCalledWith(field['_inlineLayout']().valueRect.x + 32, expect.any(Number))
+    expect(field.isComposing).toBe(true)
+    expect(field.value).toBe('abc')
+    field.value = 'X'
+    expect(field.isComposing).toBe(false)
+    expect(ta.value).toBe('X')
+    expect(update).toHaveBeenLastCalledWith(field['_inlineLayout']().valueRect.x + 8, expect.any(Number))
+    field.dispose()
+  })
+
+  it('recalculates scroll when the clear button, suffix or icon changes the available width', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const field = new RenderTextBox({ value: '1234567890'.repeat(4) })
+    field.layout(constraints)
+    field.focusIn()
+    const initial = field['_textInput'].scrollX
+    field.clearable = true
+    const withClear = field['_textInput'].scrollX
+    expect(withClear).toBeGreaterThan(initial)
+    field.suffixText = 'kg'
+    expect(field['_textInput'].scrollX).toBeGreaterThan(withClear)
+    field.readonly = true
+    field.suffixText = ''
+    expect(field['_textInput'].scrollX).toBe(initial)
+    field.prefixIcon = 'search'
+    field.layout(constraints)
+    expect(field['_textInput'].scrollX).toBeGreaterThan(initial)
     field.dispose()
   })
 

@@ -7,7 +7,7 @@ import type { PaintContext } from '../rendering/paint_context'
 import { wrapMeasuredTextLines } from '../rendering/text_block_layout'
 import { fitSingleLineText } from '../rendering/text_painter'
 import { deriveLabeledFieldStyle } from '../theme/component_styles'
-import { paintFieldStatus, FIELD_UNIT, type FieldUnit, formFieldPaintContext, type FormFieldStatus } from './form_field_shell'
+import { paintFieldStatus, FIELD_UNIT, type FieldUnit, formFieldPaintContext, type FormFieldStatus, type FormFieldTextAlign } from './form_field_shell'
 import { RenderValidationBadge } from './validation_badge'
 
 export type FormFieldValidationDisplay = 'compact' | 'inline' | 'status-only' | 'none'
@@ -22,6 +22,7 @@ export interface RenderFormFieldOptions extends RenderBoxOptions {
   unit?: string
   metaText?: string
   metaTone?: FormFieldMetaTone
+  labelAlign?: FormFieldTextAlign
   labelWidth?: number
   labelGap?: number
   labelOverflow?: FormFieldLabelOverflow
@@ -41,6 +42,7 @@ export class RenderFormField extends RenderBox {
   private _metaTone: FormFieldMetaTone = 'default'
   private _validationBadge?: RenderValidationBadge
   private _validationBadgeHost?: RenderBox
+  private _labelAlign?: FormFieldTextAlign
   private _labelWidth?: number
   private _parentLabelWidthOverride?: number
   private _parentLabelOverflowOverride?: FormFieldLabelOverflow
@@ -75,6 +77,7 @@ export class RenderFormField extends RenderBox {
     this._unit = options.unit ?? ''
     this._metaText = options.metaText ?? ''
     this._metaTone = options.metaTone ?? 'default'
+    this._labelAlign = options.labelAlign
     this._labelWidth = options.labelWidth
     this._labelGap = options.labelGap
     this._labelOverflow = options.labelOverflow ?? 'expand'
@@ -90,6 +93,13 @@ export class RenderFormField extends RenderBox {
 
   protected override get supportsAdorners(): boolean {
     return true
+  }
+
+  get labelAlign(): FormFieldTextAlign | undefined { return this._labelAlign }
+  set labelAlign(value: FormFieldTextAlign | undefined) {
+    if (this._labelAlign === value) return
+    this._labelAlign = value
+    this.markNeedsPaint()
   }
 
   get labelWidth(): number | undefined { return this._labelWidth }
@@ -442,27 +452,29 @@ export class RenderFormField extends RenderBox {
       ? TextMeasurer.measureWidth('*', style.labelFontSize, context.theme.fontFamily)
       : 0
     const labelTextWidth = Math.max(0, labelWidth - requiredWidth)
+    const align = this._labelAlign ?? (this._resolvedLabelPlacement === 'top' ? 'left' : 'right')
+    const labelX = offset.x + (align === 'right' ? labelTextWidth : align === 'center' ? labelTextWidth / 2 : 0)
     if (labelTextWidth > 0 && this._paintLabelText) {
       const clipLabel = this._paintLabelWidth > labelTextWidth || labelRowHeight < style.labelLineHeight
       if (clipLabel) dl.pushClip(offset.x, offset.y, labelTextWidth, labelRowHeight)
       dl.fillText(
         this._paintLabelText,
-        offset.x + (this._resolvedLabelPlacement === 'top' ? 0 : labelTextWidth),
+        labelX,
         offset.y + labelRowHeight / 2,
         style.labelColor,
         style.labelFontSize,
         context.theme.fontFamily,
-        this._resolvedLabelPlacement === 'top' ? 'left' : 'right',
+        align,
         'middle', style.labelFontWeight,
       )
       if (clipLabel) dl.popClip()
     }
     if (this._required) {
+      const textWidth = Math.min(this._paintLabelWidth, labelTextWidth)
+      const markX = labelX + (align === 'left' ? textWidth : align === 'center' ? textWidth / 2 : 0)
       dl.fillText(
         '*',
-        offset.x + (this._resolvedLabelPlacement === 'top'
-          ? Math.min(this._paintLabelWidth, labelTextWidth)
-          : labelTextWidth),
+        markX,
         offset.y + labelRowHeight / 2,
         style.labelRequiredColor,
         style.labelFontSize,

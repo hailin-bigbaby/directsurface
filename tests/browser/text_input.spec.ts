@@ -88,3 +88,81 @@ test('plain text editing and navigation remain available in the browser package'
   })
   expect(result).toEqual([6, 'function'])
 })
+
+test('TextBox keeps selection, preedit and input geometry synchronized when alignment changes', async ({ page }) => {
+  const manager = await openFields(page)
+  const box = await manager.evaluateHandle(fm => fm.current as unknown as import('../../src/index').RenderTextBox)
+  const carrier = page.locator('#__ds_ui_input__')
+  await expect(carrier).toBeFocused()
+  await page.keyboard.type('ABC-123')
+  await page.keyboard.press('Shift+ArrowLeft')
+  await page.keyboard.press('Shift+ArrowLeft')
+  const align = async (value: 'left' | 'center' | 'right') => box.evaluate((field, value) => {
+    field.textAlign = value
+    return parseFloat((document.activeElement as HTMLTextAreaElement).style.left)
+  }, value)
+  // Keyboard selection is read back from the host on the next animation frame.
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+  const left = await align('left')
+  const center = await align('center')
+  const right = await align('right')
+  expect(right).toBeGreaterThan(left)
+  expect(center).toBeCloseTo((left + right) / 2, 1)
+  await expect(carrier).toHaveJSProperty('selectionStart', 5)
+  await expect(carrier).toHaveJSProperty('selectionEnd', 7)
+  const protocol = await page.context().newCDPSession(page)
+  await protocol.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 })
+  const composing = await align('center')
+  expect(composing).toBeGreaterThan(center)
+  await expect(carrier).toHaveValue('ABC-1zhong')
+  expect(await box.evaluate(field => [field.value, field.isComposing])).toEqual(['ABC-123', true])
+  await protocol.send('Input.insertText', { text: '中' })
+  await expect(carrier).toHaveValue('ABC-1中')
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(carrier).toHaveValue('ABC-123')
+  await expect(carrier).toBeFocused()
+})
+
+test('number alignment moves the caret but preserves the live form selection and field bounds', async ({ page }) => {
+  await page.goto('/')
+  await page.waitForFunction(() => !!(window as any).renderingUnderTest)
+  const quantity = await page.evaluateHandle(() => {
+    const a = renderingUnderTest
+    document.body.innerHTML = '<canvas id="app" style="width:100%;height:100%"></canvas>'
+    const input = new a.RenderNumberInput({ value: 32, prefixText: '$', suffixText: ' USD' })
+    const field = new a.RenderFormField({ label: 'Amount', child: input })
+    const panel = new a.RenderStackPanel({ padding: 20, crossAxisAlignment: 'stretch' })
+    panel.addChild(field)
+    const root = new a.RenderWindow({ title: 'Order', chrome: 'none' })
+    root.addChild(panel)
+    a.Application.mount('#app').run(root)
+    return input
+  })
+  await page.waitForFunction(input => input.size.width > 0, quantity)
+  const origin = await quantity.evaluate(input => input.globalOffset)
+  await page.mouse.click(origin.x + 10, origin.y + 12)
+  const carrier = page.locator('#__ds_ui_input__')
+  await expect(carrier).toBeFocused()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('1234')
+  await page.keyboard.press('Shift+ArrowLeft')
+  const positions: number[] = []
+  for (const align of ['left', 'center', 'right'] as const) {
+    const offset = await quantity.evaluate((input, value) => {
+      input.textAlign = value
+      const field = input.parent as import('../../src/index').RenderFormField
+      field.labelAlign = value
+      return input.globalOffset
+    }, align)
+    expect(offset).toEqual(origin)
+    await expect(carrier).toBeFocused()
+    await expect(carrier).toHaveValue('1234')
+    await expect(carrier).toHaveJSProperty('selectionStart', 3)
+    await expect(carrier).toHaveJSProperty('selectionEnd', 4)
+    positions.push(await carrier.evaluate(el => parseFloat(el.style.left)))
+  }
+  expect(positions[2]).toBeGreaterThan(positions[0]!)
+  expect(positions[1]).toBeCloseTo((positions[0]! + positions[2]!) / 2, 1)
+  await page.keyboard.press('Escape')
+  expect(await quantity.evaluate(input => input.value)).toBe(32)
+})

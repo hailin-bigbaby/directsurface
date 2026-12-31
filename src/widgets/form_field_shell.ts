@@ -17,6 +17,7 @@ import {
 import { rgba, themeMetricSignature, type Color, type ResolvedTheme } from '../theme/theme'
 import { paintIconGlyph, type IconName } from './icon'
 
+export type FormFieldTextAlign = 'left' | 'center' | 'right'
 export type FormFieldStatus = 'default' | 'success' | 'warning' | 'error'
 
 export interface FormFieldShellMetrics {
