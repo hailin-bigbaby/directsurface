@@ -3,7 +3,7 @@
 > **通用布局能力**：`RenderCommandButton` 继承按钮的统一 `RenderBox` 布局属性，实例支持 `width`、`height`、min/max、`margin` 和槽位对齐；未列入构造参数表的字段在创建后赋值。详见[组件通用布局属性](../common-layout-properties.md)。
 
 
-DirectSurface UI 的命令按钮公共类名是 `RenderCommandButton`。它把普通文字按钮绑定到 `CommandManager` 中的命令 id，让按钮的标题、tooltip、禁用态、loading 态和执行入口都从命令系统统一取得。
+DirectSurface UI 的命令按钮公共类名是 `RenderCommandButton`。它把普通按钮绑定到 `CommandManager` 中的命令 id，让按钮的标题、tooltip、禁用态、loading 态和执行入口都从命令系统统一取得。
 
 `RenderCommandButton` 适合页面上的普通操作按钮，例如保存、提交、删除、刷新。它继承 `RenderButton` 的布局和视觉能力，但执行逻辑来自命令系统。命令本身由 `AppCommand` 描述，注册在 `CommandManager` 的根作用域或局部 `CommandScope` 中。
 
@@ -137,6 +137,7 @@ const pageScope = new RenderCommandScope({
 | `commandManager` | `CommandManager` | 从 app context 解析 | 显式指定命令管理器。未指定时读取 `commandManagerContextKey`。 |
 | `label` | `string` | `commandId`，随后同步命令 `title` | 显式按钮文字。设置后优先于命令 `title`。 |
 | `tooltip` | `string` | `''`，随后同步命令状态 | 显式 tooltip。设置后优先于禁用原因和命令描述。 |
+| `icon` | `IconName \| null` | 命令图标 | 指定图标覆盖当前按钮，传 `null` 隐藏。 |
 | `variant` | `ButtonVariant` | `'default'` | 传给 `RenderButton` 的按钮视觉类型。 |
 
 ```ts
@@ -160,7 +161,7 @@ const auditButton = new RenderCommandButton({
 | `id` | `string` | 命令 id。按钮通过 `commandId` 引用。 |
 | `title` | `string` | 默认按钮文字。 |
 | `description` | `string` | 默认 tooltip 候选。命令可用时常用于说明动作。 |
-| `icon` | `string` | 命令元数据。`RenderCommandButton` 当前不绘制 icon；工具栏、菜单可使用。 |
+| `icon` | `string` | 默认显示支持的内置图标。 |
 | `shortcut` | `string \| readonly string[]` | 快捷键元数据。按钮本身不注册快捷键，快捷键由 `CommandShortcutController` 处理。 |
 | `permission` | `string \| readonly string[]` | 功能权限。所有权限都通过才可用。 |
 | `visible` | `(context) => boolean` | 命令是否可见。对于 `RenderCommandButton`，不可见会同步到按钮 `visible=false`，按钮折叠为 0 尺寸并从布局中移除。 |
@@ -432,6 +433,8 @@ state.submitTooltip = submitCommandButton.tooltip
 | Space | 命令当前可用时调用 `executeCommand('keyboard', event)`。 |
 | 命令 disabled / loading | 不执行。 |
 
+命令执行期间，已聚焦按钮保留键盘焦点，并阻止重复激活。在等待时主动切换到其他控件，命令结束后焦点保持在新位置。按下和释放之间替换命令定义会取消原点击。
+
 按钮本身不会注册全局快捷键。命令快捷键应由 `CommandShortcutController` 统一处理。
 
 ## 与 CommandToolbar 的区别
@@ -441,7 +444,7 @@ state.submitTooltip = submitCommandButton.tooltip
 | 单个命令按钮 | 是 | 是 |
 | 自动生成一组命令按钮 | 否 | 是 |
 | 分组和分隔符 | 否 | 是 |
-| icon 展示 | 否 | 工具栏项可使用 |
+| icon 展示 | 跟随命令，可覆盖或隐藏 | 跟随命令，可覆盖或隐藏 |
 | 根据 `visible=false` 隐藏项 | 是，按钮折叠隐藏 | 工具栏可按项处理 |
 | 适合场景 | 表单按钮、页脚按钮、单个主操作 | 页面顶部工具栏、操作区工具条 |
 
@@ -478,7 +481,16 @@ state.submitTooltip = submitCommandButton.tooltip
 
 ### 为什么图标没有显示？
 
-`AppCommand.icon` 是命令元数据，`RenderCommandButton` 当前不绘制 icon。需要 icon 工具栏时使用 `RenderCommandToolbar`，普通 icon-only 按钮使用 [IconButton](../basic/icon-button.md)。
+已有命令设置了图标时，独立命令按钮会自动为图标留出空间。需要维持原文字按钮宽度时，请设置 `icon: null`。
+
+检查命令是否有有效的内置图标名、按钮是否显式传了 `icon: null`，以及按钮宽度是否足够。默认图标随命令绑定和状态刷新。加载期间显示进度指示。紧凑的纯图标操作可使用 [IconButton](../basic/icon-button.md)。
+
+```ts
+// 使用所在作用域的命令。三个按钮共享命令与权限，各自决定外观。
+const normal = new RenderCommandButton({ commandId: 'record.save' })
+const highlighted = new RenderCommandButton({ commandId: 'record.save', icon: 'save', variant: 'primary' })
+const textOnly = new RenderCommandButton({ commandId: 'record.save', icon: null })
+```
 
 ### 页面关闭时命令会自动释放吗？
 

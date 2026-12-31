@@ -121,6 +121,9 @@ const treeGrid = new RenderTreeGrid<TemplateRow>({
 | `horizontalAlignment` / `verticalAlignment` | `BoxAlignment` | `undefined` | 组件在父布局槽位中的对齐方式。 |
 | `reserveScrollbars` | `boolean` | 纵向预留，横向按需 | 默认保留右侧滚动条宽度，横向溢出时才在底部占位。设为 `true` 时两个方向始终预留，设为 `false` 时两个方向都按需占位。 |
 | `sortable` | `boolean` | `true` | 是否允许点击表头排序。 |
+| `autoFitColumns` | `boolean` | `false` | 开启列宽自适应菜单和双击列边界调整。 |
+| `filters` | `GridFilterRule[]` | `[]` | 初始条件和值筛选规则。 |
+| `quickFilter` | `string` | 空字符串 | 在可见列中搜索显示文本。 |
 | `resizableColumns` | `boolean` | `true` | 是否允许拖拽列宽。 |
 | `editable` | `boolean` | `false` | 是否允许单元格编辑。列仍需满足可编辑条件。 |
 | `cellTextOverflow` | `'clip' \| 'ellipsis'` | `'ellipsis'` | 单元格文本溢出策略。 |
@@ -149,6 +152,48 @@ const treeGrid = new RenderTreeGrid<TemplateRow>({
 | `checkable` | `boolean` | `true` | 是否允许复选。`false` 时复选模式下不会切换该节点。 |
 
 `key` 必须稳定。业务刷新节点时，如果 key 改变，展开、选中、勾选状态都会被视为新节点。
+
+## 表头菜单和列管理
+
+在独立树表中右键点击表头，或聚焦单元格后按 Shift+F10、菜单键，打开对应列的菜单。可按同级节点排序、左侧或右侧冻结、取消冻结、隐藏列、在 Columns 中恢复列，也可恢复所有列和初始布局。树列可移动和冻结，始终保留。用于下拉选择的 `focusMode: 'owner'` 保留宿主的输入和焦点管理，不打开独立表头菜单。
+
+```ts
+import { RenderTreeGrid } from 'directsurface'
+
+type Item = { name: string; count: number }
+const tree = new RenderTreeGrid<Item>({
+  treeColumnKey: 'name', autoFitColumns: true,
+  columns: [
+    { key: 'name', type: 'text', title: '名称', width: 180, pinned: 'left', filterable: true },
+    { key: 'count', type: 'number', title: '数量', width: 100, sortable: true, filterable: true },
+  ],
+  roots: [{ key: 'office', row: { name: '办公用品', count: 0 },
+    children: [{ key: 'paper', row: { name: '打印纸', count: 12 } }] }],
+})
+
+tree.filters = [{ key: 'count', operator: 'gte', value: 10 }]
+const layout = tree.getColumnState()
+tree.setColumnState(layout.map(c => c.key === 'count' ? { ...c, pinned: 'right' as const } : c))
+```
+
+- `columns` 保留所有定义，`visibleColumns` 按左侧固定、滚动区和右侧固定的顺序返回可见列。使用 `getColumnState()` 和 `setColumnState(state)` 保存、恢复顺序、宽度和可见性。建议用稳定的列 key 绑定操作。
+- `autoFitColumns` 默认关闭。开启后可双击表头列边界，或从菜单自适应当前列和全部可见列。自适应最多采样 200 个展开且可见的数据项，计入树层级缩进。可直接调用 `autoFitColumn(key)`、`autoFitAllColumns()`、`resetColumnWidths()`、`resetColumnState()`。
+- `openColumnMenu(key, position?)` 和 `openFilterPopup(key, mode?)` 接受列 key 或可见列索引。开启 `filterable: true` 后点击图标或按 Alt+↓。弹窗支持值筛选和条件筛选，模式为 `values` 或 `condition`。Esc 取消。编辑校验未通过时保留当前编辑。
+- `filters`、`getFilters()`、`setFilters()` 使用与 DataGrid 相同的 `GridFilterRule`。原有 `setFilterValue(key, text)` 仍按列显示文本匹配，支持 `getFilterValue`、`getColumnFilters` 和 `setColumnFilters`。跨列搜索使用 `quickFilter`，仅匹配可见列。多个筛选条件需要同时满足。
+- 子节点匹配时保留祖先并临时展开路径，不改写原有展开集合。隐藏列不清除其筛选。使用 `clearColumnFilter(key)` 清除单列，或 `clearAllFilters()` 清除全部筛选和快速搜索。无结果时仍可从表头恢复。
+
+
+### 窄窗口与编辑中的筛选
+
+列宽总和超出视口时，菜单会禁止让中间滚动区不足 32 个逻辑像素的冻结操作。窗口缩小后优先保留左侧起始列和右侧末尾列，超出空间的固定列暂时参与滚动。重新放宽窗口会恢复原配置，`getColumnState()` 返回保存的冻结设定。
+
+筛选前先提交编辑内容。若提交失败，保留编辑器和现有条件。隐藏列不会改变字段的数据类型或编辑权限。
+
+重复设置相同筛选条件或清除不存在的条件不会结束正在进行的编辑。排序后焦点跟随节点 key，聚焦的树表会将目标行滚入视口。筛选暂时隐藏焦点节点时，清除条件后可继续按 F2 编辑原节点。若已选择其他节点或原节点已删除，旧焦点不会覆盖新选择。
+
+值筛选按原始值分组。同一个值在不同节点显示为“待审”和“待复核”时，候选项合并为“待审 / 待复核”，两个名称均可搜索。勾选会匹配该原始值的全部节点。若只需要匹配某个名称，请用文本条件。空值优先使用自定义名称，未提供名称时显示“(空白)”。数值和日期比较沿用列类型。
+
+候选列表最多缓存两组。直接修改数据后调用 `refreshNode(node)` 或 `refreshData()`。更新节点或刷新数据时会关闭旧筛选弹窗，放弃未确认的选择，已经生效的条件保留。重新打开即可读取最新候选值。
 
 ## 列配置
 
@@ -184,7 +229,8 @@ TreeGrid 也支持 `editor: GridColumnEditorDef` 覆盖默认编辑器。编辑�
 
 TreeGrid 的特殊点：
 
-- `treeColumnKey` 对应的列会绘制缩进、展开箭头、复选框和图标。
+- 文本、数字和时间单元格在编辑时沿用列的 `align`，默认左对齐。可用 `resolveCellStyle` 为单个单元格覆盖对齐方式。光标、鼠标选区和输入法定位跟随编辑文本。
+- `treeColumnKey` 对应的列会绘制缩进、展开箭头、复选框和图标。文本在这些元素之后的剩余区域内对齐。剩余宽度不足一个字符时，编辑器临时使用整格，退出编辑后恢复树形布局。
 - 其他列按普通 DataGrid 单元格绘制。
 - 固定列、列宽、文本溢出、编辑器类型都沿用 DataGrid 的列语义。
 - `time` 列的 `precision` 同时约束显示、提交、排序和过滤文本。分钟精度会先去掉秒，再参与这些操作。
@@ -206,7 +252,7 @@ TreeGrid 的特殊点：
 | `treeColumnKey` | `keyof T & string` | 树形列 key。设置不存在的 key 时会回退到有效列。 |
 | `selectionMode` | `TreeGridSelectionMode` | 当前选择模式。切换模式会结束编辑。 |
 | `sortState` | `GridSortState` | 当前排序状态。 |
-| `filterValues` | `ReadonlyMap<string, string>` | 只读过滤行文本状态。 |
+| `filterValues` | `ReadonlyMap<string, string>` | 只读列文本过滤状态，弹窗规则另见 `filters`。 |
 | `expandedKeys` | `string[]` | 展开的节点 key。设置时会过滤不存在的 key。 |
 | `selectedKey` | `string` | 当前单选节点 key。设置时会自动展开祖先并滚动到节点。 |
 | `checkedKeys` | `string[]` | 当前叶子勾选 key。设置后会重新计算全选和半选。 |
@@ -229,7 +275,7 @@ TreeGrid 的特殊点：
 | 方法 | 返回值 | 说明 |
 | --- | --- | --- |
 | `setFilterValue(key, value)` | `boolean` | 设置某列过滤文本。返回是否发生变化。 |
-| `clearAllFilters()` | `boolean` | 清除所有过滤文本。返回是否发生变化。 |
+| `clearAllFilters()` | `boolean` | 清除所有列文本、筛选规则和快速搜索。返回是否发生变化。 |
 
 过滤采用“所有活跃列过滤都匹配”的规则。匹配时会保留命中的节点以及它的祖先路径。`time` 列按当前 `precision` 的规范显示文本匹配：分钟精度只匹配 `HH:mm`，原始值中被截断的秒不会单独参与过滤；排序也使用同一精度的时间比较值。
 

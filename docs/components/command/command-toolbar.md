@@ -3,7 +3,7 @@
 > **通用布局能力**：`RenderCommandToolbar` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；工具栏内部视觉 padding 不等同于 `RenderPanel.padding`。详见[组件通用布局属性](../common-layout-properties.md)。
 
 
-DirectSurface UI 的命令工具栏公共类名是 `RenderCommandToolbar`。它把一组命令配置转换成底层 `RenderToolbar` 的按钮和分隔符，统一处理命令标题、图标、tooltip、权限、可见性、启用状态、执行中 loading 和点击执行。
+DirectSurface UI 的命令工具栏公共类名是 `RenderCommandToolbar`。它把一组命令配置转换成底层 `RenderToolbar` 的按钮和分隔符，统一处理命令标题、图标、tooltip、权限、可见性、启用状态和点击执行。
 
 `RenderCommandToolbar` 适合页面顶部操作栏、表格操作区、编辑器工具栏等“多个业务动作并列展示”的场景。命令本身仍由 `AppCommand` 定义并注册到 `CommandManager`；工具栏只负责把当前命令状态投影成可交互 UI。
 
@@ -37,7 +37,7 @@ import {
 | `RenderCommandScope` | class | 页面级或组件级命令作用域。 |
 | `commandManagerContextKey` | const | 没有显式 `commandManager` 时用于从 app context 解析 manager。 |
 
-最小装配顺序是：注册命令，创建 `CommandToolbarGroup[]`，再创建 `RenderCommandToolbar`。工具栏 item 只写 `commandId`，按钮文本、icon、tooltip、禁用和 loading 都来自命令求值结果。
+最小装配顺序是：注册命令，创建 `CommandToolbarGroup[]`，再创建 `RenderCommandToolbar`。工具栏 item 只写 `commandId`，按钮文本、图标、提示及禁用状态默认来自命令求值结果。
 
 ## 何时使用
 
@@ -236,6 +236,8 @@ type CommandToolbarItem = CommandToolbarCommandItem | CommandToolbarSeparatorIte
 | `id` | `string` | `commandId` | 工具栏项 id。用于 `itemRect()`、调试和溢出。 |
 | `label` | `string` | 命令 `title` | 覆盖按钮显示文本。 |
 | `tooltip` | `string` | 命令 `reason` 或 `description` | 覆盖 tooltip。 |
+| `icon` | `IconName \| null` | 命令图标 | 显式指定图标覆盖当前项，传 `null` 隐藏。 |
+| `variant` | `ButtonVariant` | `'default'` | 使用普通工具栏的按钮视觉语义。 |
 | `showLabel` | `boolean` | 由底层 toolbar 决定 | 是否显示文字。设为 `false` 且命令有 icon 时表现为 icon-only。 |
 
 ```ts
@@ -243,13 +245,15 @@ const commandItem: CommandToolbarCommandItem = {
   kind: 'command',
   commandId: 'record.audit',
   id: 'audit-main',
+  variant: 'success',
+  icon: 'shield-checkmark',
   label: '审核通过',
   tooltip: '执行当前文档审核',
   showLabel: true,
 }
 ```
 
-命令项的 icon 来自 `AppCommand.icon`。`RenderCommandToolbar` 不在 item 上单独定义 icon 覆盖字段；需要不同 icon 时应在命令定义中配置。
+省略 `icon` 时自动使用 `AppCommand.icon`。命令未提供有效的内置图标或显式传入 `null` 时，即使设置 `showLabel: false`，也会显示文字。覆盖只影响当前项，不修改命令定义。收纳到“更多”时沿用解析后的图标和文字，危险操作保留危险色。详见[工具栏按钮视觉语义](./toolbar.md#按钮视觉语义)。
 
 ### CommandToolbarSeparatorItem
 
@@ -523,7 +527,7 @@ function onSelectionChanged(selected: boolean): void {
 }
 ```
 
-`RenderCommandToolbar` 订阅 manager。manager 失效后，工具栏会清理版本缓存并请求重新 layout。下一次 layout 时重新投影命令状态。
+`RenderCommandToolbar` 订阅 manager。manager 失效后，工具栏会重新求值命令。仅启用状态或提示变化时复用已有布局，图标、文字或可见项变化时重新测量。
 
 性能要求：
 
@@ -542,7 +546,9 @@ function onSelectionChanged(selected: boolean): void {
 | 点击禁用命令 | 不执行。 |
 | 宽度不足点击溢出按钮 | 打开溢出菜单。 |
 | 溢出菜单点击命令项 | 执行对应命令，trigger 仍为 `'click'`。 |
-| 键盘导航 | 由底层 `RenderToolbar` 处理焦点项和激活。 |
+| 键盘导航 | 由底层 `RenderToolbar` 处理焦点项和激活。键盘确认命令时 trigger 为 `'keyboard'`。 |
+
+按下后若命令换绑、被替换、禁用或隐藏，本次释放不会执行新动作。保持同一命令和布局的普通刷新仍可正常点击。指针停留期间，提示会跟随当前命令和禁用原因更新。执行中的命令不会把下一次 Enter 转交给相邻命令，仍可用方向键主动切换。
 
 工具栏不会注册全局快捷键。快捷键由 `CommandShortcutController` 根据命令 `shortcut` 统一处理。
 
@@ -553,7 +559,7 @@ function onSelectionChanged(selected: boolean): void {
 | 多组命令 | 是 | 否 |
 | leading / trailing 插槽 | 是 | 否 |
 | 分隔符 | 是 | 否 |
-| icon 展示 | 是，来自 `AppCommand.icon` | 否 |
+| icon 展示 | 跟随命令，可覆盖或隐藏 | 跟随命令，可覆盖或隐藏 |
 | `visible=false` | 过滤命令项，不占布局 | 按钮自身 `visible=false`，不占布局 |
 | 溢出菜单 | 是，来自底层 `RenderToolbar` | 否 |
 | 适合场景 | 页面工具栏、表格操作栏、编辑器工具栏 | 单个按钮、表单底部按钮 |

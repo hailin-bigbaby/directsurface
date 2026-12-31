@@ -126,7 +126,8 @@ const input = new RenderNumberInput({
 | `max` | `number` | `Infinity` | 最大值。 |
 | `step` | `number` | `1` | 步进按钮、上下键和滚轮每次调整的值。 |
 | `decimals` | `number` | `0` | 小数位数。用于取整和格式化显示。 |
-| `wheelMode` | `NumberInputWheelMode` | `'focus'` | 滚轮调值策略：`'focus'`、`'hover'` 或 `'none'`。 |
+| `wheelMode` | `NumberInputWheelMode` | `'focus'` | 滚轮调值策略：`'hover'`、`'focus'` 或 `'none'`。默认先聚焦再调值，避免滚动页面时误修改。 |
+| `textAlign` | `FormFieldTextAlign` | `'right'` | 数值区内的文字对齐方式，可选 `'left'`、`'center'` 或 `'right'`。 |
 | `label` | `string` | `''` | 绘制在输入框右侧的标签。 |
 | `onChange` | `(value: number) => void` | `undefined` | 用户提交或步进后触发。 |
 | `disabled` | `boolean` | `false` | 禁用。不可聚焦、不可编辑、不可步进。 |
@@ -160,13 +161,14 @@ type FormFieldStatus = 'default' | 'success' | 'warning' | 'error'
 | `step` | `number` | 步进值。 |
 | `wheelMode` | `NumberInputWheelMode` | 可动态修改，下一次滚轮事件立即生效，不改变值或焦点。 |
 | `decimals` | `number` | 小数位数。直接修改不会自动重新归一化现有 `value`。 |
+| `textAlign` | `FormFieldTextAlign` | 可在编辑中切换对齐方式，保留草稿、选区和焦点，不触发 `onChange`。 |
 | `label` | `string` | 右侧标签。直接修改不会自动触发布局。 |
 | `onChange` | `(value: number) => void \| undefined` | 用户提交或步进回调。 |
 | `disabled` | `boolean` | 禁用态。赋值为 true 时会提交当前编辑、清理 hover/pressed 并取消焦点注册。 |
 | `readonly` | `boolean` | 只读态。赋值为 true 时会取消当前编辑、清理 hover/pressed 并取消焦点注册。 |
 | `status` | `FormFieldStatus` | 表单状态。赋值后请求重绘。 |
-| `prefixText` | `string` | 前缀文本。赋值后请求重绘。 |
-| `suffixText` | `string` | 后缀文本。赋值后请求重绘。 |
+| `prefixText` | `string` | 前缀文本。编辑中修改会同步更新光标和输入法定位。 |
+| `suffixText` | `string` | 后缀文本。编辑中修改会同步更新光标和输入法定位。 |
 | `btnWidth` | `number` | 右侧步进器宽度，来自当前主题 number stepper 样式。 |
 | `isFocused` | `boolean` | 当前是否处于编辑焦点。 |
 
@@ -335,7 +337,8 @@ quantity.wheelMode = 'none'
 
 非编辑状态：
 
-- 数值在 value area 内右对齐显示。
+- 数值默认右对齐。设置 `textAlign: 'center'` 会在扣除前缀、后缀、单位和步进按钮后的数值区域居中。居中显示的数字过长时从左侧开始显示，以保留正负号。首次点击按当前可见的数字定位光标。
+- `horizontalAlignment` 控制组件本身在布局中的位置。需要同时调整字段标签时，可设置 [RenderFormField 的 labelAlign](form-panel.md#renderformfield-配置)。
 
 编辑状态：
 

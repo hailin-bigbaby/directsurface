@@ -2,7 +2,7 @@
 
 > **通用布局能力**：`RenderButton` 实例统一支持 `width`、`height`、min/max、`margin` 和槽位对齐；当前按钮构造器不接收这些字段，应在创建后赋值。详见[组件通用布局属性](../common-layout-properties.md)。
 
-DirectSurface UI 的普通按钮公共类名是 `RenderButton`。它用于触发明确动作，例如保存、查询、确认、取消、打开弹窗、执行局部操作。组件绘制文字按钮外壳，支持 `default`、`primary`、`danger`、`text`、`link` 五种视觉类型，并处理 hover、pressed、focused、disabled、loading、tooltip、鼠标点击、键盘激活和手势取消。
+DirectSurface UI 的普通按钮公共类名是 `RenderButton`。它用于触发明确动作，例如保存、查询、确认、取消、打开弹窗、执行局部操作。组件绘制文字按钮外壳，支持 `default`、`primary`、`success`、`warning`、`danger`、`text`、`link` 七种视觉类型，并处理 hover、pressed、focused、disabled、loading、tooltip、鼠标点击、键盘激活和手势取消。
 
 `RenderButton` 适合“一个可读文字动作”。如果动作只用图标表达，使用 [IconButton](./icon-button.md)；如果动作需要权限、命令状态、快捷键和菜单复用，使用 [CommandButton](../command/command-button.md) 或 [CommandToolbar](../command/command-toolbar.md)。
 
@@ -61,6 +61,7 @@ const saveButton = new RenderButton({
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `label` | `string` | 必填 | 按钮显示文本。 |
+| `icon` | `IconName` | `undefined` | 可选的前置图标。 |
 | `onClick` | `() => void` | `undefined` | 鼠标点击或键盘激活时调用。 |
 | `cursor` | `MouseCursor` | `undefined` | [鼠标光标](../../event-routing.md#鼠标光标)，例如 `pointer`。支持创建后修改。 |
 | `disabled` | `boolean` | `false` | 是否禁用。禁用时不响应鼠标和键盘。 |
@@ -84,18 +85,23 @@ const queryButton = new RenderButton({
 `variant` 类型为：
 
 ```ts
-type ButtonVariant = 'default' | 'primary' | 'danger' | 'text' | 'link'
+type ButtonVariant = 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'text' | 'link'
 ```
 
 | variant | 用途 | 视觉说明 |
 | --- | --- | --- |
 | `default` | 普通操作。 | 使用普通控件背景和边框。 |
 | `primary` | 页面主操作，例如保存、确认、提交。 | 使用主题主色和强调文本色。 |
+| `success` | 通过审核、确认完成。 | 使用主题成功色。 |
+| `warning` | 重置草稿等需要注意的操作。 | 使用主题警告色。 |
 | `danger` | 危险操作，例如删除、作废、清空。 | 使用主题危险色。 |
 | `text` | 弱操作、轻量文字按钮。 | 透明背景，hover/pressed 时显示交互背景。 |
 | `link` | 链接式动作，例如查看详情。 | 使用强调文字色，并绘制下划线。 |
 
 ```ts
+const approve = new RenderButton({ label: '通过', icon: 'check', variant: 'success' })
+const reset = new RenderButton({ label: '重置草稿', variant: 'warning' })
+
 const primaryButton = new RenderButton({
   label: '提交',
   variant: 'primary',
@@ -120,6 +126,8 @@ const linkButton = new RenderButton({
   },
 })
 ```
+
+可用空间足够时，单字和短标签也会显示前置图标。仅显示图标时不预留图文间距。父容器压缩宽度时优先保证标签可读。成功色和警告色在自定义主题下若无法保证整段过渡的文字对比度，背景会直接切换到目标状态。
 
 不要为了颜色随意使用 `primary` 或 `danger`。视觉类型应表达操作语义。
 

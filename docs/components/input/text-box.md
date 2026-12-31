@@ -99,6 +99,7 @@ const itemNameField = new RenderTextBox({
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `value` | `string` | `''` | 初始值。会按 `maxLength` 截断。 |
+| `textAlign` | `FormFieldTextAlign` | `'left'` | 可选 `'left'`、`'center'`、`'right'`，控制输入区域内的文字对齐。 |
 | `placeholder` | `string` | `''` | 空值时显示的提示文本。 |
 | `onChange` | `(value: string) => void` | `undefined` | 值变化时触发。普通输入、中文输入确认、粘贴、清除按钮都会触发。 |
 | `onSubmit` | `(value: string) => void` | `undefined` | 按 Enter 时触发。基础 TextBox 触发后默认失焦。 |
@@ -131,11 +132,29 @@ const emailField = new RenderTextBox({
 })
 ```
 
+### 文本对齐
+
+```ts
+const employeeCode = new RenderTextBox({
+  value: 'A00125',
+  textAlign: 'center',
+  placeholder: '请输入工号',
+  clearable: true,
+})
+
+employeeCode.textAlign = 'right'
+```
+
+`textAlign` 作用在扣除图标、前后缀、单位、清除按钮及其他操作按钮后的文字区域。`horizontalAlignment` 控制整个组件在父布局中的位置。
+
+占位符按自身宽度对齐，不占用真实值的字符位置。格式引导文字跟随输入值整体对齐。内容超宽时从开头显示，编辑时可水平滚动到光标。文字缩短后恢复设定的对齐方式。
+
 ## RenderTextBox 属性
 
 | 属性 | 类型 | 可写 | 说明 |
 | --- | --- | --- | --- |
-| `value` | `string` | 是 | 当前值。赋值会按 `maxLength` 截断；聚焦中会同步到共享输入器。 |
+| `textAlign` | `FormFieldTextAlign` | 是 | 编辑时可动态切换，保留焦点、文本、选区及输入法组合状态，不触发 `onChange`。 |
+| `value` | `string` | 是 | 当前值。外部赋值时按 `maxLength` 截断。聚焦期间替换内容会清理旧的组合输入预览，将选区限制在新值范围内，并同步水平滚动和输入法位置。 |
 | `placeholder` | `string` | 是 | 提示文本。直接修改后如需立即刷新，应触发重绘。 |
 | `onChange` | `(value: string) => void \| undefined` | 是 | 值变化回调。 |
 | `onSubmit` | `(value: string) => void \| undefined` | 是 | Enter 提交回调。 |
@@ -160,7 +179,7 @@ const emailField = new RenderTextBox({
 
 | 方法 | 返回值 | 说明 |
 | --- | --- | --- |
-| `reset(newValue = '')` | `void` | 重置值、清空横向滚动、把光标放到末尾；聚焦中会同步输入器。 |
+| `reset(newValue = '')` | `void` | 重置值并把光标放到末尾。聚焦时会同步输入器并滚动到光标，失焦时从开头显示。 |
 | `focusIn()` | `void` | 请求进入焦点。通常由 `FocusManager` 调用，业务一般不直接调用。 |
 | `focusOut()` | `void` | 退出焦点并结束输入 session。通常由 `FocusManager` 调用。 |
 | `dispose()` | `void` | 释放指针捕获、结束输入、注销焦点、释放输入控制器。 |
@@ -187,7 +206,7 @@ resettableField.reset('new')
 
 | 操作 | 行为 |
 | --- | --- |
-| 点击输入框 | 获得焦点，把光标定位到点击字符附近。 |
+| 点击输入框 | 首次点击按聚焦前可见的文本定位光标。已聚焦时按当前水平滚动位置定位。 |
 | 水平拖动 | 建立或扩展选区。 |
 | 垂直拖动 | 让出手势，不捕获滚动容器的垂直滚动。 |
 | 普通输入 | 更新 `value`，触发 `onChange`。 |

@@ -126,6 +126,21 @@ form.addField(notes, {
 
 ## RenderFormField 配置
 
+标签和数值可以分别对齐。以下示例将标签与必填星号一起居中，数字在单位和步进按钮左侧的可用区域居中。
+
+```ts
+import { RenderFormField, RenderNumberInput } from 'directsurface'
+
+const weight = new RenderFormField({
+  label: '净重',
+  labelWidth: 96,
+  labelAlign: 'center',
+  required: true,
+  unit: 'kg',
+  child: new RenderNumberInput({ value: 12.5, decimals: 1, textAlign: 'center' }),
+})
+```
+
 `RenderFormFieldOptions` 的常用字段：
 
 | 字段 | 说明 |
@@ -135,6 +150,7 @@ form.addField(notes, {
 | `required` | 只显示必填标记，不代表自动业务校验。 |
 | `unit` | editor 后的单位。 |
 | `metaText` / `metaTone` | 补充信息和语气。 |
+| `labelAlign` | 标签与必填星号在标签区域内一起对齐。支持 `'left'`、`'center'`、`'right'`。未设置或设为 `undefined` 时，行内标签靠右，顶部标签靠左。 |
 | `labelWidth` / `labelGap` | 单字段 label lane 配置。FormPanel 的统一配置优先。 |
 | `labelOverflow` | `expand`、`clip` 或 `ellipsis`。 |
 | `labelPlacement` | `inline` 或 `top`。 |

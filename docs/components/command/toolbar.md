@@ -123,6 +123,12 @@ const groups: ToolbarGroup[] = [
 
 icon-only item 如果没有显式 `tooltip`，工具栏会使用 `label` 作为 tooltip，并设置 `tooltipDelay = 250`。
 
+## 按钮视觉语义
+
+仅 `kind: 'button'` 的工具项支持 [ButtonVariant](../basic/button.md#buttonvariant)。`primary` 使用浅色强调底，`success`、`warning` 和 `danger` 使用主题派生的文字和图标色。`text` 使用强调文字色，`link` 增加下划线。禁用时回到统一的禁用样式。建议每组只强调一个主要操作。
+
+切换样式不改变按钮宽高、间距或命中区域。布局、图标大小和窄窗口收纳由工具栏统一计算。收纳后使用菜单的常规样式，危险操作保留菜单危险色。
+
 ## Button Item
 
 `ToolbarItem` 的 `kind: 'button'` 分支用于普通点击动作：
@@ -130,6 +136,7 @@ icon-only item 如果没有显式 `tooltip`，工具栏会使用 `label` 作为 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `kind` | `'button'` | 按钮项。 |
+| `variant` | `ButtonVariant` | 可选，省略时保留原有外观。 |
 | `label` | `string` | 显示文本，也可作为 icon-only tooltip。 |
 | `icon` | `IconName` | 可选 icon。 |
 | `onClick` | `() => void` | 点击回调。 |
@@ -139,6 +146,7 @@ const saveItem: ToolbarItem = {
   id: 'save',
   kind: 'button',
   label: '保存',
+  variant: 'primary',
   icon: 'document',
   onClick: () => save(),
 }

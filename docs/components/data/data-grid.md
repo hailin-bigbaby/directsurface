@@ -720,7 +720,7 @@ Tab、Shift+Tab、方向键以及 Home/End 改变活动单元格时，也会按 
 | `moveColumn(fromIndex, toIndex)` | `boolean` | 移动可见非固定列。移动前提交活动编辑；校验失败或固定列不能移动时返回 `false`。 |
 | `openColumnMenu(column, position?)` | `boolean` | 打开列菜单。`column` 可传列 key 或可见列索引。 |
 | `getViewPreset()` | `GridViewPreset` | 导出列状态、排序、过滤和快速过滤。 |
-| `applyViewPreset(preset)` | `void` | 恢复视图预设。 |
+| `applyViewPreset(preset)` | `void` | 先提交当前编辑，再恢复视图预设。校验未通过时保留草稿和错误，列布局、排序及筛选均不变。 |
 | `resetColumnState()` | `void` | 恢复初始列状态。 |
 | `autoFitColumn(column)` | `boolean` | 自动适配单列宽度。 |
 | `autoFitAllColumns()` | `void` | 自动适配所有可见列宽。 |
@@ -860,13 +860,23 @@ void gridChanges
 - 鼠标双击数据行会触发 `onRowActivate`；单击只触发 `onRowClick`。表格不可编辑时，按 Enter 也会激活当前行。
 - 拖拽列边界可调整列宽，前提是 `resizableColumns=true`。指针进入可调整边界时显示 `col-resize` 光标和弱预览线；按下拖动后使用更强的贯穿式指示线，离开、取消、禁用或释放能力时会清理反馈。
 - 双击列边界可自动适配列宽，前提是 `autoFitColumns=true`。
-- 表头右键或列菜单入口可打开列菜单。
+- 表头右键或列菜单入口可打开列菜单。聚焦单元格时也可按 Shift+F10 或菜单键。Clear All Filters 清除所有列条件和快速搜索。与 [TreeGrid](./tree-grid.md) 共用筛选弹窗、左右冻结、显示隐藏、列宽与布局重置逻辑。
 - 鼠标滚轮滚动可视行，不会重建所有行对象。
 - 选择文本溢出的单元格时，hover 会显示完整文本 tooltip。
 - `getCopyText()` 返回当前选择对应的文本，供框架剪贴板逻辑使用。
 - 编辑状态下键盘优先交给内置编辑器；非编辑状态下键盘用于选择和导航。
 - 数字编辑状态下，上下方向键执行 `step` 步进；结束编辑后恢复为上下行导航。
 - Popup 打开时，键盘优先交给 PopupManager 处理。
+
+### 窄窗口与编辑中的筛选
+
+列宽总和超出视口时，菜单会禁止让中间滚动区不足 32 个逻辑像素的冻结操作。窗口缩小后优先保留左侧起始列和右侧末尾列，超出空间的固定列暂时参与滚动。重新放宽窗口会恢复原配置，`getColumnState()` 返回保存的冻结设定。
+
+筛选前先提交编辑内容。若提交失败，保留编辑器和现有条件。隐藏列不会改变字段的数据类型或编辑权限。
+
+重复设置相同筛选条件、清除不存在的条件不会提交当前草稿。外部更新数据或调整列布局时会关闭已打开的表头菜单及筛选弹窗。再次打开后按最新列位置和数据操作。
+
+单元格焦点跟随列 key。列结构改变后清除原矩形选区。普通表格继续区分装饰文本和筛选值，可通过 `filterValueFormatter` 自定义值列表标签。
 
 ## 状态表现
 
