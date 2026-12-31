@@ -116,13 +116,13 @@ export function createWorkbenchView(app: ProcurementWorkbench, services: ViewSer
   }) })
   const commandToolbar = new RenderCommandToolbar({ commandManager: commands, groups: [
     { id: '订单操作', slot: 'leading', items: [
-      { kind: 'command', commandId: 'order.save', showLabel: true },
-      { kind: 'command', commandId: 'order.submit', showLabel: true },
-      { kind: 'command', commandId: 'order.reconcile', showLabel: true },
+      { kind: 'command', commandId: 'order.save', variant: 'primary', showLabel: true },
+      { kind: 'command', commandId: 'order.submit', variant: 'success', showLabel: true },
+      { kind: 'command', commandId: 'order.reconcile', variant: 'warning', showLabel: true },
     ] },
     { id: '数据管理', slot: 'leading', items: [
       { kind: 'command', commandId: 'data.export', showLabel: true },
-      { kind: 'command', commandId: 'data.reset', showLabel: true },
+      { kind: 'command', commandId: 'data.reset', variant: 'danger', showLabel: true },
     ] },
   ] })
   toolbar.addChild(commandToolbar, 1)
@@ -157,9 +157,11 @@ export function createWorkbenchView(app: ProcurementWorkbench, services: ViewSer
     if (flush()) invoke(async () => { showDocument(await app.open(row.id)); returnToOrder('orders') })
   }
   const orderGrid = new RenderTreeGrid<Row>({
-    treeColumnKey: 'number', roots: [], loadingAnimation: true, emptyIcon: 'search',
+    treeColumnKey: 'number', roots: [], autoFitColumns: true, loadingAnimation: true, emptyIcon: 'search',
     columns: [
-      column('number', '采购单号', 156), column('status', '状态', 68), column('supplier', '供应商', 110),
+      { ...column('number', '采购单号', 156), filterable: true },
+      { ...column('status', '状态', 96), filterable: true, sortable: false },
+      { ...column('supplier', '供应商', 130), filterable: true },
       { ...column('action', '操作', 68), sortable: false, pinned: 'right',
         actions: [{ key: 'open', label: '打开', invoke: openOrder }] },
     ],
@@ -196,7 +198,7 @@ export function createWorkbenchView(app: ProcurementWorkbench, services: ViewSer
     }
   }
   const ordersPanel = stack()
-  ordersPanel.addChild(new RenderParagraph('双击订单或点击打开。已提交订单只读。'))
+  ordersPanel.addChild(new RenderParagraph('右键表头可冻结列。表头筛选仅作用于当前页，搜索覆盖全部订单。'))
   ordersPanel.addChild(new RenderButton({ label: '刷新列表与可采购量', onClick: () => invoke(reloadOrders) }))
   ordersPanel.addChild(new RenderSearchBox({ value: '', placeholder: '搜索单号、供应商或状态', onChange: value => {
     query = value.trim().toLowerCase()
@@ -283,7 +285,7 @@ export function createWorkbenchView(app: ProcurementWorkbench, services: ViewSer
     const form = new RenderFormPanel({ columns: 'auto', maxColumns: 2, minColumnWidth: 280, labelWidth: 64, labelPlacement: 'adaptive', columnGap: 16, rowGap: 8 })
     form.addField(new RenderFormField({ label: '供应商', required: true, child: supplier }))
     const remark = new RenderTextBox({ value: doc.draft.remark, maxLength: 2000, placeholder: '整单备注（可选）', onChange: value => { if (!refreshing) invoke(() => app.changeRemark(id, value)) } })
-    form.addField(new RenderFormField({ label: '整单备注', child: remark }))
+    form.addField(new RenderFormField({ label: '整单备注', labelAlign: 'right', child: remark }))
     pane.addChild(form)
     const lineActions = new RenderWrapPanel({ spacing: 10, runSpacing: 4, crossAxisAlignment: 'center' })
     const lineHeading = new RenderText('采购明细', { weight: 'semibold' }); lineActions.addChild(lineHeading)

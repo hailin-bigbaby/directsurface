@@ -50,3 +50,5 @@ Install Chromium first with `npx playwright install chromium`. Production tests 
 SQLite core is public domain. The `@sqlite.org/sqlite-wasm` package wrapper is Apache-2.0; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
 在采购订单列表中可搜索、切换每页条数、跳页，或使用固定在右侧的「打开」操作。刷新时表头保持可见。
+
+在「采购订单」中右键表头可调整列布局。标题旁的筛选图标只筛选当前页，顶部搜索框查询全部订单。清空结果后仍可从表头菜单清除筛选。窗口变窄时固定列临时退让，恢复宽度后重新固定。

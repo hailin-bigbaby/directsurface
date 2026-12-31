@@ -1,5 +1,11 @@
 import {
   Application,
+  CommandManager,
+  RenderCommandButton,
+  RenderCommandToolbar,
+  RenderTreeGrid,
+  type ButtonVariant,
+  type FormFieldTextAlign,
   GraphiteDarkTheme,
   SilverLightTheme,
   RenderAdaptiveGridPanel,
@@ -54,6 +60,64 @@ function page(children: RenderBox[]): RenderStackPanel {
   })
   for (const child of children) content.addChild(child)
   return content
+}
+
+function commandPreview(): RenderCard {
+  const manager = new CommandManager()
+  const result = new RenderText('Choose a style and try either Save action.')
+  let count = 0
+  manager.register({
+    id: 'save', title: 'Save', icon: 'document',
+    execute: ({ trigger }) => { result.text = `Saved ${++count} times · ${trigger}` },
+  })
+  const button = new RenderCommandButton({ commandId: 'save', commandManager: manager, variant: 'primary' })
+  const bar = new RenderCommandToolbar({ commandManager: manager, groups: [] })
+  function apply(variant: ButtonVariant): void {
+    button.variant = variant
+    bar.setCommandGroups([{ id: 'file', slot: 'leading', items: [
+      { kind: 'command', commandId: 'save', variant, icon: 'save' },
+    ] }])
+  }
+  apply('primary')
+  const variants: ButtonVariant[] = ['default', 'primary', 'success', 'warning', 'danger', 'text', 'link']
+  const choice = new RenderComboBox({
+    value: 'primary', options: variants.map(value => ({ label: value, value })),
+    onChange: value => { const next = variants.find(v => v === value); if (next) apply(next) },
+  })
+  const row = new RenderWrapPanel({ spacing: 12, runSpacing: 8 })
+  row.addChild(bar)
+  row.addChild(button)
+  class PreviewCard extends RenderCard {
+    override dispose(): void {
+      try { super.dispose() } finally { manager.dispose() }
+    }
+  }
+  return new PreviewCard({
+    title: 'Command styles',
+    description: 'The toolbar overrides the icon. The button inherits it. Both run the same command.',
+    child: column([choice, row, result]),
+  })
+}
+
+function alignmentPreview(): RenderCard {
+  const name = new RenderTextBox({ value: 'Office supplies', prefixIcon: 'folder' })
+  const amount = new RenderNumberInput({ value: 1250, prefixText: '$', textAlign: 'right' })
+  const fields = [new RenderFormField({ label: 'Category', labelWidth: 90, child: name }),
+    new RenderFormField({ label: 'Budget', labelWidth: 90, child: amount })]
+  const choices: FormFieldTextAlign[] = ['left', 'center', 'right']
+  return new RenderCard({
+    title: 'Label and value alignment',
+    description: 'Start with text on the left and amounts on the right, or align all labels and values together.',
+    child: column([new RenderComboBox({
+      value: 'auto', options: [{ value: 'auto', label: 'Field defaults' }, ...choices.map(value => ({ value, label: value }))],
+      onChange: value => {
+        const alignment = choices.find(a => a === value)
+        name.textAlign = alignment ?? 'left'
+        amount.textAlign = alignment ?? 'right'
+        for (const field of fields) field.labelAlign = alignment
+      },
+    }), ...fields]),
+  })
 }
 
 interface ShowcaseState {
@@ -167,6 +231,8 @@ function controlsPage(state: ShowcaseState, setTheme: (dark: boolean) => void): 
     new RenderText('Controls playground', { role: 'title', size: 'large' }),
     new RenderParagraph('Each control below is drawn by DirectSurface. Try typing, selecting, dragging and clicking.'),
     cards,
+    commandPreview(),
+    alignmentPreview(),
     new RenderCard({
       title: 'Input editing',
       description: 'Focused wheel input, length feedback and batch tags.',
@@ -253,6 +319,21 @@ function dataPage(): RenderStackPanel {
     height: 280,
     maxRowHeight: 120,
   })
+  const tree = new RenderTreeGrid<ProjectRow>({
+    treeColumnKey: 'name', autoFitColumns: true, height: 260, editable: true, defaultExpandAll: true,
+    columns: [
+      { key: 'name', type: 'text', title: 'Project', width: 235, filterable: true, sortable: true },
+      { key: 'owner', type: 'text', title: 'Owner', width: 160, filterable: true, sortable: true },
+      { key: 'tasks', type: 'number', title: 'Tasks', width: 155, align: 'right', sortable: true, filterable: true },
+    ],
+    roots: ['Active', 'Review', 'Planned'].map(status => ({
+      key: status, row: { id: status, name: status, owner: '', status, tasks: 0 }, selectable: false,
+      children: rows.filter(row => row.status === status).map(row => ({ key: row.id, row: { ...row } })),
+    })),
+  })
+  const treeTools = new RenderWrapPanel({ spacing: 8, runSpacing: 8 })
+  treeTools.addChild(new RenderButton({ label: 'Clear filters', onClick: () => { tree.clearAllFilters() } }))
+  treeTools.addChild(new RenderButton({ label: 'Reset columns', onClick: () => tree.resetColumnState() }))
   const chart = new RenderLineChart({
     series: [{ name: 'Completed tasks', data: [
       { x: 'Jan', y: 12 }, { x: 'Feb', y: 19 }, { x: 'Mar', y: 27 },
@@ -275,6 +356,11 @@ function dataPage(): RenderStackPanel {
       title: 'Delivery trend',
       description: 'A responsive line chart with hover details.',
       child: chart,
+    }),
+    new RenderCard({
+      title: 'Projects by status',
+      description: 'Right-click a header or press Shift+F10 to pin or hide columns. Filter by owner and try editing a task count.',
+      child: column([treeTools, tree]),
     }),
     createChartExamples().root,
   ])

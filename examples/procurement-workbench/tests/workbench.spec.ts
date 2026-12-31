@@ -482,3 +482,25 @@ for (const width of [1440, 1024]) test(`validation feedback does not leave a doc
   expect(await page.evaluate(() => (window as any).__PROCUREMENT__.manager.isDragging)).toBe(false)
   expect(await page.evaluate(id => (window as any).__PROCUREMENT__.app.documents.get(id).draft.lines.length, id)).toBe(3)
 })
+
+test('order headers offer column commands and keep the active document when filtering', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await boot(page, `headers-${Date.now()}`)
+  await openCompactTool(page, 'orders')
+  const { x, y, before } = await page.evaluate(() => {
+    const t = (window as any).__PROCUREMENT__
+    const origin = t.orderGrid.globalOffset
+    return { x: origin.x + 52, y: origin.y + 12, before: t.app.activeId }
+  })
+  await page.mouse.click(x, y, { button: 'right' })
+  await expect.poll(() => page.evaluate(() => (window as any).__PROCUREMENT__.orderGrid.debugPopupState().columnMenu.columnKey)).toBe('number')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => (window as any).__PROCUREMENT__.orderGrid.setFilterValue('number', 'no-such-order'))
+  await expect.poll(() => page.evaluate(() => (window as any).__PROCUREMENT__.orderGrid.effectiveDataState)).toBe('empty')
+  const result = await page.evaluate(() => {
+    const t = (window as any).__PROCUREMENT__
+    t.orderGrid.clearAllFilters()
+    return [t.orderGrid.effectiveDataState, t.app.activeId]
+  })
+  expect(result).toEqual(['ready', before])
+})
