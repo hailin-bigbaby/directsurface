@@ -29,4 +29,6 @@ See the [Modal and Prompt design specification](components/overlay/dialog-design
 
 See [Event routing](event-routing.md) for window-scoped keyboard and pointer listeners, cancellation, and listener disposal.
 
+[Upgrade to 0.9](migration-0.9.md)
+
 [Upgrade to 0.8](migration-0.8.md)

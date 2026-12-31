@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.9.0
+
+- Share header menus, filters and column layouts across DataGrid and TreeGrid. Preserve drafts on failed preset validation and keep the focused tree node in view after sorting.
+- Align inline tree editors, selection and composition with the displayed cell, including indented and pinned columns.
+- Add success and warning buttons and per-action toolbar variants. Command buttons inherit icons. Changing the command during a press cancels the click.
+- Add text alignment to TextBox and NumberInput, and label alignment to FormField. Preserve the caret and composition position on alignment changes.
+
+See the [0.9 upgrade notes](docs/migration-0.9.md) for behavioral changes.
+
 ## 0.8.0
 
 - Add a searchable IconPicker, input adornments, interactive cards and recursive navigation menus.

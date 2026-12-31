@@ -16,7 +16,7 @@
 npm install directsurface
 ```
 
-如需安装本次发布的版本，运行 `npm install directsurface@0.8.0`。开源版面向浏览器，只提供 `directsurface` 根入口。官网完整版示例使用独立的 `ds-ui` 包。移植示例前，请先核对[开源组件目录](docs/components.md)和[公共工具](docs/README.md#browser-utilities)。
+如需安装本次发布的版本，运行 `npm install directsurface@0.9.0`。开源版面向浏览器，只提供 `directsurface` 根入口。官网完整版示例使用独立的 `ds-ui` 包。移植示例前，请先核对[开源组件目录](docs/components.md)和[公共工具](docs/README.md#browser-utilities)。
 
 在 Vite + TypeScript 项目中放置一个铺满容器的 `<canvas id="app"></canvas>`，然后从包入口导入：
 
