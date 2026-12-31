@@ -1,7 +1,14 @@
+import { isIconName, type IconName } from './icon'
 import { APP_CONTEXT_PROVIDER, isAppContextProvider, observeContext, type AppContextRegistry, type AppContextLookupKey } from '../core/app_context'
 import { commandManagerContextKey, type CommandManager } from '../core/command'
 import type { DisposeFn } from '../core/disposable'
 import type { RenderObject } from '../core/render_object'
+
+/** An omitted icon follows the command. Null explicitly suppresses it. */
+export function resolveCommandIcon(override: IconName | null | undefined, commandIcon?: string): IconName | undefined {
+  const icon = override === undefined ? commandIcon : override ?? undefined
+  return isIconName(icon) ? icon : undefined
+}
 
 /** Bind to the effective manager, including changes to a nearer context override. */
 export class CommandBinding {

@@ -263,6 +263,13 @@ export class TooltipManager extends PopupShell {
     }
   }
 
+  /** @internal Refresh only the pointer tooltip still owned by this control. */
+  updateForTarget(target: object, content: TooltipContent, delay?: number): void {
+    if (this._pointerTarget !== target || !this._isPointerState()) return
+    if (!content) this.hide()
+    else this.showForTarget(target, content, this._targetPos, delay)
+  }
+
   /** @internal A removed sub-item may only retire its own pointer tooltip. */
   hideForTarget(target: object): void {
     if (this._pointerTarget === target && this._isPointerState()) this.hide()

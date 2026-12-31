@@ -488,9 +488,11 @@ function computeLoadingStyle(theme: ResolvedTheme): LoadingStyleTokens {
 
 // ---- Button ----
 
-export type ButtonVariant = 'default' | 'primary' | 'danger' | 'text' | 'link'
+export type ButtonVariant = 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'text' | 'link'
 
 export interface ButtonStyleTokens {
+  /** @internal Skip color interpolation when intermediate fills cannot guarantee legibility. */
+  animateBackground?: boolean
   normalBg: Color
   hoveredBg: Color
   pressedBg: Color
@@ -507,6 +509,29 @@ export interface ButtonStyleTokens {
   borderColor: Color
   paddingH: number
   paddingV: number
+}
+
+// Interpolated RGB channels stay within these bounds, even when a press
+// interrupts a hover. Relative luminance is monotone in each channel.
+function safeButtonTransition(theme: ResolvedTheme, text: Color, fills: Color[]): boolean {
+  if (text.a !== 1) return false
+  const alphas = fills.map(c => c.a)
+  const lowAlpha = Math.min(...alphas)
+  const highAlpha = Math.max(...alphas)
+  const bound = (pick: typeof Math.min) => {
+    const channel = (key: 'r' | 'g' | 'b') => {
+      const value = pick(...fills.map(c => c[key]))
+      const base = theme.surfacePanel[key]
+      return pick(base + (value - base) * lowAlpha, base + (value - base) * highAlpha)
+    }
+    return rgba(channel('r'), channel('g'), channel('b'))
+  }
+  const low = bound(Math.min)
+  const high = bound(Math.max)
+  const black = rgba(0, 0, 0)
+  const lightText = contrastRatio(text, black) > contrastRatio(high, black)
+  return contrastRatio(text, lightText ? high : low) >= 4.5 &&
+    (lightText || contrastRatio(text, black) < contrastRatio(low, black))
 }
 
 function computeButtonStyle(theme: ResolvedTheme, variant: ButtonVariant = 'default'): ButtonStyleTokens {
@@ -543,6 +568,24 @@ function computeButtonStyle(theme: ResolvedTheme, variant: ButtonVariant = 'defa
         borderWidth: theme.contrastMode === 'high' ? Math.max(1, theme.frameBorderSize) : 0,
         borderColor: theme.accentPrimary,
       }
+    case 'success':
+    case 'warning': {
+      const normalBg = variant === 'success' ? theme.accentSuccess : theme.accentWarning
+      const hover = variant === 'success' ? theme.accentSuccessHover : theme.accentWarningHover
+      const text = resolveContrastText(theme, normalBg)
+      // Keep a single foreground through the hover/press animation.
+      const hoveredBg = ensureContrastColor(hover, text, 4.5)
+      const edge = perceivedLuminance(text) > 128 ? rgba(0, 0, 0) : rgba(255, 255, 255)
+      const pressedBg = lerpColor(hoveredBg, edge, .14)
+      return {
+        ...base, normalBg, hoveredBg, pressedBg, text,
+        animateBackground: safeButtonTransition(theme, text, [normalBg, hoveredBg, pressedBg]),
+        disabledBg: disabledSurface(theme, normalBg),
+        frameBg: normalBg,
+        borderWidth: theme.contrastMode === 'high' ? Math.max(1, theme.frameBorderSize) : 0,
+        borderColor: normalBg,
+      }
+    }
     case 'danger':
       return {
         ...base,
@@ -3836,6 +3879,32 @@ export const deriveGridFilterPopupStyle = memoizeThemeRecipe(computeGridFilterPo
 export const deriveLayoutStyle = memoizeThemeRecipe(computeLayoutStyle)
 export const deriveDividerStyle = memoizeThemeRecipe(computeDividerStyle)
 export const deriveToolbarStyle = memoizeThemeRecipe(computeToolbarStyle)
+
+/** @internal Toolbar actions share the strip's geometry, including in compact layouts. */
+export const deriveToolbarButtonStyle = memoizeThemeVariantRecipe<ButtonVariant, ToolbarStyleTokens>(
+  (theme, variant) => {
+    const base = deriveToolbarStyle(theme)
+    if (variant === 'default') return base
+    const ink = deriveSemanticTextStyle(theme)
+    const color = variant === 'success' || variant === 'warning' || variant === 'danger'
+      ? ink[variant] : ink.accent
+    const tint = (weight: number) => lerpColor(base.backgroundColor, color, weight)
+    const primary = variant === 'primary'
+    const hoveredBg = tint(primary ? .18 : .10)
+    const pressedBg = tint(primary ? .25 : .18)
+    const normalBg = primary ? tint(.11) : base.itemBg.normalBg
+    const foreground = (bg: Color) => ensureContrastColor(color, bg, 4.5, base.backgroundColor)
+    return {
+      ...base,
+      itemBg: { ...base.itemBg, normalBg, hoveredBg, pressedBg },
+      itemText: { ...base.itemText, text: foreground(normalBg),
+        hoveredText: foreground(hoveredBg), pressedText: foreground(pressedBg) },
+      hoveredBorder: tint(.34),
+      pressedBorder: tint(.50),
+    }
+  },
+  'default',
+)
 
 export const deriveStatusBarStyle = memoizeThemeRecipe(computeStatusBarStyle)
 export const deriveChipStyle = memoizeThemeRecipe(computeChipStyle)

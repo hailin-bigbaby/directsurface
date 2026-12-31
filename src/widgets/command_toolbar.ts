@@ -1,5 +1,6 @@
 import type { CommandManager, CommandState } from '../core/command'
-import { CommandBinding } from './command_binding'
+import type { ButtonVariant } from '../theme/component_styles'
+import { CommandBinding, resolveCommandIcon } from './command_binding'
 import type { BoxConstraints, LayoutContext, PipelineOwner } from '../core/render_object'
 import type { IconName } from './icon'
 import { RenderToolbar, type ToolbarGroup, type ToolbarItem, type ToolbarSlot } from './toolbar'
@@ -11,6 +12,8 @@ export interface CommandToolbarCommandItem {
   label?: string
   tooltip?: string
   showLabel?: boolean
+  variant?: ButtonVariant
+  icon?: IconName | null
 }
 
 export interface CommandToolbarSeparatorItem {
@@ -37,6 +40,7 @@ export class RenderCommandToolbar extends RenderToolbar {
   private _commandGroups: CommandToolbarGroup[]
   private readonly _binding: CommandBinding
   private _lastVersion = -1
+  private _states = new Map<string, CommandState>()
 
   constructor(options: RenderCommandToolbarOptions) {
     super()
@@ -55,6 +59,7 @@ export class RenderCommandToolbar extends RenderToolbar {
   setCommandGroups(groups: CommandToolbarGroup[]): void {
     this._commandGroups = [...groups]
     this._lastVersion = -1
+    if (this.owner) this._syncToolbarGroups()
     this.markNeedsLayout()
   }
 
@@ -78,6 +83,7 @@ export class RenderCommandToolbar extends RenderToolbar {
   }
 
   override dispose(): void {
+    this._states.clear()
     this._binding.detach()
     super.dispose()
   }
@@ -85,12 +91,17 @@ export class RenderCommandToolbar extends RenderToolbar {
   private _syncToolbarGroups(): void {
     const manager = this._binding.resolve()
     if (!manager) {
+      this._states.clear()
       super.setGroups([])
       return
     }
     if (this.owner && this._lastVersion === manager.version) return
     this._lastVersion = manager.version
-    const next = this._resolveToolbarGroups(manager)
+    const states = new Map<string, CommandState>()
+    const next = this._resolveToolbarGroups(manager, states)
+    const pressed = this.pressedItemId
+    if (pressed && this._states.get(pressed)?.command !== states.get(pressed)?.command) this.cancelItemPress()
+    this._states = states
     const sameGeometry = this.groups.length === next.length && next.every((group, index) => {
       const previous = this.groups[index]!
       return previous.id === group.id && previous.slot === group.slot && previous.visible === group.visible
@@ -110,7 +121,17 @@ export class RenderCommandToolbar extends RenderToolbar {
     this.refreshItemStates()
   }
 
-  private _resolveToolbarGroups(manager: CommandManager): ToolbarGroup[] {
+  protected override buttonIdentity(id: string): unknown {
+    return this._states.get(id)?.command
+  }
+
+  protected override isItemExecuting(id: string): boolean {
+    return this._states.get(id)?.executing === true
+  }
+
+  protected override get reportButtonSource(): boolean { return true }
+
+  private _resolveToolbarGroups(manager: CommandManager, states: Map<string, CommandState>): ToolbarGroup[] {
     return this._commandGroups.map(group => ({
       id: group.id,
       slot: group.slot,
@@ -119,19 +140,24 @@ export class RenderCommandToolbar extends RenderToolbar {
         if (item.kind === 'separator') {
           return [{ id: item.id ?? `${group.id}:separator`, kind: 'separator' as const }]
         }
-        const state = manager.evaluate(item.commandId, { source: this })
+        const { commandId } = item
+        const state = manager.evaluate(commandId, { source: this })
         if (!state.visible) return []
+        const id = item.id ?? commandId
+        const definition = state.command
+        states.set(id, state)
         return [{
-          id: item.id ?? item.commandId,
+          id,
           kind: 'button' as const,
           label: item.label ?? state.title,
-          icon: state.icon as IconName | undefined,
+          icon: resolveCommandIcon(item.icon, state.icon),
+          variant: item.variant,
           disabled: !state.enabled,
           tooltip: this._resolveTooltip(item, state),
           showLabel: item.showLabel,
-          onClick: () => {
-            if (this._binding.resolve() !== manager) return
-            manager.executeFromUI(item.commandId, { source: this, trigger: 'click' })
+          onClick: source => {
+            if (this._binding.resolve() !== manager || manager.resolveScope(this).get(commandId) !== definition) return
+            manager.executeFromUI(commandId, { source: this, trigger: source === 'keyboard' ? 'keyboard' : 'click' })
           },
         }]
       }),

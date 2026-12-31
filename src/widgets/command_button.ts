@@ -1,7 +1,10 @@
+import type { PointerEvent } from '../gestures/hit_test'
+import { TooltipManager, TooltipService } from './tooltip'
 import type { RenderBoxOptions } from '../layout/render_box'
 import type { CommandManager, CommandState, CommandTrigger } from '../core/command'
 import type { BoxConstraints, LayoutContext, PipelineOwner } from '../core/render_object'
-import { CommandBinding } from './command_binding'
+import type { IconName } from './icon'
+import { CommandBinding, resolveCommandIcon } from './command_binding'
 import { RenderButton } from './button'
 import type { ButtonVariant } from '../theme/component_styles'
 
@@ -11,6 +14,7 @@ export interface RenderCommandButtonOptions extends RenderBoxOptions {
   label?: string
   tooltip?: string
   variant?: ButtonVariant
+  icon?: IconName | null
 }
 
 export class RenderCommandButton extends RenderButton {
@@ -18,6 +22,7 @@ export class RenderCommandButton extends RenderButton {
   readonly commandId: string
 
   private readonly _binding: CommandBinding
+  private readonly _explicitIcon?: IconName | null
   private readonly _explicitLabel?: string
   private readonly _explicitTooltip?: string
   private _lastVersion = -1
@@ -26,10 +31,12 @@ export class RenderCommandButton extends RenderButton {
   constructor(options: RenderCommandButtonOptions) {
     super({
       ...options,
+      icon: resolveCommandIcon(options.icon),
       label: options.label ?? options.commandId,
       disabled: true,
     })
     this.commandId = options.commandId
+    this._explicitIcon = options.icon
     this._binding = new CommandBinding(this, options.commandManager, rebound => {
       if (rebound) this.resetPointerInteraction()
       this._lastVersion = -1
@@ -71,11 +78,20 @@ export class RenderCommandButton extends RenderButton {
     super.performLayout(constraints, context)
   }
 
+  protected override get keepFocusDuringLoading(): boolean {
+    return this._lastState?.executing === true
+  }
+
+  override onPointerUp(event: PointerEvent): void {
+    if (this._interaction.isPressed) this.refreshCommandState(true)
+    super.onPointerUp(event)
+  }
+
   override onKeyDown(event: KeyboardEvent): boolean {
     if (event.key !== 'Enter' && event.key !== ' ') return false
     if (!this.refreshCommandState()) return false
     event.preventDefault()
-    this._dispatchCommand('keyboard', event)
+    if (!event.repeat) this._dispatchCommand('keyboard', event)
     return true
   }
 
@@ -99,6 +115,7 @@ export class RenderCommandButton extends RenderButton {
     if (!manager) {
       this._lastVersion = -1
       this._lastState = undefined
+      this.setLeadingIcon(resolveCommandIcon(this._explicitIcon))
       this.visible = true
       this.setDisabled(true)
       this.setLoading(false)
@@ -107,13 +124,19 @@ export class RenderCommandButton extends RenderButton {
     if (!force && this.owner && this._lastVersion === manager.version && this._lastState) return this._lastState.visible && this._lastState.enabled
     const state = manager.evaluate(this.commandId, { source: this })
     this._lastVersion = manager.version
+    if (this._lastState?.command !== state.command && this._interaction.isPressed) this.resetPointerInteraction()
     this._lastState = state
+    this.setLeadingIcon(resolveCommandIcon(this._explicitIcon, state.icon))
     const nextLabel = this._explicitLabel ?? state.title
     if (this.label !== nextLabel) this.label = nextLabel
-    this.tooltip = this._explicitTooltip ?? state.reason ?? state.description ?? ''
-    this.setLoading(state.executing)
+    const tooltip = this._explicitTooltip ?? state.reason ?? state.description ?? ''
+    if (tooltip !== this.tooltip) {
+      this.tooltip = tooltip
+      const service = TooltipService.currentOrNull
+      if (service instanceof TooltipManager) service.updateForTarget(this, tooltip)
+    }
     this.visible = state.visible
-    this.setDisabled(!state.enabled)
+    this.setButtonState(!state.enabled, state.executing)
     return state.visible && state.enabled
   }
 }

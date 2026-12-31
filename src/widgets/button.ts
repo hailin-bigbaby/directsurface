@@ -34,6 +34,16 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   }
 
   readonly icon?: IconName
+
+  protected setLeadingIcon(icon: IconName | undefined): void {
+    if (this.icon === icon) return
+    const sizeChanged = !!this.icon !== !!icon
+    // Keep the public readonly field compatible with subclasses declaring icon.
+    Object.assign(this, { icon })
+    if (sizeChanged) this.markNeedsLayout()
+    this.markNeedsPaint()
+  }
+
   private _label: string
   onClick?: () => void
   private _loading: boolean
@@ -110,7 +120,22 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     this._pointer.reset()
   }
 
+  protected override onVisibilityChanged(visible: boolean): void {
+    if (!visible) this.resetPointerInteraction()
+    super.onVisibilityChanged(visible)
+  }
+
+  protected get keepFocusDuringLoading(): boolean { return false }
+
+  protected override onFocusChanged(focused: boolean): void {
+    if (!focused && this.loading && this.keepFocusDuringLoading) this.setDisabledState(true)
+  }
+
   private _applyInteractivityDisabled(disabled: boolean): boolean {
+    if (this.loading && this.keepFocusDuringLoading && this.isFocused) {
+      this.resetPointerInteraction()
+      return false
+    }
     return this.setDisabledState(disabled)
   }
 
@@ -140,6 +165,16 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     this.markNeedsPaint()
   }
 
+  /** Update both command flags before reevaluating focus eligibility. */
+  protected setButtonState(disabled: boolean, loading: boolean): void {
+    if (loading === this.loading) {
+      this.setDisabled(disabled)
+      return
+    }
+    this._disabled = disabled
+    this.setLoading(loading)
+  }
+
   setLoading(v: boolean): void {
     if (this.loading === v) return
     this._loading = v
@@ -164,7 +199,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     const textW = TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily, s.fontWeight)
     const contentW = this.loading
       ? this._loadingContentWidth(s, textW)
-      : textW + (this.icon ? s.fontSize + 7 : 0)
+      : textW + this._iconSpace(s.fontSize, textW)
     this.size = constrainSize(constraints, {
       width: contentW + s.paddingH * 2,
       height: s.fontSize + s.paddingV * 2,
@@ -180,7 +215,8 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     const { x, y } = offset
     const { width: w, height: h } = this.size
 
-    const { bg, pressProgress, hoverProgress, controlSurface } = this._pointer.resolveSurface(context.theme, s)
+    const disabled = this.isDisabled || this.loading
+    const { bg, pressProgress, hoverProgress, controlSurface } = this._pointer.resolveSurface(context.theme, s, disabled)
 
     const isBorderlessVariant = this._variant === 'text' || this._variant === 'link'
     // Text actions have no surface at rest. Keep focus, text and hover transitions below.
@@ -197,10 +233,11 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
         theme: context.theme,
         hoverProgress,
         interactive: !isBorderlessVariant,
-        role: this._variant === 'primary' || this._variant === 'danger' ? this._variant : 'secondary',
+        role: this._variant === 'success' || this._variant === 'warning' ? 'semantic'
+          : this._variant === 'primary' || this._variant === 'danger' ? this._variant : 'secondary',
         pressed: this._interaction.isPressed,
         pressProgress,
-        disabled: this._interaction.isDisabled,
+        disabled,
         ...controlSurface,
       },
     )
@@ -208,7 +245,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
       paintFocusRing(dl, s.focusedBorder, x, y, w, h, s.borderRadius, bg)
     }
 
-    const textColor = resolveTextColor(s, this._interaction.isDisabled ? 'disabled' : 'normal')
+    const textColor = resolveTextColor(s, disabled ? 'disabled' : 'normal')
 
     if (this.loading) {
       const spinnerSize = this._spinnerSize(s)
@@ -245,11 +282,12 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     } else {
       // 文字居中
       const room = Math.max(0, w - s.paddingH * 2)
-      const leading = this.icon && room >= s.fontSize * 2 + 7 ? s.fontSize + 7 : 0
+      const textWidth = this.icon ? TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily, s.fontWeight) : 0
+      const leading = this._iconSpace(s.fontSize, textWidth, room)
       const textX = x + (w + leading) / 2
       const textY = y + h / 2
       if (leading && this.icon) {
-        const labelW = Math.min(room - leading, TextMeasurer.measureWidth(this.label, s.fontSize, s.fontFamily, s.fontWeight))
+        const labelW = Math.min(room - leading, textWidth)
         paintIconGlyph(context, { name: this.icon, color: textColor, size: s.fontSize,
           x: x + (w - labelW - leading) / 2, y: textY - s.fontSize / 2 })
       }
@@ -271,12 +309,18 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
     }
   }
 
+  private _iconSpace(size: number, textWidth: number, room = Infinity): number {
+    if (!this.icon) return 0
+    const leading = size + (textWidth > 0 ? 7 : 0)
+    return room + 1e-6 >= leading + Math.min(textWidth, size) ? leading : 0
+  }
+
   private _spinnerSize(style: ReturnType<typeof deriveButtonStyle>): number {
     return style.fontSize * 0.8
   }
 
   private _spinnerGap(style: ReturnType<typeof deriveButtonStyle>): number {
-    return Math.max(6, style.paddingH * 0.75)
+    return this.icon ? style.fontSize + 7 - this._spinnerSize(style) : Math.max(6, style.paddingH * 0.75)
   }
 
   private _loadingContentWidth(style: ReturnType<typeof deriveButtonStyle>, textW: number): number {
@@ -288,7 +332,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   // ---- 交互 ----
 
   onPointerDown(e: PointerEvent): void {
-    this._pointer.onPointerDown(e)
+    if (!this.loading) this._pointer.onPointerDown(e)
   }
 
   onPointerUp(e: PointerEvent): void {
@@ -296,7 +340,7 @@ export class RenderButton extends FocusableControl implements InteractiveRenderO
   }
 
   onPointerMove(e: PointerEvent): void {
-    this._pointer.onPointerMove(e)
+    if (!this.loading) this._pointer.onPointerMove(e)
   }
 
   onPointerCancel(e: PointerEvent): void {

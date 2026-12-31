@@ -19,7 +19,7 @@ export interface SurfaceFrameStyle {
 export interface ControlChromeElevationOptions {
   /** Subtle tactile bottom edge darkening for light surfaces and subtle top rim highlight for dark surfaces. */
   interactive?: boolean
-  role?: 'secondary' | 'primary' | 'danger'
+  role?: 'secondary' | 'primary' | 'danger' | 'semantic'
   pressed?: boolean
   pressProgress?: number
   hoverProgress?: number
@@ -49,7 +49,7 @@ export function resolveControlSurfaceOptions(
   const isLight = surfaceLuminance(background) >= 140
   if (!options.interactive) return { hairline: true }
   const raised = options.role === 'danger' ? dangerFinish
-    : options.role === 'primary' ? accentFinish : controlFinish(isLight)
+    : options.role === 'primary' || options.role === 'semantic' ? accentFinish : controlFinish(isLight)
   return blendFinish(raised, controlFinish(isLight, true), options.pressProgress ?? (options.pressed ? 1 : 0))
 }
 
@@ -141,7 +141,7 @@ export function paintControlSurface(
   options?: ControlChromeElevationOptions,
 ): void {
   const borderWidth = Math.max(0, style.borderWidth ?? 1)
-  const finish = options?.theme && options.interactive && !options.disabled && options.role !== 'danger'
+  const finish = options?.theme && options.interactive && !options.disabled && options.role !== 'danger' && options.role !== 'semantic'
     ? deriveControlFinish(options.theme) : null
   if (finish && rect.width > 2 && rect.height > 2) {
     const { x, y, width, height } = rect
@@ -163,7 +163,7 @@ export function paintControlSurface(
   const accents = options?.theme && options.interactive && options.material === 'standard' && !options.highContrast &&
     !options.disabled && style.background.a > 0 ? deriveSurfaceAccents(options.theme) : null
   const resolved = accents
-    ? blendFinish(options?.role === 'primary' || options?.role === 'danger' ? accents.accent : accents.satin,
+    ? blendFinish(options?.role === 'primary' || options?.role === 'danger' || options?.role === 'semantic' ? accents.accent : accents.satin,
       accents.inset, options?.pressProgress ?? (options?.pressed ? 1 : 0))
     : resolveControlSurfaceOptions(style.background, style.border, options)
   const elevation = 1 - Math.max(0, Math.min(1, options?.pressProgress ?? (options?.pressed ? 1 : 0)))
@@ -194,7 +194,7 @@ export function paintControlSurface(
     typeof dl.outerShadow === 'function'
   ) {
     const isLight = surfaceLuminance(style.background) >= 140
-    const isAccent = options.role === 'primary' || options.role === 'danger'
+    const isAccent = options.role === 'primary' || options.role === 'danger' || options.role === 'semantic'
     if (options.material !== 'satin') {
       const shadow = isLight ? rgba(15, 23, 42, 0.048) : rgba(0, 0, 0, 0.18)
       paintSurfaceShadow(dl, rect, shadows.contact, shadow, style.borderRadius)

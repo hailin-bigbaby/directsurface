@@ -12,13 +12,15 @@ import type { PointerEvent, InteractiveRenderObject } from '../gestures/recogniz
 import { isPrimaryPointerButton } from '../gestures/hit_test'
 import {
   deriveToolbarStyle,
+  deriveToolbarButtonStyle,
+  type ButtonVariant,
   resolveBgColor,
   resolveTextColor,
   type InteractionStateInput,
   type ToolbarStyleTokens,
 } from '../theme/component_styles'
 import { paintIconGlyph, type IconName } from './icon'
-import { TooltipService } from './tooltip'
+import { TooltipManager, TooltipService } from './tooltip'
 import { FocusableControl, paintFocusRing, type ControlInteractionSnapshot } from './focusable_control'
 import type { ContextMenuEntry } from './context_menu'
 import { MenuPopup } from './menu_popup'
@@ -36,6 +38,7 @@ interface ToolbarItemBase {
 
 export interface ToolbarButtonItem extends ToolbarItemBase {
   kind: 'button'
+  variant?: ButtonVariant
   label: string
   icon?: IconName
   onClick?: (source?: ToolbarActionSource) => void
@@ -162,6 +165,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     contentHeight: 0,
   }
   private _hoveredItemId = ''
+  private _hoverPosition?: Offset
   private _pressedItemId = ''
   private _keyboardItemId = ''
   private _openItemId = ''
@@ -219,9 +223,11 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   }
 
   setGroups(groups: ToolbarGroup[]): void {
+    const pressed = this._pressedItemId && this.buttonIdentity(this._pressedItemId)
     this._groupsRevision++
     this._dismissMenu()
     this._groups = [...groups]
+    if (pressed && pressed !== this.buttonIdentity(this._pressedItemId)) this.cancelItemPress()
     this._syncInteractiveStateAfterGroupChange()
     this.markNeedsLayout()
   }
@@ -323,6 +329,10 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       if (this._resolvedLayout.overflowEntries.some(e => e.item.id === previousKeyboard)) this._keyboardItemId = OVERFLOW_ITEM_ID
     }
     this._syncKeyboardItem()
+    if (this._hoverPosition && !this._openItemId && !this.isDisabled && this.visible) {
+      const hit = this._itemAt(this._hoverPosition)
+      this._setHoveredItem(hit && (hit.interactive || hit.tooltip) ? hit.id : '', this._hoverPosition)
+    }
   }
 
   performPaint(context: PaintContext, offset: Offset): void {
@@ -371,11 +381,14 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
         continue
       }
       const state = this._itemState(layout)
-      this._paintActionShell(context, dl, style, layout, x, y, state)
+      const variant = item.kind === 'button' ? item.variant : undefined
+      const itemStyle = variant && variant !== 'default' ? deriveToolbarButtonStyle(context.theme, variant) : style
+      this._paintActionShell(context, dl, itemStyle, layout, x, y, state)
       const icon = item.icon
       const label = item.label
       const arrow = isDropdown(item) ? 'chevron-down' as IconName : undefined
-      this._paintItemContent(context, style, x, y, layout.rect, label, icon, arrow, resolveTextColor(style.itemText, state), item.showLabel !== false || !icon)
+      this._paintItemContent(context, itemStyle, x, y, layout.rect, label, icon, arrow,
+        resolveTextColor(itemStyle.itemText, state), item.showLabel !== false || !icon, variant === 'link')
       if (this.isFocusVisible && !this.isDisabled && !layout.disabled && layout.id === this._keyboardItemId) {
         paintFocusRing(dl, style.focusedBorder, x, y, layout.rect.width, layout.rect.height, style.itemRadius)
       }
@@ -391,8 +404,10 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       this._pressedItemId = ''
       return
     }
+    const target = this.buttonIdentity(hit.id)
     if (this._onActionRequest?.(hit.id, 'pointer') === false) { event.preventActivation?.(); return }
     if (!this.preservesCurrentFocusOnPointerDown) this.requestFocus()
+    if (!this.visible || this.isDisabled || this._disposed || target !== this.buttonIdentity(hit.id)) return
     this._keyboardItemId = hit.id
     this._setHoveredItem(hit.id, event.position)
     if (this._openItemId && hit.id === this._openItemId) {
@@ -401,7 +416,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       this.markNeedsPaint()
       return
     }
-    this._pressedItemId = hit.id
+    if (this._currentItem(hit.id) || hit.overflowButton) this._pressedItemId = hit.id
     this.markNeedsPaint()
   }
 
@@ -448,7 +463,20 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     this.resetPointerInteraction()
   }
 
+  protected buttonIdentity(id: string): unknown {
+    const item = this._currentItem(id)
+    return item?.kind === 'button' ? item.onClick : item
+  }
+
+  protected get pressedItemId(): string { return this._pressedItemId }
+
+  protected cancelItemPress(): void {
+    this._pressedItemId = ''
+    this.markNeedsPaint()
+  }
+
   protected resetPointerInteraction(): void {
+    this._hoverPosition = undefined
     this._pressedItemId = ''
     this._setHoveredItem('')
     this.markNeedsPaint()
@@ -505,9 +533,12 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     super.dispose()
   }
 
-  override detach(): void { this._dismissMenu(); super.detach() }
+  override detach(): void { this.resetPointerInteraction(); this._dismissMenu(); super.detach() }
   protected override onVisibilityChanged(visible: boolean): void {
-    if (!visible) this._dismissMenu()
+    if (!visible) {
+      this.resetPointerInteraction()
+      this._dismissMenu()
+    }
     super.onVisibilityChanged(visible)
   }
 
@@ -516,16 +547,14 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
       this._syncKeyboardItem()
       return
     }
-    this._pressedItemId = ''
-    this._setHoveredItem('')
+    this.resetPointerInteraction()
   }
 
   protected override onDisabledStateChanged(disabled: boolean, _previous: ControlInteractionSnapshot): void {
     if (!disabled) return
     this._dismissMenu()
-    this._pressedItemId = ''
+    this.resetPointerInteraction()
     this._keyboardItemId = ''
-    this._setHoveredItem('')
   }
 
   private _measureGroups(slot: ToolbarSlot, context: LayoutContext, style: ToolbarStyleTokens): ToolbarMeasuredGroup[] {
@@ -727,9 +756,14 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     }) ?? null
   }
 
+  protected isItemExecuting(_id: string): boolean { return false }
+
   private _keyboardOrder(): ToolbarItemLayout[] {
     if (this.isDisabled) return []
-    return this._resolvedLayout.itemLayouts.filter(item => item.interactive)
+    // While a command runs, Enter must not jump to a different command.
+    // Arrow navigation may still move away from the temporarily busy item.
+    return this._resolvedLayout.itemLayouts.filter(item => item.interactive ||
+      (this.isFocused && item.id === this._keyboardItemId && this.isItemExecuting(item.id)))
   }
 
   private _syncKeyboardItem(): void {
@@ -745,19 +779,23 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
   private _setHoveredItem(id: string, position?: Offset): void {
     const item = id ? this._resolvedLayout.itemLayouts.find(candidate => candidate.id === id) : undefined
     const tooltip = item?.tooltip || undefined
-    if (id === this._hoveredItemId) {
-      this.tooltip = tooltip
-      this.tooltipDelay = tooltip ? 250 : undefined
-      if (id && position) TooltipService.currentOrNull?.updatePos(position)
+    if (position) this._hoverPosition = position
+    const service = TooltipService.currentOrNull
+    if (id === this._hoveredItemId && tooltip === this.tooltip) {
+      if (id && position) service?.updatePos(position)
       return
     }
-    if (this._hoveredItemId) TooltipService.currentOrNull?.hide()
+    const pos = this._hoverPosition
+    if (service instanceof TooltipManager) {
+      if (id && pos && tooltip) service.showForTarget(this, tooltip, pos, 250)
+      else service.hideForTarget(this)
+    } else {
+      if (this._hoveredItemId) service?.hide()
+      if (id && pos && tooltip) service?.show(tooltip, pos)
+    }
     this._hoveredItemId = id
     this.tooltip = tooltip
     this.tooltipDelay = tooltip ? 250 : undefined
-    if (id && position) {
-      if (item?.tooltip) TooltipService.currentOrNull?.show(item.tooltip, position)
-    }
     this.markNeedsPaint()
   }
 
@@ -821,6 +859,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     arrow?: IconName,
     textColor = style.itemText.text,
     showLabel = true,
+    underline = false,
   ): void {
     if (rect.width <= 0 || rect.height <= 0) return
     const dl = new DrawList(context)
@@ -856,6 +895,10 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
         'left',
         'middle',
       )
+      if (underline && labelWidth > 0) {
+        const lineY = y + Math.min(rect.height - 3, (rect.height + style.fontSize) / 2 + 1)
+        dl.line(cursorX, lineY, cursorX + labelWidth, lineY, textColor, 1)
+      }
       cursorX += labelWidth
     }
 
@@ -889,8 +932,10 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     this._click(item, source)
   }
 
+  protected get reportButtonSource(): boolean { return this._reportActionSource }
+
   private _click(item: ToolbarButtonItem, source: ToolbarActionSource): void {
-    if (this._reportActionSource) item.onClick?.(source); else item.onClick?.()
+    if (this.reportButtonSource) item.onClick?.(source); else item.onClick?.()
   }
   private _change(item: ToolbarToggleItem, source: ToolbarActionSource): void {
     if (this._reportActionSource) item.onChange?.(item.checked !== true, source); else item.onChange?.(item.checked !== true)
@@ -1026,6 +1071,7 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
           key: menuKey,
           label: entry.item.label,
           icon: entry.item.icon,
+          danger: entry.item.kind === 'button' && entry.item.variant === 'danger',
           checked: isToggle(entry.item) ? entry.item.checked : undefined,
           disabled: !!entry.item.disabled,
         })
@@ -1090,13 +1136,9 @@ export class RenderToolbar extends FocusableControl implements InteractiveRender
     const visibleIds = new Set(
       this._groups.filter(group => group.visible !== false).flatMap(group => group.items.filter(item => this._isItemVisible(item)).map(item => item.id)),
     )
-    if (!visibleIds.has(this._hoveredItemId)) {
-      if (this._hoveredItemId) TooltipService.currentOrNull?.hide()
-      this._hoveredItemId = ''
-      this.tooltip = undefined
-      this.tooltipDelay = undefined
-    }
-    if (!visibleIds.has(this._pressedItemId)) this._pressedItemId = ''
+    if (!visibleIds.has(this._hoveredItemId)) this._setHoveredItem('')
+    if (this._pressedItemId && this._pressedItemId !== OVERFLOW_ITEM_ID &&
+      !this._currentItem(this._pressedItemId)) this.cancelItemPress()
     if (!visibleIds.has(this._keyboardItemId)) this._keyboardItemId = ''
     if (!visibleIds.has(this._openItemId)) this._dismissMenu()
   }

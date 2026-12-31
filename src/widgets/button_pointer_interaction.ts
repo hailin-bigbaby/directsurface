@@ -20,14 +20,14 @@ export class ButtonPointerInteraction {
     private readonly _pressAnim: AnimationController,
   ) {}
 
-  resolveSurface(theme: ResolvedTheme, style: ButtonStyleTokens) {
+  resolveSurface(theme: ResolvedTheme, style: ButtonStyleTokens, disabled = this._interaction.isDisabled) {
     const policy = deriveComponentPolicy(theme)
-    const animated = policy.buttonTransition === 'animated' && !this._interaction.isDisabled && policy.transitionMs > 0
+    const animated = policy.buttonTransition === 'animated' && style.animateBackground !== false && !disabled && policy.transitionMs > 0
     const hover = animated ? this._hoverAnim.value : this._interaction.isHovered ? 1 : 0
     const pressProgress = animated ? this._pressAnim.value : this._interaction.isPressed ? 1 : 0
     const base = hover <= 0 ? resolveBgColor(style, 'normal')
       : hover >= 1 ? resolveBgColor(style, 'hovered') : interpolateBgColor(style, 'normal', 'hovered', hover)
-    const bg = this._interaction.isDisabled ? resolveBgColor(style, 'disabled')
+    const bg = disabled ? resolveBgColor(style, 'disabled')
       : pressProgress >= 1 ? resolveBgColor(style, 'pressed')
       : pressProgress > 0 ? lerpColor(base, resolveBgColor(style, 'pressed'), pressProgress) : base
     return { bg, pressProgress, hoverProgress: hover, controlSurface: policy.controlSurface }
