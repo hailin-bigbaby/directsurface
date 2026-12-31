@@ -37,6 +37,7 @@ export interface GridStateControllerOptions<T extends Record<string, any>> {
 export class GridStateController<T extends Record<string, any> = any> {
   private readonly _dataModel: GridDataModel<T>
   private readonly _viewport: GridViewport<T>
+  private _visibleKeys: string[]
   private readonly _editing: GridEditingController<T>
   private readonly _interaction: GridInteractionController<T>
   private readonly _structureEditing: GridStructureEditController<T>
@@ -57,6 +58,7 @@ export class GridStateController<T extends Record<string, any> = any> {
     this._structureEditing = options.structureEditing
     this._sortable = options.sortable
     this._getColumns = options.getColumns
+    this._visibleKeys = this._getColumns().map(column => column.key)
     this._getCurrentTheme = options.getCurrentTheme
     this._getGlobalOffset = options.getGlobalOffset
     this._onSyncEditingViewportState = options.onSyncEditingViewportState
@@ -212,11 +214,26 @@ export class GridStateController<T extends Record<string, any> = any> {
     if (reason !== 'columns' && edit && !this._structureEditing.canEditCell(edit.row, edit.col)) {
       this._editing.endEdit({ restoreFocus: false })
     }
+    const current = reason === 'columns' && this._interaction.selectionMode === 'cell'
+      ? this._interaction.currentCell : null
+    // Restore a single active cell only if it owned the focus. A rectangular
+    // selection is coordinate-based and remains invalid after reordering.
+    const currentKey = current && current.col === this._interaction.focusedColIndex &&
+      current.row === this._interaction.focusedRow ? this._visibleKeys[current.col] : undefined
+    if (reason === 'columns') {
+      const focusedKey = this._visibleKeys[this._interaction.focusedColIndex]
+      this._visibleKeys = columns.map(column => column.key)
+      if (focusedKey !== undefined) this._interaction.focusedColIndex = this._visibleKeys.indexOf(focusedKey)
+    }
     this._interaction.syncVisibleState(visibleItemCount, visibleRowCount, {
       clearSelection: false,
       clearCellSelection: this._shouldClearCellSelectionForProjection(reason),
       clearFocus: false,
     })
+    if (currentKey && this._interaction.focusedRow >= 0) {
+      const col = this._visibleKeys.indexOf(currentKey)
+      if (col >= 0) this._interaction.selectCell(this._interaction.focusedRow, col, { scroll: false })
+    }
     this._onInteractionStateChange()
     if (reason === 'filter' || reason === 'sort') {
       this._viewport.setScrollY(visibleItemCount, 0)

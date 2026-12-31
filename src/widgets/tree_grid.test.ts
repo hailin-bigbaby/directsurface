@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DrawList } from '../rendering/draw_list'
+import { TextMeasurer } from '../core/text_measurer'
+import { deriveGridCellStyle } from '../theme/component_styles'
 import { FocusManager } from '../core/focus_manager'
 import { InputComposer } from '../core/input_composer'
 import { PaintContext } from '../rendering/paint_context'
@@ -247,4 +250,102 @@ describe('TreeGrid actions and state', () => {
     grid.dispose()
   })
 
+  it.each([
+    ['text', 'left', 'ABC'],
+    ['text', 'center', 'ABC'],
+    ['number', 'right', 123],
+    ['time', 'right', '09:30:00'],
+  ] as const)('aligns %s editing, hit testing and IME at %s', (type, align, value) => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const grid = new RenderTreeGrid({
+      columns: [
+        { key: 'name', title: 'Name', type: 'text', width: 100, pinned: 'left' },
+        { key: 'value', title: 'Value', type, width: 180, align },
+      ],
+      roots: [{ key: 'n', row: { name: 'Node', value } }],
+      treeColumnKey: 'name', editable: true, headerHeight: 30, rowHeight: 32,
+    })
+    layout(grid)
+    const draw = vi.spyOn(DrawList.prototype, 'fillText')
+    const position = vi.spyOn(InputComposer.instance, 'updatePosition')
+    expect(grid.beginEdit(0, 'value')).toBe(true)
+    const text = String(value)
+    const padding = deriveGridCellStyle(ImGuiDarkTheme).paddingH
+    const width = text.length * 8
+    const x = align === 'left' ? 100 + padding : align === 'center' ? 190 - width / 2 : 280 - padding - width
+    paintTreeGrid(grid)
+    expect(draw.mock.calls.find(call => call[0] === text)?.[1]).toBe(x)
+    expect(position).toHaveBeenLastCalledWith(x + width, expect.any(Number))
+    const point = { x: x + 8, y: 46 }
+    grid.onPointerDown({ pointerId: 1, type: 'down', position: point })
+    grid.onPointerUp({ pointerId: 1, type: 'up', position: point })
+    expect(inputElement().selectionStart).toBe(1)
+    expect(inputElement().selectionEnd).toBe(1)
+    expect(position).toHaveBeenLastCalledWith(x + 8, expect.any(Number))
+    grid.cancelEdit()
+    expect(grid.roots[0]!.row.value).toBe(value)
+    grid.dispose()
+  })
+
+  it('uses the editing cell style when centering IME composition and selecting text', () => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const grid = new RenderTreeGrid({
+      columns: [{ key: 'name', title: 'Name', type: 'text', width: 100 },
+        { key: 'code', title: 'Code', type: 'text', width: 180, align: 'right' }],
+      roots: createRoots(), treeColumnKey: 'name', editable: true, headerHeight: 30, rowHeight: 32,
+      resolveCellStyle: ({ editing }) => editing ? { align: 'center' } : undefined,
+    })
+    layout(grid)
+    expect(grid.beginEdit(0, 'code')).toBe(true)
+    const position = vi.spyOn(InputComposer.instance, 'updatePosition')
+    grid.onPointerDown({ pointerId: 1, type: 'down', position: { x: 186, y: 46 } })
+    grid.onPointerMove({ pointerId: 1, type: 'move', position: { x: 202, y: 46 } })
+    grid.onPointerUp({ pointerId: 1, type: 'up', position: { x: 202, y: 46 } })
+    const ta = inputElement()
+    expect([ta.selectionStart, ta.selectionEnd]).toEqual([1, 3])
+    ta.dispatchEvent(new CompositionEvent('compositionstart'))
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '中' }))
+    expect(position).toHaveBeenLastCalledWith(198, expect.any(Number))
+    grid.cancelEdit()
+    grid.dispose()
+  })
+
+  it.each([65, 240])('keeps the tree editor reachable with indent, checkbox and icon at width %i', width => {
+    vi.spyOn(TextMeasurer, 'measureWidth').mockImplementation(text => text.length * 8)
+    const grid = new RenderTreeGrid({
+      columns: [{ key: 'name', title: 'Name', type: 'text', width }],
+      roots: [{ key: 'p', row: { name: 'Parent' }, children: [
+        { key: 'c', icon: 'document', row: { name: 'ABC' } },
+      ] }],
+      treeColumnKey: 'name', selectionMode: 'check', defaultExpandAll: true, editable: true,
+    })
+    layout(grid)
+    const draw = vi.spyOn(DrawList.prototype, 'fillText')
+    paintTreeGrid(grid)
+    const idleX = draw.mock.calls.find(call => call[0] === 'ABC')?.[1]
+    draw.mockClear()
+    expect(grid.beginEdit(1, 'name')).toBe(true)
+    paintTreeGrid(grid)
+    const editX = draw.mock.calls.find(call => call[0] === 'ABC')![1]
+    expect(editX + 24).toBeLessThan(width)
+    if (width === 240) expect(editX).toBe(idleX)
+    expect(grid.editing.singleLineInput.hitCharIndexFromGlobal(editX + 16)).toBe(2)
+    grid.dispose()
+  })
+
+  it('reveals a right-aligned caret inside an oversized column beside a pinned tree', () => {
+    const grid = new RenderTreeGrid({
+      columns: [{ key: 'name', title: 'Name', type: 'text', width: 100, pinned: 'left' },
+        { key: 'code', title: 'Code', type: 'text', width: 600, align: 'right' }],
+      roots: createRoots(), treeColumnKey: 'name', editable: true,
+    })
+    layout(grid)
+    const position = vi.spyOn(InputComposer.instance, 'updatePosition')
+    expect(grid.beginEdit(0, 'code')).toBe(true)
+    const caret = position.mock.calls.at(-1)![0]
+    expect(grid.debugState().scrollX).toBeGreaterThan(0)
+    expect(caret).toBeGreaterThan(100)
+    expect(caret).toBeLessThan(grid['_viewport'].viewWidth)
+    grid.dispose()
+  })
 })

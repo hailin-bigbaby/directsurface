@@ -5,6 +5,7 @@ import type {
   GridDataChangeOrigin,
   GridCellDisplayTextArgs,
   GridColumnDef,
+  GridColumnFilterState,
   GridDataItem,
   GridFilterRule,
   GridDistinctFilterValues,
@@ -108,6 +109,20 @@ const MAX_DISTINCT_FILTER_VALUES_CACHE_ENTRIES = 2
 // Passing options to localeCompare can construct a collator on every comparison.
 const compareGridText = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 
+/** Normalize duplicate keys and empty text before ending any editing session. */
+export function changedColumnFilters(
+  current: ReadonlyMap<string, string>, filters: readonly GridColumnFilterState[],
+): Map<string, string> | null {
+  const next = new Map<string, string>()
+  for (const { key, value } of filters) {
+    if (value) next.set(key, value)
+    else next.delete(key)
+  }
+  if (current.size !== next.size) return next
+  for (const [key, value] of next) if (current.get(key) !== value) return next
+  return null
+}
+
 export class GridDataModel<T extends Record<string, any> = any> {
   private readonly symbolFallback = createGridSymbolFallback()
   readonly lookupValues: GridLookupValueResolver<T>
@@ -135,6 +150,9 @@ export class GridDataModel<T extends Record<string, any> = any> {
   private _filters: GridFilterRule[] = []
   private _quickFilter = ''
   private _summary: GridSummaryDef<T>[] = []
+  /** @internal Hierarchical owners can supply node-aware labels and legacy text filters. */
+  filterLabel?: (column: GridColumnDef<T>, sourceIndex: number) => string
+  includeFilterCandidate?: (sourceIndex: number, exceptKey: string) => boolean
   private _getCellDisplayText?: (args: GridCellDisplayTextArgs<T>) => string | null | undefined
   private _groupExpansionOverrides = new Map<string, boolean>()
   private _sortState: GridSortState = { key: '', order: null }
@@ -416,10 +434,14 @@ export class GridDataModel<T extends Record<string, any> = any> {
     if (!column || column.hidden) return { values: [], truncated: false }
     const filterContext = this.prepareFilterMatchContext(key, columnsByKey)
     const values = new Map<string, MutableGridFilterValue>()
+    // Tree nodes sharing a raw value can have different captions. Preserve one
+    // value and count, but make every distinct caption searchable.
+    const aliases = new Map<string, Set<string>>()
     let truncated = false
 
     for (let sourceIndex = 0; sourceIndex < this._rows.length; sourceIndex++) {
       const row = this._rows[sourceIndex]!
+      if (this.includeFilterCandidate && !this.includeFilterCandidate(sourceIndex, key)) continue
       if (!this.rowMatchesPreparedFilters(row, sourceIndex, filterContext)) continue
       const rawValue = (row as any)[key]
       const blank = rawValue == null || rawValue === ''
@@ -428,23 +450,23 @@ export class GridDataModel<T extends Record<string, any> = any> {
       const existing = values.get(valueKey)
       if (existing) {
         existing.count += 1
-        continue
-      }
-      if (values.size >= safeLimit) {
+        if (!this.filterLabel) continue
+      } else if (values.size >= safeLimit) {
         truncated = true
         continue
       }
-      const defaultDisplayText = defaultGridCellDisplayText(column, row, sourceIndex, this.lookupValues)
-      values.set(valueKey, {
-        key: valueKey,
-        value,
-        text: blank
-          ? '(空白)'
-          : column.filterValueFormatter?.(value, row, defaultDisplayText) ?? defaultDisplayText,
-        blank,
-        count: 1,
-      })
+      const display = this.filterText(column, row, sourceIndex)
+      const label = blank && !this.filterLabel ? '(空白)' : column.filterValueFormatter?.(value, row, display) ?? display
+      const text = blank && !label.trim() ? '(空白)' : label
+      if (!existing) {
+        values.set(valueKey, { key: valueKey, value, text, blank, count: 1 })
+      } else if (text !== existing.text) {
+        let labels = aliases.get(valueKey)
+        if (!labels) aliases.set(valueKey, labels = new Set([existing.text]))
+        labels.add(text)
+      }
     }
+    for (const [key, labels] of aliases) values.get(key)!.text = [...labels].join(' / ')
 
     const result: GridDistinctFilterValues = {
       values: [...values.values()].sort((left, right) => this.compareDistinctFilterValues(column, left, right)),
@@ -743,7 +765,8 @@ export class GridDataModel<T extends Record<string, any> = any> {
     }
   }
 
-  private invalidateDistinctFilterValuesCache(): void {
+  /** @internal */
+  invalidateDistinctFilterValuesCache(): void {
     this._distinctFilterValuesCache = []
     // Older engines cannot weakly key symbols. Retain only identities still
     // referenced by the current grid or its active filters.
@@ -835,6 +858,11 @@ export class GridDataModel<T extends Record<string, any> = any> {
       normalized.push({ key: descriptor.key, order })
     }
     return normalized
+  }
+
+  /** @internal Match the setter's normalization without changing the projection. */
+  hasSameFilters(filters: GridFilterRule[]): boolean {
+    return this.sameFilters(this.normalizeFilters(filters), this._filters)
   }
 
   normalizeFilters(filters: GridFilterRule[]): GridFilterRule[] {
@@ -1042,6 +1070,12 @@ export class GridDataModel<T extends Record<string, any> = any> {
     }) ?? defaultDisplayText
   }
 
+  /** Reuse typed grid predicates without flattening a tree into sorted rows. */
+  createFilterPredicate(): (row: T, index: number) => boolean {
+    const context = this.prepareFilterMatchContext()
+    return (row, index) => this.rowMatchesPreparedFilters(row, index, context)
+  }
+
   private prepareFilterMatchContext(
     ignoredKey?: string,
     columnsByKey = new Map(this._columns.map(column => [column.key, column])),
@@ -1096,6 +1130,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
         prepared.column,
         row,
         prepared.textFilter,
+        sourceRowIndex,
       )) {
         return false
       }
@@ -1137,12 +1172,18 @@ export class GridDataModel<T extends Record<string, any> = any> {
     })
   }
 
+  private filterText(column: GridColumnDef<T>, row: T, index: number): string {
+    // Flat grids intentionally keep display decorations separate from filter labels.
+    return this.filterLabel?.(column, index) ?? defaultGridCellDisplayText(column, row, index, this.lookupValues)
+  }
+
   private matchesFilter(
     value: unknown,
     filter: GridFilterRule,
     column: GridColumnDef<T>,
     row: T,
     textFilter: string,
+    sourceRowIndex: number,
   ): boolean {
     if (filter.operator === 'empty') return value == null || String(value) === ''
     if (filter.operator === 'notEmpty') return value != null && String(value) !== ''
@@ -1157,7 +1198,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
       filter.operator === 'startsWith' ||
       filter.operator === 'endsWith'
     ) {
-      const textValue = defaultGridCellDisplayText(column, row, 0, this.lookupValues).toLowerCase()
+      const textValue = this.filterText(column, row, sourceRowIndex).toLowerCase()
       if (filter.operator === 'contains') return textValue.includes(textFilter)
       if (filter.operator === 'startsWith') return textValue.startsWith(textFilter)
       return textValue.endsWith(textFilter)
@@ -1169,7 +1210,7 @@ export class GridDataModel<T extends Record<string, any> = any> {
       if (gridColumnUsesRawFilterEquality(column)) {
         return sameGridFilterValue(value, filter.value, column)
       }
-      return defaultGridCellDisplayText(column, row, 0, this.lookupValues).toLowerCase() === textFilter
+      return this.filterText(column, row, sourceRowIndex).toLowerCase() === textFilter
     }
 
     const compared = column.type === 'number' || column.type === 'date' || column.type === 'time'

@@ -45,7 +45,7 @@ import type {
 import { GRID_COLUMN_RESIZE_HANDLE_SIZE, type GridViewport } from './grid_viewport'
 import type { GridEditingController } from './grid_editing_controller'
 import { resolveGridColumnEditorKind } from './grid_column_editor'
-import { gridGroupBadgeLabel, paintGridHeaderTitle, paintGridSortIndicator, resolveGridHeaderActionLayout } from './grid_header_actions'
+import { paintGridFilterIndicator, gridGroupBadgeLabel, paintGridHeaderTitle, paintGridSortIndicator, resolveGridHeaderActionLayout } from './grid_header_actions'
 import { paintIconGlyph } from '../icon'
 import { paintNumberStepper } from '../number_stepper'
 import {
@@ -259,27 +259,8 @@ export class GridPainter<T extends Record<string, any> = any> {
         const hasFilter = (snapshot.filterValues.has(column.key) && snapshot.filterValues.get(column.key) !== '') ||
           snapshot.filters.some(filter => filter.key === column.key)
         const filterPopupOpen = snapshot.filterPopupColumn === colIndex
-        if (!snapshot.disabled && (viewport.hoveredFilterCol === colIndex || filterPopupOpen)) {
-          dl.fillRect(
-            actions.filterRect.x,
-            actions.filterRect.y,
-            actions.filterRect.w,
-            actions.filterRect.h,
-            resolveBgColor(tokens.headerBgState, filterPopupOpen ? 'selected' : 'hovered'),
-            3,
-          )
-        }
-        const filterColor = hasFilter
-          ? resolveTextColor(tokens.headerArrowText, snapshot.disabled ? 'disabled' : 'selected')
-          : resolveTextColor(tokens.headerArrowText, snapshot.disabled ? 'disabled' : 'normal')
-        const iconSize = actions.iconSize
-        paintIconGlyph(context, {
-          name: hasFilter || deriveComponentPolicy(context.theme).chrome === 'glass' ? 'filter' : 'chevron-down',
-          x: actions.filterRect.x + (actions.filterRect.w - iconSize) / 2,
-          y: actions.filterRect.y + (actions.filterRect.h - iconSize) / 2,
-          size: iconSize,
-          color: filterColor,
-        })
+        paintGridFilterIndicator(context, dl, tokens, actions.filterRect, actions.iconSize,
+          hasFilter, viewport.hoveredFilterCol === colIndex, filterPopupOpen, snapshot.disabled)
       }
       dl.popClip()
     }

@@ -20,6 +20,9 @@ export interface GridColumnMenuControllerOptions<T extends Record<string, any>> 
   getSort: () => GridSortDescriptor[]
   getFilters: () => GridFilterRule[]
   getFilterValue: (key: string) => string
+  canHideColumn?: (key: string) => boolean
+  clearAllFilters: () => void
+  hasQuickFilter?: () => boolean
   canAutoFitColumns: () => boolean
   setColumnState: (state: GridColumnState[]) => void
   setSort: (sort: GridSortDescriptor[]) => void
@@ -57,7 +60,7 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
   private _columnMenuKey = ''
   private _columnMenu: MenuPopup | null = null
 
-  constructor(options: GridColumnMenuControllerOptions<T>) {
+  constructor(private readonly options: GridColumnMenuControllerOptions<T>) {
     this._owner = options.owner
     this._viewport = options.viewport
     this._getGlobalOffset = options.getGlobalOffset
@@ -95,17 +98,20 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
     this.closeColumnMenu()
     this._columnMenuCol = colIndex
     this._columnMenuKey = column.key
-    this._columnMenu = new MenuPopup({
+    const menu: MenuPopup = new MenuPopup({
       owner: this._owner,
       items: this._buildMenuItems(column),
-      onSelect: key => this._handleMenuSelection(key),
+      onSelect: key => {
+        if (this._columnMenu === menu) this._handleMenuSelection(key)
+      },
       position: popupContext => position ? { ...position } : this._defaultMenuPosition(colIndex, popupContext.viewport),
       bounds: popupContext => popupViewportRect(popupContext),
       onClose: () => {
-        this._handleColumnMenuClosed()
+        if (this._columnMenu === menu) this._handleColumnMenuClosed()
       },
     })
-    this._columnMenu.open()
+    this._columnMenu = menu
+    menu.open()
     this._onMarkNeedsPaint()
     return true
   }
@@ -130,6 +136,7 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
   private _buildMenuItems(column: GridColumnDef<T>): ContextMenuEntry[] {
     const state = this._getColumnState()
     const columnState = state.find(entry => entry.key === column.key)
+    const canPin = this._viewport.canPinColumn(this._getColumns(), this._columnMenuCol)
     const visibleCount = state.filter(entry => !entry.hidden).length
     const pinned = columnState?.pinned ?? (column.fixed ? 'left' : false)
     const sort = this._getSort()
@@ -137,6 +144,7 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
     const hasColumnFilter = this._hasColumnFilter(column.key)
     const hasHiddenColumns = state.some(entry => entry.hidden)
 
+    const canHide = (key: string) => visibleCount > 1 && (this.options.canHideColumn?.(key) ?? true)
     const autoFitItems: ContextMenuEntry[] = this._canAutoFitColumns()
       ? [
           {
@@ -184,19 +192,24 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
         label: 'Clear Column Filter',
         disabled: !hasColumnFilter,
       },
+      {
+        key: 'clear-all-filters',
+        label: 'Clear All Filters',
+        disabled: !this.options.hasQuickFilter?.() && !state.some(entry => this._hasColumnFilter(entry.key)),
+      },
       { separator: true },
       ...autoFitItems,
       {
         key: 'pin-left',
         label: 'Pin Left',
         icon: pinned === 'left' ? 'check' : undefined,
-        disabled: pinned === 'left',
+        disabled: pinned === 'left' || !canPin,
       },
       {
         key: 'pin-right',
         label: 'Pin Right',
         icon: pinned === 'right' ? 'check' : undefined,
-        disabled: pinned === 'right',
+        disabled: pinned === 'right' || !canPin,
       },
       {
         key: 'unpin',
@@ -206,7 +219,7 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
       {
         key: 'hide-column',
         label: 'Hide Column',
-        disabled: visibleCount <= 1,
+        disabled: !canHide(column.key),
       },
       {
         key: 'column-chooser',
@@ -215,7 +228,7 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
           key: `toggle-column:${entry.key}`,
           label: this._columnTitle(entry.key),
           icon: entry.hidden ? undefined : 'check',
-          disabled: !entry.hidden && visibleCount <= 1,
+          disabled: !entry.hidden && !canHide(entry.key),
         })),
       },
       { separator: true },
@@ -233,11 +246,13 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
 
   private _handleMenuSelection(key: string): void {
     const columnKey = this._columnMenuKey
-    const columnIndex = this._columnMenuCol
     this.closeColumnMenu()
-    if (!columnKey) return
+    const columns = this._getColumns()
+    const columnIndex = columns.findIndex(column => column.key === columnKey)
+    if (!columnKey || columnIndex < 0) return
 
     if (key === 'sort-asc' || key === 'sort-desc') {
+      if (!columns[columnIndex]?.sortable) return
       this._setSort([{ key: columnKey, order: key === 'sort-asc' ? 'asc' : 'desc' }])
       return
     }
@@ -246,7 +261,11 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
       return
     }
     if (key === 'filter-column') {
-      this._openFilterPopup(columnIndex)
+      if (columns[columnIndex]?.filterable) this._openFilterPopup(columnIndex)
+      return
+    }
+    if (key === 'clear-all-filters') {
+      this.options.clearAllFilters()
       return
     }
     if (key === 'clear-column-filter') {
@@ -266,6 +285,7 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
       return
     }
     if (key === 'pin-left' || key === 'pin-right' || key === 'unpin') {
+      if (key !== 'unpin' && !this._viewport.canPinColumn(this._getColumns(), columnIndex)) return
       this._updateColumnState(columnKey, {
         pinned: key === 'pin-left' ? 'left' : key === 'pin-right' ? 'right' : false,
       })
@@ -291,7 +311,9 @@ export class GridColumnMenuController<T extends Record<string, any> = any> {
   }
 
   private _updateColumnState(key: string, patch: Partial<GridColumnState>): void {
-    this._setColumnState(this._getColumnState().map(entry =>
+    const state = this._getColumnState()
+    if (patch.hidden && (this.options.canHideColumn?.(key) === false || !state.some(c => c.key !== key && !c.hidden))) return
+    this._setColumnState(state.map(entry =>
       entry.key === key ? { ...entry, ...patch } : entry
     ))
   }

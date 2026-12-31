@@ -1,3 +1,4 @@
+import { applyGridColumnState, gridColumnState, visibleGridColumns, sampleGridRows, GRID_AUTO_FIT_MAX_WIDTH } from './grid/grid_column_layout'
 import { runCleanupSteps } from '../core/disposable'
 import { RenderScrollBox } from '../layout/render_scroll_box'
 import { GridStateIndicator } from './grid/grid_state'
@@ -13,7 +14,7 @@ import type { PaintContext } from '../rendering/paint_context'
 import { TextMeasurer } from '../core/text_measurer'
 import type { InteractiveRenderObject, PointerEvent, WheelPointerEvent } from '../gestures/recognizers'
 import { isPrimaryPointerButton, type HitTestResult } from '../gestures/hit_test'
-import { GridDataModel } from './grid/grid_data_model'
+import { changedColumnFilters, GridDataModel } from './grid/grid_data_model'
 import { GridViewport } from './grid/grid_viewport'
 import { GridCellPopupEditors } from './grid/grid_cell_popup_editors'
 import { GridEditingGeometryController } from './grid/grid_editing_geometry_controller'
@@ -235,8 +236,6 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   // Moving an ancestor between pointer down and hit testing changes the target.
   readonly revealOnPointerFocus = false
 
-  private static readonly AUTO_FIT_SAMPLE_LIMIT = 200
-  private static readonly AUTO_FIT_MAX_WIDTH = 480
 
   /** @internal */
   readonly dataModel: GridDataModel<T>
@@ -371,7 +370,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     this._validateCell = options.validateCell
     this._validateRow = options.validateRow
     this._editorValidationMessages = resolveGridEditorValidationMessages(options.editorValidationMessages)
-    this._defaultColumnState = this.createDefaultColumnState(options.columns)
+    this._defaultColumnState = gridColumnState(options.columns)
 
     this.dataModel = new GridDataModel<T>({
       columns: options.columns,
@@ -488,6 +487,8 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       setColumnState: state => this.setColumnState(state),
       setSort: sort => { this.sort = sort },
       clearColumnFilter: key => this.clearColumnFilter(key),
+      clearAllFilters: () => this.clearAllFilters(),
+      hasQuickFilter: () => !!this.quickFilter,
       openFilterPopup: colIndex => this._filterPopupController.openFilterPopup(colIndex),
       autoFitColumn: colIndex => this.autoFitColumn(colIndex),
       autoFitAllColumns: () => this.autoFitAllColumns(),
@@ -861,11 +862,11 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   get columns(): GridColumnDef<T>[] { return this.dataModel.columns }
   set columns(columns: GridColumnDef<T>[]) {
     if (this.dataModel.columns === columns) return
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     this.pointer.cancelColumnResize()
     this.editing.endEdit({ restoreFocus: false })
     this.configureActions(columns)
-    this._defaultColumnState = this.createDefaultColumnState(columns)
+    this._defaultColumnState = gridColumnState(columns)
     this.dataModel.columns = columns
     this._interactionTargets.retainColumns(columns.map(column => column.key))
     this.viewport.resetColumnWidths()
@@ -873,20 +874,14 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   get visibleColumns(): GridColumnDef<T>[] {
-    const visible = this.dataModel.visibleColumns()
-    if (!visible.some(column => column.fixed || column.pinned)) return visible
-    const left = visible.filter(column => column.fixed || column.pinned === 'left')
-    const center = visible.filter(column => !column.fixed && column.pinned !== 'left' && column.pinned !== 'right')
-    const right = visible.filter(column => column.pinned === 'right')
-    return [...left, ...center, ...right]
+    return visibleGridColumns(this.columns)
   }
 
   get rows(): T[] { return this.dataModel.rows }
   set rows(rows: T[]) {
     const preserveRowState = this.dataModel.hasRowKey()
     this.editing.endEdit({ restoreFocus: false })
-    this.closeFilterPopupForExternalMutation()
-    this._columnMenuController.closeColumnMenu()
+    this.closeHeaderPopupsForExternalMutation()
     PopupManager.instance.closeOwnedBy(this)
     this.dataModel.rows = rows
     if (!preserveRowState) {
@@ -1038,13 +1033,17 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
   get filters(): GridFilterRule[] { return this.dataModel.filters }
   set filters(filters: GridFilterRule[]) {
-    this.closeFilterPopupForExternalMutation()
+    if (this.dataModel.hasSameFilters(filters)) return
+    if (this.editing.state && !this.editing.commitEdit()) return
+    this.closeHeaderPopupsForExternalMutation()
     this.stateController.setFilters(filters)
   }
 
   get quickFilter(): string { return this.dataModel.quickFilter }
   set quickFilter(value: string) {
-    this.closeFilterPopupForExternalMutation()
+    if (this.quickFilter === (value ?? '')) return
+    if (this.editing.state && !this.editing.commitEdit()) return
+    this.closeHeaderPopupsForExternalMutation()
     this.stateController.setQuickFilter(value)
   }
 
@@ -1081,7 +1080,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     | ((args: GridCellDisplayTextArgs<T>) => string | null | undefined)
     | undefined) {
     if (this._getCellDisplayText === value) return
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     this._getCellDisplayText = value
     this._heightRevision++
     this.dataModel.getCellDisplayText = value
@@ -1327,7 +1326,9 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   setFilterValue(key: string, value: string): void {
-    this.closeFilterPopupForExternalMutation()
+    if (this.getFilterValue(key) === (value ?? '')) return
+    if (this.editing.state && !this.editing.commitEdit()) return
+    this.closeHeaderPopupsForExternalMutation()
     this.stateController.setFilterValue(key, value)
   }
 
@@ -1336,8 +1337,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   setFilters(filters: GridFilterRule[]): void {
-    this.closeFilterPopupForExternalMutation()
-    this.stateController.setFilters(filters)
+    this.filters = filters
   }
 
   getQuickFilter(): string {
@@ -1345,17 +1345,20 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   setQuickFilter(value: string): void {
-    this.closeFilterPopupForExternalMutation()
-    this.stateController.setQuickFilter(value)
+    this.quickFilter = value
   }
 
   clearAllFilters(): void {
-    this.closeFilterPopupForExternalMutation()
+    if (!this.quickFilter && !this.dataModel.filterValues.size && !this.filters.length) return
+    if (this.editing.state && !this.editing.commitEdit()) return
+    this.closeHeaderPopupsForExternalMutation()
     this.stateController.clearAllFilters()
   }
 
   clearColumnFilter(key: string): void {
-    this.closeFilterPopupForExternalMutation()
+    if (!this.getFilterValue(key) && !this.filters.some(rule => rule.key === key)) return
+    if (this.editing.state && !this.editing.commitEdit()) return
+    this.closeHeaderPopupsForExternalMutation()
     const nextFilters = this.filters.filter(filter => filter.key !== key)
     this.stateController.setFilterValue(key, '')
     this.stateController.setFilters(nextFilters)
@@ -1366,8 +1369,10 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   setColumnFilters(filters: GridColumnFilterState[]): void {
-    this.closeFilterPopupForExternalMutation()
-    const next = new Map(filters.map(filter => [filter.key, filter.value ?? '']))
+    const next = changedColumnFilters(this.dataModel.filterValues, filters)
+    if (!next) return
+    if (this.editing.state && !this.editing.commitEdit()) return
+    this.closeHeaderPopupsForExternalMutation()
     for (const key of Array.from(this.dataModel.filterValues.keys())) {
       if (!next.has(key)) this.stateController.setFilterValue(key, '')
     }
@@ -1502,7 +1507,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     sourceIndex?: number,
     options: GridDataMutationOptions = {},
   ): boolean {
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     return this.stateController.addRows(rows, sourceIndex, options.origin ?? 'api')
   }
 
@@ -1515,7 +1520,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     sourceIndex: number,
     options: GridDataMutationOptions = {},
   ): boolean {
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     return this.stateController.addRows(rows, sourceIndex, options.origin ?? 'api')
   }
 
@@ -1526,7 +1531,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   ): boolean {
     const sourceIndex = this.sourceRowIndexForRow(referenceRow)
     if (sourceIndex < 0) return false
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     return this.stateController.addRows(rows, sourceIndex, options.origin ?? 'api')
   }
 
@@ -1537,7 +1542,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   ): boolean {
     const sourceIndex = this.sourceRowIndexForRow(referenceRow)
     if (sourceIndex < 0) return false
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     return this.stateController.addRows(rows, sourceIndex + 1, options.origin ?? 'api')
   }
 
@@ -1552,12 +1557,12 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     if (typeof row !== 'number') {
       const sourceRowIndex = this.sourceRowIndexForRow(row)
       if (sourceRowIndex < 0) return false
-      this.closeFilterPopupForExternalMutation()
+      this.closeHeaderPopupsForExternalMutation()
       changed = this.stateController.setSourceCellValue(sourceRowIndex, key, value, origin)
     } else {
       const rowIndex = this.resolveVisibleRowIndex(row)
       if (rowIndex < 0) return false
-      this.closeFilterPopupForExternalMutation()
+      this.closeHeaderPopupsForExternalMutation()
       changed = this.stateController.setCellValue(rowIndex, key, value, origin)
     }
     if (changed) this.reconcileActiveCellEditPolicy()
@@ -1628,7 +1633,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     const indices = [...rows]
       .map(row => typeof row === 'number' ? row : this.sourceRowIndexForRow(row))
       .filter(index => index >= 0)
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     return this.stateController.removeRows(indices, options.origin ?? 'api')
   }
 
@@ -1638,7 +1643,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
   refreshRow(row: T): boolean {
     if (this.sourceRowIndexForRow(row) < 0) return false
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     this.dataModel.invalidateVisibleRows('cell')
     this.reconcileActiveCellEditPolicy()
     this.invalidateDataPresentation()
@@ -1646,14 +1651,14 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   refreshData(): void {
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     this.dataModel.invalidateVisibleRows('rows')
     this.reconcileActiveCellEditPolicy()
     this.invalidateDataPresentation()
   }
 
   refreshLookup(columnKey?: string): boolean {
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     if (!this.dataModel.refreshLookup(columnKey)) return false
     this.invalidateDataPresentation()
     return true
@@ -1695,6 +1700,9 @@ export class RenderDataGrid<T extends Record<string, any> = any>
   }
 
   applyViewPreset(preset: GridViewPreset): void {
+    // setColumnState intentionally cancels a standalone edit. A whole view
+    // transition must validate the draft before changing any part of the view.
+    if (this.editing.state && !this.editing.commitEdit()) return
     this.setColumnState(preset.columns.map(column => ({ ...column })))
     this.sort = preset.sort.map(sort => ({ ...sort }))
     this.filters = preset.filters.map(filter => ({ ...filter }))
@@ -1739,57 +1747,15 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     this.setColumnState(next)
   }
 
-  private createDefaultColumnState(columns: GridColumnDef<T>[]): GridColumnState[] {
-    return columns.map(column => ({
-      key: column.key,
-      width: column.width,
-      hidden: column.hidden === true,
-      pinned: column.pinned ?? (column.fixed ? 'left' : false),
-      widthMode: column.widthMode ?? 'interactive',
-    }))
-  }
-
   getColumnState(): GridColumnState[] {
-    const visibleColumns = this.visibleColumns
-    return this.columns.map(column => {
-      const visibleIndex = visibleColumns.findIndex(entry => entry.key === column.key)
-      return {
-        key: column.key,
-        width: visibleIndex >= 0 ? this.viewport.colWidths[visibleIndex] : column.width,
-        hidden: column.hidden === true,
-        pinned: column.pinned ?? (column.fixed ? 'left' : false),
-        widthMode: column.widthMode ?? 'interactive',
-      }
-    })
+    return gridColumnState(this.columns, this.visibleColumns, this.viewport.colWidths)
   }
 
   setColumnState(state: GridColumnState[]): void {
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     this.pointer.cancelColumnResize()
     this.editing.endEdit({ restoreFocus: false })
-    const byKey = new Map(state.map(entry => [entry.key, entry]))
-    const order = new Map(state.map((entry, index) => [entry.key, index]))
-    this.dataModel.columns = this.columns.map(column => {
-      const next = byKey.get(column.key)
-      if (!next) return column
-      const pinned = next.pinned ?? column.pinned ?? (column.fixed ? 'left' : false)
-      const hasWidth = Object.prototype.hasOwnProperty.call(next, 'width')
-      return {
-        ...column,
-        hidden: next.hidden ?? column.hidden,
-        pinned,
-        fixed: pinned === 'left' ? column.fixed : false,
-        width: hasWidth ? next.width : column.width,
-        widthMode: next.widthMode ?? column.widthMode,
-      } as GridColumnDef<T>
-    }).sort((left, right) => {
-      const leftOrder = order.get(left.key)
-      const rightOrder = order.get(right.key)
-      if (leftOrder !== undefined && rightOrder !== undefined) return leftOrder - rightOrder
-      if (leftOrder !== undefined) return -1
-      if (rightOrder !== undefined) return 1
-      return 0
-    })
+    this.dataModel.columns = applyGridColumnState(this.columns, state)
     this.viewport.resetColumnWidths()
     this.markNeedsLayout()
   }
@@ -1801,7 +1767,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     let to = visible[normalizedTarget]
     if (!from || !to || from.key === to.key) return false
     if (this.editing.state && this.editing.commitEdit() === false) return false
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     visible = this.visibleColumns
     normalizedTarget = this.viewport.normalizeColumnMoveTarget(visible, fromIndex, toIndex)
     from = visible[fromIndex]
@@ -2016,7 +1982,7 @@ export class RenderDataGrid<T extends Record<string, any> = any>
 
   private applyColumnWidths(widths: Map<string, number>): void {
     if (widths.size === 0) return
-    this.closeFilterPopupForExternalMutation()
+    this.closeHeaderPopupsForExternalMutation()
     this.pointer.cancelColumnResize()
     this.editing.endEdit({ restoreFocus: false })
     this.dataModel.setInteractiveColumnWidths(widths)
@@ -2086,25 +2052,19 @@ export class RenderDataGrid<T extends Record<string, any> = any>
         const last = parts[parts.length - 1]?.rect
         if (last) width = Math.max(width, last.x + last.width + 4)
       }
-      return Math.ceil(Math.max(minWidth, Math.min(RenderDataGrid.AUTO_FIT_MAX_WIDTH, width)))
+      return Math.ceil(Math.max(minWidth, Math.min(GRID_AUTO_FIT_MAX_WIDTH, width)))
     }
     for (const item of items) {
       const text = this.autoFitCellDisplayText(item, column, colIndex)
       maxTextWidth = Math.max(maxTextWidth, TextMeasurer.measureWidth(text, fontSize, fontFamily))
     }
 
-    return Math.ceil(Math.max(minWidth, Math.min(RenderDataGrid.AUTO_FIT_MAX_WIDTH, maxTextWidth + extra)))
+    return Math.ceil(Math.max(minWidth, Math.min(GRID_AUTO_FIT_MAX_WIDTH, maxTextWidth + extra)))
   }
 
   private sampleAutoFitItems(): Array<GridDataItem<T>> {
     const dataItems = this.dataModel.visibleItems().filter((item): item is GridDataItem<T> => item.kind === 'data')
-    if (dataItems.length <= RenderDataGrid.AUTO_FIT_SAMPLE_LIMIT) return dataItems
-    const samples: Array<GridDataItem<T>> = []
-    const step = (dataItems.length - 1) / (RenderDataGrid.AUTO_FIT_SAMPLE_LIMIT - 1)
-    for (let index = 0; index < RenderDataGrid.AUTO_FIT_SAMPLE_LIMIT; index++) {
-      samples.push(dataItems[Math.round(index * step)]!)
-    }
-    return samples
+    return sampleGridRows(dataItems)
   }
 
   private autoFitCellDisplayText(item: GridDataItem<T>, column: GridColumnDef<T>, colIndex: number): string {
@@ -2462,6 +2422,11 @@ export class RenderDataGrid<T extends Record<string, any> = any>
       if (handled) this.emitInteractionStateChanges()
       return handled
     }
+    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+      if (!this.openColumnMenu(Math.max(0, this.interaction.focusedColIndex))) return false
+      event.preventDefault()
+      return true
+    }
     if (this._hasActionGroups && !this.editing.state && this.effectiveDataState === 'ready') {
       const col = this.interaction.focusedColIndex
       const index = this.interaction.focusedItemIndex
@@ -2676,7 +2641,8 @@ export class RenderDataGrid<T extends Record<string, any> = any>
     ])
   }
 
-  private closeFilterPopupForExternalMutation(): void {
+  private closeHeaderPopupsForExternalMutation(): void {
+    this._columnMenuController.closeColumnMenu()
     this._actions.reset()
     this._filterPopupController.closeFilterPopup()
   }

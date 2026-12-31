@@ -342,16 +342,38 @@ export class GridViewport<T extends Record<string, any> = any> {
     return this._starts[this._colWidths.length]!
   }
 
+  // Configured pins remain intact. At narrow widths release inner pins
+  // into the scrollable region, keeping the leading hierarchy first.
+  private pinBudget(): number {
+    if (this.totalContentWidth() <= this.viewWidth + GRID_GEOMETRY_EPSILON) return this.viewWidth + GRID_GEOMETRY_EPSILON
+    return Math.max(0, this.viewWidth - 32)
+  }
+
+  canPinColumn(columns: GridColumnDef<T>[], target: number): boolean {
+    let width = 0
+    for (let index = 0; index < columns.length; index++) {
+      const column = columns[index]!
+      if (index === target || this.isLeftPinned(column) || column.pinned === 'right') {
+        width += this._colWidths[index] ?? column.width ?? this.columnMinWidth(column)
+      }
+    }
+    return width <= this.pinBudget()
+  }
+
   fixedColumnCount(columns: GridColumnDef<T>[]): number {
     let count = 0
-    while (count < columns.length && this.isLeftPinned(columns[count])) count++
+    if (!this.isLeftPinned(columns[0])) return 0
+    const budget = this.pinBudget()
+    while (count < columns.length && this.isLeftPinned(columns[count]) && this.colX(count + 1) <= budget) count++
     return count
   }
 
   rightFixedColumnCount(columns: GridColumnDef<T>[]): number {
     let count = 0
     let index = columns.length - 1
-    while (index >= 0 && columns[index]?.pinned === 'right') {
+    if (columns[index]?.pinned !== 'right') return 0
+    const budget = this.pinBudget() - this.fixedContentWidth(columns)
+    while (index >= 0 && columns[index]?.pinned === 'right' && this.totalContentWidth() - this.colX(index) <= budget) {
       count++
       index--
     }
@@ -914,7 +936,7 @@ export class GridViewport<T extends Record<string, any> = any> {
   }
 
   private isLeftPinned(column: GridColumnDef<T> | undefined): boolean {
-    return column?.fixed === true || column?.pinned === 'left'
+    return column?.pinned === 'left' || (column?.pinned === undefined && column?.fixed === true)
   }
 
   private columnMinWidth(column: GridColumnDef<T>): number {

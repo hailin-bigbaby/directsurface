@@ -12,7 +12,9 @@ import { deriveGridFilterPopupStyle } from '../../theme/component_styles'
 
 export interface GridFilterPopupControllerOptions<T extends Record<string, any>> {
   owner: object
-  dataModel: GridDataModel<T>
+  dataModel: Pick<GridDataModel<T>, 'getFilterValue' | 'distinctFilterValues' | 'filters' | 'setFilterValue'>
+  /** Tree owners replace text and typed filters in one traversal. */
+  applyFilters?: (key: string, rules: GridFilterRule[]) => void
   viewport: GridViewport<T>
   getGlobalOffset: () => { x: number; y: number }
   getColumns: () => Array<GridColumnDef<T>>
@@ -21,7 +23,7 @@ export interface GridFilterPopupControllerOptions<T extends Record<string, any>>
 
 export class GridFilterPopupController<T extends Record<string, any> = any> {
   private readonly _owner: GridFilterPopupControllerOptions<T>['owner']
-  private readonly _dataModel: GridDataModel<T>
+  private readonly _dataModel: GridFilterPopupControllerOptions<T>['dataModel']
   private readonly _viewport: GridViewport<T>
   private readonly _getGlobalOffset: GridFilterPopupControllerOptions<T>['getGlobalOffset']
   private readonly _getColumns: GridFilterPopupControllerOptions<T>['getColumns']
@@ -30,7 +32,7 @@ export class GridFilterPopupController<T extends Record<string, any> = any> {
   private _filterPopupCol = -1
   private _filterPopup: GridFilterPopup | null = null
 
-  constructor(options: GridFilterPopupControllerOptions<T>) {
+  constructor(private readonly options: GridFilterPopupControllerOptions<T>) {
     this._owner = options.owner
     this._dataModel = options.dataModel
     this._viewport = options.viewport
@@ -137,6 +139,7 @@ export class GridFilterPopupController<T extends Record<string, any> = any> {
   private applyRule(key: string, rule: GridFilterRule | null): void {
     const next = this._dataModel.filters.filter(filter => filter.key !== key)
     if (rule) next.push(rule)
+    if (this.options.applyFilters) return this.options.applyFilters(key, next)
     this._dataModel.setFilterValue(key, '')
     this._dataModel.filters = next
   }

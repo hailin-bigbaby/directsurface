@@ -1,9 +1,11 @@
+import { paintIconGlyph } from '../icon'
+import type { PaintContext } from '../../rendering/paint_context'
 import { paintSingleLineText } from '../../rendering/text_painter'
 import { deriveComponentPolicy } from '../../theme/component_policy'
 import { TextMeasurer } from '../../core/text_measurer'
 import { intersectRectsOrNull, pointInRect } from '../../core/geometry'
 import type { GridCellStyleTokens, GridHeaderActionStyleTokens } from '../../theme/component_styles'
-import { resolveMutedSortArrowColor } from '../../theme/component_styles'
+import { resolveBgColor, resolveTextColor, resolveMutedSortArrowColor } from '../../theme/component_styles'
 import type { DrawList } from '../../rendering/draw_list'
 import type { ResolvedTheme, Color } from '../../theme/theme'
 import type { GridColumnBase, GridSortOrder } from './grid_types'
@@ -144,4 +146,18 @@ export function intersectGridHeaderActionRect(
 
 export function gridHeaderActionRectContains(rect: GridHeaderActionRect, position: { x: number; y: number }): boolean {
   return pointInRect(position, rect)
+}
+
+export function paintGridFilterIndicator(
+  context: PaintContext, dl: DrawList, tokens: GridCellStyleTokens, slot: GridHeaderActionRect,
+  size: number, filtered: boolean, hovered: boolean, open: boolean, disabled: boolean,
+): void {
+  if (!disabled && (hovered || open)) {
+    dl.fillRect(slot.x, slot.y, slot.w, slot.h, resolveBgColor(tokens.headerBgState, open ? 'selected' : 'hovered'), 3)
+  }
+  paintIconGlyph(context, {
+    name: filtered || deriveComponentPolicy(context.theme).chrome === 'glass' ? 'filter' : 'chevron-down',
+    x: slot.x + (slot.w - size) / 2, y: slot.y + (slot.h - size) / 2, size,
+    color: resolveTextColor(tokens.headerArrowText, disabled ? 'disabled' : filtered ? 'selected' : 'normal'),
+  })
 }

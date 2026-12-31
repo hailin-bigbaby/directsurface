@@ -1,3 +1,8 @@
+import { GridColumnMenuController } from './grid/grid_column_menu_controller'
+import { GridFilterPopupController } from './grid/grid_filter_popup_controller'
+import { changedColumnFilters, GridDataModel } from './grid/grid_data_model'
+import { applyGridColumnState, gridColumnState, visibleGridColumns, sampleGridRows, GRID_AUTO_FIT_MAX_WIDTH } from './grid/grid_column_layout'
+import type { GridColumnState, GridColumnFilterState, GridFilterRule } from './grid/grid_types'
 import { GridActionController } from './grid/grid_action_controller'
 import { layoutActions, sameAction, valueFor, type ActionPart } from './grid/grid_action_layout'
 import { paintActions } from './grid/grid_action_painter'
@@ -36,7 +41,7 @@ import {
   type ScrollbarStyleTokens,
 } from '../theme/component_styles'
 import { paintTreeFolder, paintTreeHierarchy, TreeMotion, treeNodeSlots } from './tree_surface'
-import { paintGridHeaderTitle, paintGridSortIndicator, resolveGridHeaderActionLayout } from './grid/grid_header_actions'
+import { gridHeaderActionRectContains, paintGridFilterIndicator, paintGridHeaderTitle, paintGridSortIndicator, resolveGridHeaderActionLayout } from './grid/grid_header_actions'
 import { deriveSelectionSurface } from '../theme/selection_style'
 import { deriveComponentPolicy } from '../theme/component_policy'
 import { type Color, type ResolvedTheme } from '../theme/theme'
@@ -172,6 +177,9 @@ export interface TreeGridOptions<T extends Record<string, any>> extends RenderBo
   headerHeight?: number
   reserveScrollbars?: boolean
   appearance?: SurfaceAppearance
+  filters?: GridFilterRule[]
+  quickFilter?: string
+  autoFitColumns?: boolean
   sortable?: boolean
   resizableColumns?: boolean
   editable?: boolean
@@ -230,6 +238,15 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   onCheck?: (payload: TreeGridCheckChange<T>) => void
 
   private _columns: GridColumnDef<T>[]
+  private _allColumns: GridColumnDef<T>[]
+  private _defaults: GridColumnState[]
+  private readonly _columnMenu: GridColumnMenuController<T>
+  private readonly _filterPopup: GridFilterPopupController<T>
+  private readonly _filterModel: GridDataModel<T>
+  private _quickFilter = ''
+  private _ruleMatch?: (row: T, index: number) => boolean
+  private _filteredKeys = new Set<string>()
+  autoFitColumns: boolean
   private readonly _lookupValues: GridLookupValueResolver<T>
   private _roots: TreeGridNode<T>[]
   private _treeColumnKey: keyof T & string
@@ -267,6 +284,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     if (this._dataState === value || this._disposed) return
     if (value !== 'ready' && this.editing.state && !this.editing.commitEdit()) return
     this._resetActions()
+    this._closeHeader()
     this._indicator.stop()
     this._dataState = value
     this._resetOwnerInteractionState()
@@ -287,9 +305,12 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   private _pressAction?: { part: ActionPart<T>; node: TreeGridNode<T>; key: string }
   private _visibleItems: TreeGridVisibleNodeItem<T>[] = []
   private _visibleIndexByKey = new Map<string, number>()
+  private _sourceNodes: TreeGridNode<T>[] = []
+  private _candidateTheme?: ResolvedTheme
   private _sourceIndexByKey = new Map<string, number>()
   private _hoveredItemIndex = -1
   private _focusedItemIndex = -1
+  private _filteredFocusKey?: string
   private readonly _focusMode: 'self' | 'owner'
   private _ownerNavigationActive = false
   private _pointerOwnerRevision = 0
@@ -318,7 +339,15 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this._stateMessage = options.stateMessage ?? ''
     this._emptyIcon = options.emptyIcon
     this._loadingAnimation = options.loadingAnimation ?? true
-    this._columns = options.columns
+    this.autoFitColumns = options.autoFitColumns ?? false
+    this._allColumns = this._withTreeColumn(options.columns, options.treeColumnKey)
+    this._columns = visibleGridColumns(this._allColumns)
+    this._defaults = gridColumnState(this._allColumns)
+    this._filterModel = new GridDataModel({ columns: this._allColumns, rows: [], filters: options.filters })
+    this._filterModel.filterLabel = (column, index) => this._displayTextForColumn(this._sourceNodes[index]!, column)
+    this._filterModel.includeFilterCandidate = (index, key) => this._matchesTextFilters(this._sourceNodes[index]!, key)
+    this._quickFilter = options.quickFilter?.trim().toLowerCase() ?? ''
+    this._prepareRules()
     this._lookupValues = new GridLookupValueResolver(options.columns)
     this._roots = options.roots
     this._treeColumnKey = this._resolveTreeColumnKey(options.treeColumnKey)
@@ -328,6 +357,39 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       headerHeight: options.headerHeight,
       reserveScrollbars: options.reserveScrollbars,
       autoHorizontalGutter: options.reserveScrollbars === undefined,
+    })
+    const header = {
+      owner: this, viewport: this._viewport, getGlobalOffset: () => this.globalOffset,
+      getColumns: () => this._columns, onMarkNeedsPaint: () => this.markNeedsPaint(),
+    }
+    this._filterPopup = new GridFilterPopupController<T>({
+      ...header,
+      dataModel: this,
+      applyFilters: (key, rules) => {
+        this._filterValues.delete(key)
+        this._applyFilters(rules)
+      },
+    })
+    this._columnMenu = new GridColumnMenuController<T>({
+      ...header,
+      getColumns: () => this._columns.map(c => ({ ...c, sortable: c.sortable ?? this._sortable })),
+      getAllColumns: () => this.columns,
+      getColumnState: () => this.getColumnState(),
+      getSort: () => this._sortState.order ? [{ key: this._sortState.key, order: this._sortState.order }] : [],
+      getFilters: () => this.filters,
+      getFilterValue: key => this.getFilterValue(key),
+      canHideColumn: key => key !== this._treeColumnKey,
+      canAutoFitColumns: () => this.autoFitColumns,
+      setColumnState: state => this.setColumnState(state),
+      setSort: sort => { this.sortState = sort[0] ?? { key: '', order: null } },
+      clearColumnFilter: key => this.clearColumnFilter(key),
+      clearAllFilters: () => this.clearAllFilters(),
+      hasQuickFilter: () => !!this.quickFilter,
+      openFilterPopup: index => this.openFilterPopup(index),
+      autoFitColumn: index => this.autoFitColumn(index),
+      autoFitAllColumns: () => this.autoFitAllColumns(),
+      resetColumnWidths: () => this.resetColumnWidths(),
+      resetColumnState: () => this.resetColumnState(),
     })
     this._viewport.onHorizontalScroll = () => this._resetActions()
     this._viewport.onViewportScroll = () => {
@@ -362,7 +424,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       getColumns: () => this._columns,
       getVisibleItems: () => this._visibleItems,
       onCellChange: (node, key, value) => this.onCellChange?.(node as TreeGridNode<T>, key, value),
-      onInvalidateVisibleItems: () => this._syncVisibleItems(),
+      onInvalidateVisibleItems: () => this._refreshAfterDataChange(),
       onMarkNeedsPaint: () => this.markNeedsPaint(),
     })
     this._cellPopupEditors = new GridCellPopupEditors<T>({
@@ -392,7 +454,11 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       getVisibleRowIndexForRowId: () => -1,
       getEditTextMetrics: (row, col) => this._editTextMetrics(row, col),
       measureText: (text, fontSize, fontFamily) => TextMeasurer.measureWidth(text, fontSize, fontFamily),
-      getCellGlobalRect: (row, col) => this._cellGlobalRect(row, col),
+      getCellGlobalRect: (row, col) => this._editorRect(row, col),
+      getCellEditRect: (row, col) => this._editorRect(row, col, true),
+      onRevealCaret: (row, col, offset, insets) => this._viewport.scrollToColumnPoint(
+        this._columns, col, this._editorInset(row, col) + offset, insets,
+      ),
       onMarkNeedsPaint: () => this.markNeedsPaint(),
       onRevealCell: (row, col) => {
         this._viewport.scrollToRow(this._visibleItems.length, row)
@@ -474,28 +540,143 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this.markNeedsPaint()
   }
 
-  get columns(): GridColumnDef<T>[] { return this._columns }
+  private _withTreeColumn(columns: GridColumnDef<T>[], key: string): GridColumnDef<T>[] {
+    const tree = columns.find(c => c.key === key) ?? columns[0]
+    return tree?.hidden ? columns.map(c => c === tree ? { ...c, hidden: false } : c) : columns
+  }
+
+  get columns(): GridColumnDef<T>[] { return this._allColumns }
+  get visibleColumns(): GridColumnDef<T>[] { return this._columns.slice() }
   set columns(columns: GridColumnDef<T>[]) {
-    if (this._columns === columns) return
+    if (this._allColumns === columns) return
+    this._replaceColumns(columns, true)
+  }
+
+  private _replaceColumns(columns: GridColumnDef<T>[], reset: boolean): void {
+    const focused = this._columns[this._focusedColIndex]?.key
+    this._closeHeader()
     this.editing.endEdit()
     this._resetActions()
-    this._columns = columns
-    this._lookupValues.syncColumns(columns)
+    this._allColumns = this._withTreeColumn(columns, this._treeColumnKey)
+    if (reset) this._defaults = gridColumnState(this._allColumns)
+    this._columns = visibleGridColumns(this._allColumns)
+    this._lookupValues.syncColumns(this._allColumns)
     this._treeColumnKey = this._resolveTreeColumnKey(this._treeColumnKey)
-    const normalizedSortState = this._normalizeSortState(this._sortState)
-    const sortStateChanged = normalizedSortState.key !== this._sortState.key ||
-      normalizedSortState.order !== this._sortState.order
-    this._sortState = normalizedSortState
+    const previous = this._sortState
+    this._sortState = this._normalizeSortState(previous)
+    const filtered = this._hasActiveFilter()
+    this._filterModel.columns = this._allColumns
+    this._prepareRules()
+    for (const key of this._filterValues.keys()) {
+      if (!this._allColumns.some(c => c.key === key)) this._filterValues.delete(key)
+    }
     this._viewport.resetColumnWidths()
-    if (sortStateChanged) this._syncVisibleItems()
-    if (this._focusedColIndex >= columns.length) this._focusedColIndex = this.structureEditing.lastEditableColumnIndex()
-    else this._focusedColIndex = this._normalizeFocusedColumn(this._focusedColIndex)
+    this._viewport.hoveredHeaderCol = -1
+    if (this._viewport.resizingCol >= 0) {
+      this._viewport.resizingCol = -1
+      this._releasePointerOwner()
+    }
+    if (filtered || previous.key !== this._sortState.key) this._syncVisibleItems()
+    this._focusedColIndex = this._normalizeFocusedColumn(this._columns.findIndex(c => c.key === focused))
     this.markNeedsLayout()
     this.markNeedsPaint()
   }
 
+  getColumnState(): GridColumnState[] {
+    return gridColumnState(this._allColumns, this._columns, this._viewport.colWidths)
+  }
+
+  setColumnState(state: GridColumnState[]): void {
+    if (this._disposed || (this.editing.state && !this.editing.commitEdit())) return
+    this._replaceColumns(applyGridColumnState(this._allColumns, state), false)
+  }
+
+  resetColumnState(): void { this.setColumnState(this._defaults) }
+
+  resetColumnWidths(): void {
+    const defaults = new Map(this._defaults.map(entry => [entry.key, entry]))
+    this.setColumnState(this.getColumnState().map(entry => ({
+      ...entry, width: defaults.get(entry.key)?.width, widthMode: defaults.get(entry.key)?.widthMode,
+    })))
+  }
+
+  private _fitWidth(column: GridColumnDef<T>): number {
+    const tokens = deriveGridCellStyle(this.currentTheme)
+    const measure = (text: string) => TextMeasurer.measureWidth(text, tokens.fontSize, tokens.fontFamily)
+    const header = resolveGridHeaderActionLayout({
+      columnX: 0, columnWidth: 1000, headerY: 0, headerHeight: this._viewport.headerHeight,
+      paddingH: tokens.paddingH, fontSize: tokens.fontSize, metrics: tokens.headerAction,
+      showSort: column.sortable ?? this._sortable, showFilter: !!column.filterable, groupIndex: -1,
+    })
+    let width = measure(column.title) + tokens.paddingH + 1000 - header.titleRight
+    for (const item of sampleGridRows(this._visibleItems)) {
+      if (column.actions?.length && column.key !== this._treeColumnKey) {
+        const parts = layoutActions({ ...column, align: 'left' }, item.row,
+          { x: 0, y: 0, w: Number.MAX_SAFE_INTEGER, h: this._viewport.rowHeight }, this.currentTheme, false)
+        const last = parts[parts.length - 1]?.rect
+        if (last) width = Math.max(width, last.x + last.width + 4)
+        continue
+      }
+      const start = column.key === this._treeColumnKey
+        ? this._treeCellLayout(item, 0, 0, this.currentTheme, tokens).textX : tokens.paddingH
+      width = Math.max(width, measure(this._displayTextForColumn(item.node, column)) + start + tokens.paddingH)
+    }
+    const min = column.minWidth ?? (column.type === 'checkbox' ? 52 : 40)
+    return Math.ceil(Math.max(min, Math.min(GRID_AUTO_FIT_MAX_WIDTH, width)))
+  }
+
+  autoFitColumn(column: number | string): boolean {
+    const index = this._columnIndex(column)
+    if (!this._columns[index]) return false
+    this._fitColumns([this._columns[index]!])
+    return true
+  }
+
+  autoFitAllColumns(): void { this._fitColumns(this._columns) }
+
+  private _fitColumns(columns: GridColumnDef<T>[]): void {
+    const widths = new Map(columns.map(c => [c.key, this._fitWidth(c)]))
+    this.setColumnState(this.getColumnState().map(c => widths.has(c.key)
+      ? { ...c, width: widths.get(c.key), widthMode: 'interactive' } : c))
+  }
+
+  private _columnIndex(column: number | string): number {
+    return typeof column === 'number' ? column : this._columns.findIndex(c => c.key === column)
+  }
+
+  private _closeHeader(): void {
+    this._columnMenu.closeColumnMenu()
+    this._filterPopup.closeFilterPopup()
+    this._viewport.hoveredFilterCol = -1
+  }
+
+  openColumnMenu(column: number | string, position?: Offset): boolean {
+    const index = this._columnIndex(column)
+    if (this._disposed || !this.visible || this._focusMode === 'owner' || !this._columns[index]) return false
+    if (this.editing.state && !this.editing.commitEdit()) return false
+    this._resetActions()
+    this._filterPopup.closeFilterPopup()
+    return this._columnMenu.openColumnMenu(index, position)
+  }
+
+  onContextMenu(position: Offset): boolean {
+    if (!this._viewport.inHeader(position, this.globalOffset)) return false
+    return this.openColumnMenu(this._viewport.colAtX(position.x, this.globalOffset, this._columns), position)
+  }
+
+  openFilterPopup(column: number | string, mode?: 'values' | 'condition'): boolean {
+    const index = this._columnIndex(column)
+    if (this._disposed || !this.visible || this._focusMode === 'owner' || !this._columns[index]?.filterable) return false
+    if (this.editing.state && !this.editing.commitEdit()) return false
+    this._resetActions()
+    this._columnMenu.closeColumnMenu()
+    this._filterPopup.openFilterPopup(index, mode)
+    return true
+  }
+
   refreshLookup(columnKey?: string): boolean {
-    if (!this._lookupValues.refresh(this._columns, columnKey)) return false
+    if (!this._lookupValues.refresh(this._allColumns, columnKey)) return false
+    this._closeHeader()
     this._syncVisibleItems()
     this.markNeedsPaint()
     return true
@@ -504,6 +685,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   get roots(): TreeGridNode<T>[] { return this._roots }
   set roots(roots: TreeGridNode<T>[]) {
     if (roots === this._roots) return
+    this._closeHeader()
     this._roots = roots
     this._pruneExpandedState()
     this._reindexSourceNodes()
@@ -532,9 +714,85 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   set sortState(sortState: GridSortState) {
     const normalized = this._normalizeSortState(sortState)
     if (normalized.key === this._sortState.key && normalized.order === this._sortState.order) return
+    if (!this._prepareProjectionChange()) return
     this._sortState = normalized
+    this._syncVisibleItems(true)
+    this.markNeedsPaint()
+  }
+
+  private _prepareProjectionChange(): boolean {
+    if (this._disposed || (this.editing.state && !this.editing.commitEdit())) return false
+    this._closeHeader()
+    return true
+  }
+
+  private _prepareRules(): void {
+    const rules = this._filterModel.filters
+    this._filteredKeys = new Set(rules.map(rule => rule.key))
+    this._ruleMatch = rules.length ? this._filterModel.createFilterPredicate() : undefined
+  }
+
+  get filters(): GridFilterRule[] { return this._filterModel.filters }
+  set filters(rules: GridFilterRule[]) {
+    if (this._filterModel.hasSameFilters(rules)) return
+    if (!this._prepareProjectionChange()) return
+    this._applyFilters(rules)
+  }
+
+  getFilters(): GridFilterRule[] { return this.filters }
+  setFilters(rules: GridFilterRule[]): void { this.filters = rules }
+
+  get quickFilter(): string { return this._quickFilter }
+  set quickFilter(value: string) {
+    const normalized = value.trim().toLowerCase()
+    if (normalized === this._quickFilter) return
+    if (!this._prepareProjectionChange()) return
+    this._quickFilter = normalized
     this._syncVisibleItems()
     this.markNeedsPaint()
+  }
+
+  getQuickFilter(): string { return this.quickFilter }
+  setQuickFilter(value: string): void { this.quickFilter = value }
+
+  getColumnFilters(): GridColumnFilterState[] {
+    return Array.from(this._filterValues, ([key, value]) => ({ key, value }))
+  }
+
+  setColumnFilters(filters: GridColumnFilterState[]): void {
+    const next = changedColumnFilters(this._filterValues, filters)
+    if (!next) return
+    if (!this._prepareProjectionChange()) return
+    this._filterValues.clear()
+    for (const [key, value] of next) this._filterValues.set(key, value)
+    this._syncVisibleItems()
+    this.markNeedsPaint()
+  }
+
+  private _applyFilters(rules: GridFilterRule[]): void {
+    this._filterModel.filters = rules
+    this._prepareRules()
+    this._syncVisibleItems()
+    this.markNeedsPaint()
+  }
+
+  getFilterValue(key: string): string { return this._filterValues.get(key) ?? '' }
+
+  clearColumnFilter(key: string): void {
+    if (!this._filterValues.has(key) && !this._filteredKeys.has(key)) return
+    if (!this._prepareProjectionChange()) return
+    this._filterValues.delete(key)
+    this._applyFilters(this.filters.filter(rule => rule.key !== key))
+  }
+
+  distinctFilterValues(key: string, limit?: number) {
+    // Reuse the grid model's bounded cache. Its rows are in source order,
+    // independent of expansion and retained ancestors.
+    if (this._candidateTheme !== this.currentTheme) {
+      this._candidateTheme = this.currentTheme
+      this._filterModel.invalidateDistinctFilterValuesCache()
+    }
+    return this._filterModel.distinctFilterValues(key, limit)
   }
 
   get filterValues(): ReadonlyMap<string, string> { return this._filterValues }
@@ -542,6 +800,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   setFilterValue(key: string, value: string): boolean {
     const current = this._filterValues.get(key) ?? ''
     if (current === value) return false
+    if (!this._prepareProjectionChange()) return false
     if (value) this._filterValues.set(key, value)
     else this._filterValues.delete(key)
     this._syncVisibleItems()
@@ -550,7 +809,11 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   clearAllFilters(): boolean {
-    if (this._filterValues.size === 0) return false
+    if (!this._hasActiveFilter() && !this._filterValues.size) return false
+    if (!this._prepareProjectionChange()) return false
+    this._quickFilter = ''
+    this._filterModel.filters = []
+    this._prepareRules()
     this._filterValues.clear()
     this._syncVisibleItems()
     this.markNeedsPaint()
@@ -571,6 +834,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   set selectedKey(key: string) {
     const nextKey = key && this._isSelectableKey(key) ? key : ''
     if (nextKey === this._selectedKey) return
+    this._filteredFocusKey = undefined
     this._selectedKey = nextKey
     if (nextKey) {
       this._expandAncestors(nextKey)
@@ -701,6 +965,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     const rowIndex = this._resolveVisibleItemIndex(row)
     const colIndex = this._resolveColumnIndex(column)
     if (rowIndex < 0 || rowIndex >= this._visibleItems.length) {
+      this._filteredFocusKey = undefined
       const changed = this._focusedItemIndex !== -1 || this._focusedColIndex !== -1
       this._focusedItemIndex = -1
       this._focusedColIndex = -1
@@ -713,6 +978,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
     const item = this._visibleItems[rowIndex]
     if (!item) return false
+    this._filteredFocusKey = undefined
     const previousRow = this._focusedItemIndex
     const previousCol = this._focusedColIndex
     const previousSelectedKey = this._selectedKey
@@ -734,6 +1000,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
   selectNode(node: TreeGridNode<T> | string | null): boolean {
     if (node === null) {
+      this._filteredFocusKey = undefined
       const changed = this._selectedKey !== ''
       this._selectedKey = ''
       if (changed) this.markNeedsPaint()
@@ -750,23 +1017,29 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   setCellValue(row: TreeGridNodeInput<T>, key: keyof T & string, value: any): boolean {
     const rowIndex = this._resolveVisibleItemIndex(row)
     const colIndex = this._resolveColumnIndex(key)
-    if (rowIndex >= 0) {
-      const changed = colIndex >= 0
-        ? this.structureEditing.commitVisibleCell(rowIndex, colIndex, value)
-        : this.structureEditing.commitVisibleValue(rowIndex, key, value)
+    if (rowIndex >= 0 && colIndex >= 0) {
+      const changed = this.structureEditing.commitVisibleCell(rowIndex, colIndex, value)
       if (changed) this._syncEditingViewportState()
       return changed
     }
 
-    const node = this._resolveNode(row)
+    const node = rowIndex >= 0 ? this._visibleItems[rowIndex]?.node : this._resolveNode(row)
     if (!node) return false
     return this._setNodeCellValue(node, key, value)
+  }
+
+  private _refreshAfterDataChange(): void {
+    // Value menus snapshot the candidates and cannot apply a stale draft.
+    this._closeHeader()
+    this._syncVisibleItems()
   }
 
   refreshNode(row: TreeGridNodeInput<T>): boolean {
     const node = this._resolveNode(row)
     if (!node) return false
-    this._syncVisibleItems()
+    const sourceIndex = this._sourceIndexByKey.get(node.key)
+    if (sourceIndex !== undefined) this._filterModel.rows[sourceIndex] = node.row
+    this._refreshAfterDataChange()
     this._syncEditingViewportState()
     this.markNeedsPaint()
     return true
@@ -776,9 +1049,15 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this._pruneExpandedState()
     this._reindexSourceNodes()
     this._recomputeCheckState()
-    this._syncVisibleItems()
+    this._refreshAfterDataChange()
     this._syncEditingViewportState()
     this.markNeedsPaint()
+  }
+
+  debugPopupState() {
+    const columnMenu = this._columnMenu.debugState()
+    const filter = this._filterPopup.debugState()
+    return { activePopup: columnMenu.visible ? 'column-menu' : filter.visible ? 'filter' : null, columnMenu, filter }
   }
 
   debugState(): {
@@ -849,7 +1128,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     pushGridSurface(dl, frame, this._appearance, style)
 
     const visibleColumns = this._viewport.visibleColumnClips(this._columns, offset.x)
-    this._paintHeader(dl, offset.x, offset.y, viewWidth, context.theme, tokens, visibleColumns)
+    this._paintHeader(context, dl, offset.x, offset.y, viewWidth, context.theme, tokens, visibleColumns)
     dl.pushClip(offset.x, bodyY, viewWidth, bodyHeight)
     if (this.effectiveDataState === 'ready') {
       this._paintRows(context, dl, offset.x, bodyY, viewWidth, context.theme, tokens, visibleColumns)
@@ -903,7 +1182,17 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     return { node, index, col, part, refresh: () => this._actionParts(index, col, node, key) }
   }
 
+  private _filterAt(position: Offset): number {
+    if (this._focusMode === 'owner' || !this._viewport.inHeader(position, this.globalOffset)) return -1
+    const index = this._viewport.colAtX(position.x, this.globalOffset, this._columns)
+    if (!this._columns[index]?.filterable) return -1
+    const { x, y } = this.globalOffset
+    const rect = this._headerActions(index, x, y, tokensFromTheme(this.currentTheme)).filterRect
+    return rect && gridHeaderActionRectContains(rect, position) ? index : -1
+  }
+
   override cursorAt(position: Offset) {
+    if (this._filterAt(position) >= 0) return 'pointer'
     if (this._actionAt(position)?.part?.disabled === false) return 'pointer'
     return super.cursorAt(position)
   }
@@ -972,17 +1261,22 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     const column = this._columns[colIndex]
     if (!column || !Number.isFinite(width)) return
     if (column.width === width && (column.widthMode ?? 'interactive') === 'interactive') return
-    this._columns = this._columns.map((entry, index) => index === colIndex
+    this._allColumns = this._allColumns.map(entry => entry.key === column.key
       ? {
           ...entry,
           width,
           widthMode: 'interactive' as const,
         }
       : entry)
+    this._columns = visibleGridColumns(this._allColumns)
+    this._filterModel.columns = this._allColumns
+    if (this._hasActiveFilter()) {
+      this._prepareRules()
+      this._syncVisibleItems()
+    }
   }
 
   onPointerDown(event: PointerEvent): void {
-    if (this.effectiveDataState !== 'ready') return
     this.scrollHoverPosition = undefined
     if (this._disposed || (this._focusMode === 'owner' && !this._ownerNavigationVisible())) return
     if (!isPrimaryPointerButton(event)) return
@@ -1005,6 +1299,13 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
 
     const globalOffset = this.globalOffset
+    const filter = this._filterAt(event.position)
+    if (filter >= 0) {
+      event.preventActivation?.()
+      this.openFilterPopup(filter)
+      return
+    }
+    if (this.effectiveDataState !== 'ready') return
     const resizeCol = this._viewport.resizeColAt(event.position, globalOffset, this._columns, this._resizableColumns)
     if (resizeCol >= 0) {
       if (!this._captureDrag(event)) return
@@ -1180,6 +1481,11 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   onPointerMove(event: PointerEvent): void {
+    const filter = this._filterAt(event.position)
+    if (filter !== this._viewport.hoveredFilterCol) {
+      this._viewport.hoveredFilterCol = filter
+      this.markNeedsPaint()
+    }
     if (this.effectiveDataState !== 'ready') return
     if (
       this._dragPointerKey !== undefined &&
@@ -1336,6 +1642,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this._viewport.hScrollbarController.cancelPointer(key)
     this._hoveredItemIndex = -1
     this._viewport.hoveredHeaderCol = -1
+    this._viewport.hoveredFilterCol = -1
     this.tooltip = undefined
     runCleanupSteps([
       () => this._releasePointerOwner(event, undefined, key),
@@ -1358,9 +1665,10 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     }
     const verticalHoverChanged = this._viewport.vScrollbarController.clearHover()
     const horizontalHoverChanged = this._viewport.hScrollbarController.clearHover()
-    const hadHover = this._hoveredItemIndex >= 0 || this._viewport.hoveredHeaderCol >= 0 || verticalHoverChanged || horizontalHoverChanged
+    const hadHover = this._viewport.hoveredFilterCol >= 0 || this._hoveredItemIndex >= 0 || this._viewport.hoveredHeaderCol >= 0 || verticalHoverChanged || horizontalHoverChanged
     this._hoveredItemIndex = -1
     this._viewport.hoveredHeaderCol = -1
+    this._viewport.hoveredFilterCol = -1
     this.tooltip = undefined
     if (hadHover) this.markNeedsPaint()
   }
@@ -1369,6 +1677,11 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     if (this.effectiveDataState !== 'ready') return
     if (this._disposed || (this._focusMode === 'owner' && !this._ownerNavigationVisible()) || !this.hitTest(position)) return
     const globalOffset = this.globalOffset
+    if (this.autoFitColumns && this._focusMode === 'self' && this._viewport.inHeader(position, globalOffset)) {
+      const resize = this._viewport.resizeColAt(position, globalOffset, this._columns, this._resizableColumns)
+      if (resize >= 0) this.autoFitColumn(resize)
+      return
+    }
     const rowIndex = this._viewport.rowAtY(position.y, globalOffset, this._visibleItems.length)
     const item = this._visibleItems[rowIndex]
     if (!item) return
@@ -1486,6 +1799,19 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   onKeyDown(event: KeyboardEvent): boolean {
+    if (this._focused && !this.editing.state && !isImeCompositionKey(event) && !event.defaultPrevented) {
+      const col = Math.max(0, this._focusedColIndex)
+      if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+        if (!this.openColumnMenu(col)) return false
+        event.preventDefault()
+        return true
+      }
+      if (event.altKey && event.key === 'ArrowDown') {
+        if (!this.openFilterPopup(col)) return false
+        event.preventDefault()
+        return true
+      }
+    }
     if (this.effectiveDataState !== 'ready') return false
     if (!this._focused) return false
     if (this.editing.state) return false
@@ -1513,6 +1839,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const delta = event.key === 'ArrowDown' ? 1 : -1
+      this._filteredFocusKey = undefined
       if (this._focusedItemIndex < 0) this._focusedItemIndex = delta > 0 ? 0 : count - 1
       else this._focusedItemIndex = Math.max(0, Math.min(count - 1, this._focusedItemIndex + delta))
       this._focusedColIndex = this._normalizeFocusedColumn(this._focusedColIndex)
@@ -1682,7 +2009,10 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   protected override captureAncestorHiddenCleanup(): () => void {
-    if (this._focusMode !== 'owner') return super.captureAncestorHiddenCleanup()
+    if (this._focusMode !== 'owner') {
+      const cleanup = super.captureAncestorHiddenCleanup()
+      return () => runCleanupSteps([() => this._closeHeader(), cleanup])
+    }
     // Invalidate before blur callbacks can redisplay the ancestor and start a new interaction.
     this._resetOwnerInteractionState()
     const pointerRevision = this._pointerOwnerRevision
@@ -1695,12 +2025,14 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     super.clearScrollHover()
     this._hoveredItemIndex = -1
     this._viewport.hoveredHeaderCol = -1
+    this._viewport.hoveredFilterCol = -1
     this.tooltip = undefined
   }
 
   protected override onVisibilityChanged(visible: boolean): void {
     super.onVisibilityChanged(visible)
     if (!visible) {
+      this._closeHeader()
       this._resetActions()
       this._clearOwnerInteraction()
     }
@@ -1717,6 +2049,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     this._viewport.hScrollbarController.reset()
     this._hoveredItemIndex = -1
     this._viewport.hoveredHeaderCol = -1
+    this._viewport.hoveredFilterCol = -1
     this.tooltip = undefined
   }
 
@@ -1728,6 +2061,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   override detach(): void {
+    this._closeHeader()
     this._resetActions()
     runCleanupSteps([
       () => this._treeMotion.dispose(),
@@ -1747,8 +2081,11 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       () => { if (this._focusMode === 'owner') this._resetOwnerInteractionState() },
       () => { this._ownerNavigationActive = false },
       () => this._releasePointerOwner(),
+      () => this._columnMenu.dispose(),
+      () => this._filterPopup.dispose(),
       () => this.editing.dispose(),
       () => this._cellPopupEditors.dispose(),
+      () => this._filterModel.dispose(),
       () => this._lookupValues.clear(),
       () => FocusManager.instance.unregister(this),
       () => super.dispose(),
@@ -1762,11 +2099,12 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       headerY: y, headerHeight: this._viewport.headerHeight, paddingH: tokens.paddingH,
       fontSize: tokens.fontSize, metrics: tokens.headerAction, title: column.title,
       showSort: column.sortable ?? this._sortable, activeSort: this._sortState.key === column.key && !!this._sortState.order,
-      showFilter: false, groupIndex: -1,
+      showFilter: this._focusMode === 'self' && !!column.filterable, groupIndex: -1,
     })
   }
 
   private _paintHeader(
+    context: PaintContext,
     dl: DrawList,
     x: number,
     y: number,
@@ -1794,6 +2132,11 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         paintGridSortIndicator(dl, theme, actions.sortRect,
           this._sortState.key === column.key ? this._sortState.order : null,
           resolveTextColor(tokens.headerArrowText, state), resolveBgColor(tokens.headerBgState, state))
+      }
+      if (actions.filterRect) {
+        paintGridFilterIndicator(context, dl, tokens, actions.filterRect, actions.iconSize,
+          this._filteredKeys.has(column.key) || !!this.getFilterValue(column.key).trim(),
+          this._viewport.hoveredFilterCol === colIndex, this._filterPopup.filterPopupColumn === colIndex, false)
       }
       dl.popClip()
     }
@@ -1858,6 +2201,8 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
         // Plain text can intersect the padded and pinned regions in a single clip.
         const treeCell = column.key === this._treeColumnKey
+        const editorInset = isEditingCell && treeCell && !isGridPopupEditor(column)
+          ? this._editorInset(itemIndex, colIndex) : 0
         const actionColumn = this._actionColumn(colIndex)
         const plainText = !actionColumn && !isEditingCell && !treeCell && column.type !== 'checkbox' && !cellPresentation.content
         const left = plainText ? Math.max(clipX, columnX + tokens.paddingH) : clipX
@@ -1866,7 +2211,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         if (actionColumn) {
           paintActions(context, dl, actionColumn, item.row, columnX, rowY, columnWidth, this._viewport.rowHeight,
             false, this._hoverAction, this._pressAction?.part, this._actions.focused)
-        } else if (isEditingCell) {
+        } else if (isEditingCell && !editorInset) {
           this._paintEditingCell(context, dl, item, rowY, colIndex, columnX, columnWidth, cellPresentation, tokens)
         } else if (treeCell) {
           const layout = this._treeCellLayout(item, columnX, rowY, theme, tokens, treeTokens, policy)
@@ -1943,26 +2288,25 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
               cellPresentation.fontFamily,
             )
           }
-          const textWidth = Math.max(0, columnWidth - (layout.textX - columnX) - tokens.paddingH)
-          const paintText = this._resolvePaintText(
-            cellPresentation.displayText,
-            column.cellTextOverflow ?? this._cellTextOverflow,
-            textWidth,
-            cellPresentation.fontSize,
-            cellPresentation.fontFamily,
-          )
-          dl.pushClip(layout.textX, rowY, textWidth, this._viewport.rowHeight)
-          dl.fillText(
-            paintText,
-            layout.textX,
-            rowY + this._viewport.rowHeight / 2,
-            cellPresentation.textColor,
-            cellPresentation.fontSize,
-            cellPresentation.fontFamily,
-            'left',
-            'middle',
-          )
-          dl.popClip()
+          if (isEditingCell) {
+            this._paintEditingCell(context, dl, item, rowY, colIndex,
+              columnX + editorInset, columnWidth - editorInset, cellPresentation, tokens)
+          } else {
+            const textWidth = Math.max(0, columnWidth - (layout.textX - columnX) - tokens.paddingH)
+            const paintText = this._resolvePaintText(
+              cellPresentation.displayText,
+              column.cellTextOverflow ?? this._cellTextOverflow,
+              textWidth,
+              cellPresentation.fontSize,
+              cellPresentation.fontFamily,
+            )
+            const align = cellPresentation.align
+            const textX = layout.textX + (align === 'right' ? textWidth : align === 'center' ? textWidth / 2 : 0)
+            dl.pushClip(layout.textX, rowY, textWidth, this._viewport.rowHeight)
+            dl.fillText(paintText, textX, rowY + this._viewport.rowHeight / 2, cellPresentation.textColor,
+              cellPresentation.fontSize, cellPresentation.fontFamily, align, 'middle')
+            dl.popClip()
+          }
         } else if (column.type === 'checkbox' || cellPresentation.content?.kind === 'rowSelection') {
           paintGridCheckbox(dl, theme, columnX + columnWidth / 2, rowY + this._viewport.rowHeight / 2,
             Math.min(columnWidth, this._viewport.rowHeight),
@@ -2284,7 +2628,9 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     const editorKind = resolveGridColumnEditorKind(column)
     if (editorKind === 'checkbox') return
     if (editorKind === 'text' || editorKind === 'number' || editorKind === 'time') {
-      const textX = columnX + tokens.paddingH - this.editing.input.scrollX
+      const contentX = columnX + tokens.paddingH
+      const contentWidth = Math.max(0, columnWidth - tokens.paddingH * 2)
+      dl.pushClip(contentX - 1, rowY, contentWidth + 2, this._viewport.rowHeight)
       paintSingleLineEditableText({
         dl,
         controller: this.editing.input,
@@ -2292,7 +2638,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         measureText: text => TextMeasurer.measureWidth(text, presentation.fontSize, presentation.fontFamily),
         fontSize: presentation.fontSize,
         fontFamily: presentation.fontFamily,
-        textX,
+        textX: { contentX, contentWidth, align: presentation.align },
         textY: rowY + this._viewport.rowHeight / 2,
         lineTop: rowY + 4,
         lineBottom: rowY + this._viewport.rowHeight - 4,
@@ -2302,6 +2648,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
         compositionTextColor: { ...presentation.textColor, a: 0.6 },
         compositionUnderlineColor: presentation.textColor,
       })
+      dl.popClip()
       return
     }
 
@@ -2526,22 +2873,27 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
   private _reindexSourceNodes(): void {
     this._sourceIndexByKey.clear()
-    let index = 0
+    this._sourceNodes = []
     const visit = (nodes: readonly TreeGridNode<T>[]): void => {
       for (const node of nodes) {
-        this._sourceIndexByKey.set(node.key, index++)
+        this._sourceIndexByKey.set(node.key, this._sourceNodes.length)
+        this._sourceNodes.push(node)
         if (node.children?.length) visit(node.children)
       }
     }
     visit(this._roots)
+    this._filterModel.rows = this._sourceNodes.map(node => node.row)
   }
 
-  private _syncVisibleItems(): void {
+  private _syncVisibleItems(revealAfterSort = false): void {
+    this._filterModel.invalidateDistinctFilterValuesCache()
     const navigation = this.navigationKey
-    const filteredRoots = this._filteredRoots(this._roots)
+    const pending = this._filteredFocusKey
+    const focusedKey = pending ?? this._visibleItems[this._focusedItemIndex]?.node.key
+    const filterActive = this._hasActiveFilter()
+    const filteredRoots = this._filteredRoots(this._roots, filterActive)
     const nextVisible: TreeGridVisibleNodeItem<T>[] = []
     this._visibleIndexByKey.clear()
-    const filterActive = this._hasActiveFilter()
     const flatten = (
       nodes: readonly FilteredTreeGridNode<T>[],
       depth: number,
@@ -2578,20 +2930,29 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
       this._ownerNavigationActive = index !== undefined
       if (index !== undefined) this._focusedItemIndex = index
       else this._revealKeyOnNextLayout = null
+    } else if (this._focusMode === 'self' && focusedKey !== undefined) {
+      const next = this._visibleIndexByKey.get(focusedKey)
+      // A filter may temporarily hide a node. Deletion, collapse and an explicit
+      // user choice must never resurrect that focus later.
+      this._filteredFocusKey = next === undefined && filterActive && this._sourceIndexByKey.has(focusedKey)
+        ? focusedKey : undefined
+      this._focusedItemIndex = next ?? (this._filteredFocusKey === undefined
+        ? this._visibleIndexByKey.get(this._selectedKey) ?? -1 : -1)
     }
     if (this._hoveredItemIndex >= nextVisible.length) this._hoveredItemIndex = -1
     if (this._focusedItemIndex >= nextVisible.length) this._focusedItemIndex = nextVisible.length - 1
     this.editing?.handleVisibleRowsChanged(nextVisible.length)
     this._viewport.clampScrollOffsets(this._columns, nextVisible.length)
+    if (this._focused && this._focusMode === 'self' && (revealAfterSort || pending !== undefined) &&
+      this._visibleItems[this._focusedItemIndex]?.node.key === focusedKey) this._scrollToFocused()
     this.markNeedsLayout()
   }
 
-  private _filteredRoots(nodes: readonly TreeGridNode<T>[]): FilteredTreeGridNode<T>[] {
-    const filterActive = this._hasActiveFilter()
+  private _filteredRoots(nodes: readonly TreeGridNode<T>[], filterActive: boolean): FilteredTreeGridNode<T>[] {
     const sortedNodes = this._sortNodes(nodes)
     const result: FilteredTreeGridNode<T>[] = []
     for (const node of sortedNodes) {
-      const filteredChildren = node.children?.length ? this._filteredRoots(node.children) : []
+      const filteredChildren = node.children?.length ? this._filteredRoots(node.children, filterActive) : []
       const selfMatch = !filterActive || this._matchesAllFilters(node)
       if (!filterActive || selfMatch || filteredChildren.length > 0) {
         result.push({ node, children: filteredChildren })
@@ -2601,18 +2962,25 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   private _matchesAllFilters(node: TreeGridNode<T>): boolean {
+    return this._matchesTextFilters(node) && (!this._ruleMatch ||
+      this._ruleMatch(node.row, this._sourceIndexByKey.get(node.key) ?? 0))
+  }
+
+  private _matchesTextFilters(node: TreeGridNode<T>, except?: string): boolean {
     for (const [key, value] of this._filterValues) {
       const query = value.trim().toLowerCase()
-      if (!query) continue
-      const column = this._columns.find(entry => entry.key === key)
+      if (!query || key === except) continue
+      const column = this._allColumns.find(entry => entry.key === key)
       if (!column) continue
       const displayText = this._displayTextForColumn(node, column)
       if (!displayText.toLowerCase().includes(query)) return false
     }
-    return true
+    return !this._quickFilter || this._columns.some(column =>
+      this._displayTextForColumn(node, column).toLowerCase().includes(this._quickFilter))
   }
 
   private _hasActiveFilter(): boolean {
+    if (this._ruleMatch || this._quickFilter) return true
     for (const value of this._filterValues.values()) {
       if (value.trim()) return true
     }
@@ -2760,7 +3128,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   private _setNodeCellValue(node: TreeGridNode<T>, key: keyof T & string, value: any): boolean {
-    const column = this._columns.find(entry => entry.key === key)
+    const column = this._allColumns.find(entry => entry.key === key)
     if (column && !this.structureEditing.canEditColumn(column)) return false
     if (!column && !(key in node.row)) return false
     const originalValue = (node.row as any)[key]
@@ -2768,7 +3136,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     if (Object.is(originalValue, nextValue)) return false
     ;(node.row as any)[key] = nextValue
     this.onCellChange?.(node, key, nextValue)
-    this._syncVisibleItems()
+    this._refreshAfterDataChange()
     this._syncEditingViewportState()
     this.markNeedsPaint()
     return true
@@ -2869,6 +3237,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
   }
 
   private _editTextMetrics(rowIndex: number, colIndex: number): {
+    align: TreeGridCellPresentation<T>['align']
     paddingH: number
     fontSize: number
     fontFamily: string
@@ -2879,6 +3248,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     const column = this._columns[colIndex]
     if (!item || !column) {
       return {
+        align: column?.align ?? 'left',
         paddingH: tokens.paddingH,
         fontSize: tokens.fontSize,
         fontFamily: tokens.fontFamily,
@@ -2897,6 +3267,7 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
     )
     const cellPresentation = this._resolveCellPresentation(rowIndex, item, colIndex, rowPresentation, !!editing, tokens)
     return {
+      align: cellPresentation.align,
       paddingH: tokens.paddingH,
       fontSize: cellPresentation.fontSize,
       fontFamily: cellPresentation.fontFamily,
@@ -2906,6 +3277,30 @@ export class RenderTreeGrid<T extends Record<string, any> = any>
 
   private _cellGlobalRect(rowIndex: number, colIndex: number): { x: number; y: number; w: number; h: number } {
     return this._viewport.cellGlobalRect(this._columns, this.globalOffset, rowIndex, colIndex)
+  }
+
+  private _editorInset(row: number, col: number): number {
+    const item = this._visibleItems[row]
+    if (!item || this._columns[col]?.key !== this._treeColumnKey) return 0
+    const tokens = deriveGridCellStyle(this.currentTheme)
+    const { textX } = this._treeCellLayout(item, 0, 0, this.currentTheme, tokens)
+    // Fall back to full-cell editing when the hierarchy leaves less than one character.
+    if ((this._viewport.colWidths[col] ?? 0) - textX - tokens.paddingH < tokens.fontSize) return 0
+    return textX - tokens.paddingH
+  }
+
+  private _editorRect(row: number, col: number, visible = false) {
+    const rect = this._cellGlobalRect(row, col)
+    const inset = this._editorInset(row, col)
+    rect.x += inset
+    rect.w -= inset
+    if (visible) {
+      const clip = this._viewport.visibleCellRect(this._columns, this.globalOffset.x, col)
+      const right = Math.min(rect.x + rect.w, clip.x + clip.w)
+      rect.x = Math.max(rect.x, clip.x)
+      rect.w = Math.max(0, right - rect.x)
+    }
+    return rect
   }
 
   private _syncEditingViewportState(): void {
